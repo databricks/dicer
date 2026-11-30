@@ -80,6 +80,11 @@ class InterposingEtcdPreferredAssignerStore private (
   private case class DeferredWritePreferredAssignerProposal(
       proposal: PreferredAssignerProposal,
       promise: Promise[WriteResult]) {
+
+    /**
+     * Issues the deferred write to the underlying store and completes [[promise]] with its result.
+     * Must be called on `sec`.
+     */
     def run(): Unit = {
       store.write(proposal).onComplete(promise.complete)(sec)
     }

@@ -431,7 +431,7 @@ object InternalTargetConfig {
    *
    * @param sizeLimitHint The desired maximum total size per resource. A hint because it cannot be
    *                      honored when a single key exceeds it, or when the total size across all
-   *                      Slice replicas (the total assignment size) exceeds the hint times the
+   *                      Slice replicas (the total target size) exceeds the hint times the
    *                      number of resources.
    * @throws IllegalArgumentException If `sizeLimitHint` is not a positive, finite number.
    */

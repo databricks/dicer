@@ -748,6 +748,160 @@ class InternalTargetConfigSuite extends DatabricksTest {
     assert(proto.overrides.isEmpty)
   }
 
+  test("ChurnConfig getPenaltyRatioForExistingAssignment") {
+    // Test plan: verify that `ChurnConfig.getPenaltyRatioForExistingAssignment` returns the
+    // expected values based on the age of the existing assignment.
+
+    // Helper creating a generation number representing a time at `offset` from `reassignmentTime`.
+    val reassignmentTime = Instant.now()
+    def gen(offset: FiniteDuration = Duration.Zero): Long = {
+      reassignmentTime.plusNanos(offset.toNanos).toEpochMilli
+    }
+
+    // Create various Slice assignments that all have reassignment times equal to
+    // `reassignmentTime`. Note that the reassignment time, as interpreted by ChurnConfig, is the
+    // latest reassignment time for any subslice.
+    val sliceAssignments = Seq[SliceAssignment](
+      // No SubsliceAnnotation sub-slices, so the Slice assignment generation determines the
+      // reassignment time.
+      (0 -- 10) @@ gen() -> Seq("resource"),
+      // Annotations cover only a portion of the Slice, so the Slice assignment generation
+      // determines the reassignment time.
+      (0 -- 10) @@ gen() -> Seq("resource") | Map(
+        "resource" -> Seq(
+          SubsliceAnnotation(2 -- 4, gen(-1.second), stateTransferOpt = None),
+          SubsliceAnnotation(5 -- 8, gen(-2.seconds), stateTransferOpt = None)
+        )
+      ),
+      // Gap variation with gap at end.
+      (0 -- 10) @@ gen() -> Seq("resource") | Map(
+        "resource" -> Seq(
+          SubsliceAnnotation(0 -- 4, gen(-1.second), stateTransferOpt = None),
+          SubsliceAnnotation(4 -- 8, gen(-2.seconds), stateTransferOpt = None)
+        )
+      ),
+      // Gap variation with gap at beginning.
+      (0 -- 10) @@ gen() -> Seq("resource") | Map(
+        "resource" -> Seq(
+          SubsliceAnnotation(2 -- 6, gen(-1.second), stateTransferOpt = None),
+          SubsliceAnnotation(6 -- 10, gen(-2.seconds), stateTransferOpt = None)
+        )
+      ),
+      // Annotations cover the entire Slice, so the latest SubsliceAnnotation determines
+      // the reassignment time.
+      (0 -- 10) @@ gen(1.second) -> Seq("resource") | Map(
+        "resource" -> Seq(
+          SubsliceAnnotation(0 -- 10, gen(), stateTransferOpt = None)
+        )
+      ),
+      (0 -- 10) @@ gen(1.second) -> Seq("resource") | Map(
+        "resource" -> Seq(
+          SubsliceAnnotation(0 -- 5, gen(), stateTransferOpt = None),
+          SubsliceAnnotation(5 -- 10, gen(-1.second), stateTransferOpt = None)
+        )
+      )
+    )
+
+    // List tests cases at for various assignment ages and ChurnConfig values.
+    case class TestCase(assignmentAge: FiniteDuration, churnConfig: ChurnConfig, expected: Double)
+    val customConfig = ChurnConfig(maxPenaltyRatio = 0.4, duration = 8.seconds)
+    val testCases = Seq(
+      // Verify that ZERO_PENALTY_CHURN_CONFIG config always results in zero penalty.
+      TestCase(0.seconds, ConfigTestUtils.ZERO_PENALTY_CHURN_CONFIG, 0.0),
+      TestCase(-1.second, ConfigTestUtils.ZERO_PENALTY_CHURN_CONFIG, 0.0),
+      TestCase(1.second, ConfigTestUtils.ZERO_PENALTY_CHURN_CONFIG, 0.0),
+      TestCase(1.hour, ConfigTestUtils.ZERO_PENALTY_CHURN_CONFIG, 0.0),
+      // Verify that with the DEFAULT config, the penalty goes from 0.25 to 0 over 2 minutes.
+      TestCase(-1.second, ChurnConfig.DEFAULT, 0.25), // clock skew example
+      TestCase(0.seconds, ChurnConfig.DEFAULT, 0.25),
+      TestCase(1.minute, ChurnConfig.DEFAULT, 0.125), // halfway
+      TestCase(2.minutes, ChurnConfig.DEFAULT, 0),
+      TestCase(2.hours, ChurnConfig.DEFAULT, 0),
+      // Verify behavior of custom config, which has a max penalty of 0.4 dropping to 0 after
+      // 8 seconds.
+      TestCase(-1.second, customConfig, 0.4), // clock skew example
+      TestCase(0.seconds, customConfig, 0.4),
+      TestCase(4.seconds, customConfig, 0.2), // halfway
+      TestCase(8.seconds, customConfig, 0),
+      TestCase(2.hours, customConfig, 0)
+    )
+    for (testCase <- testCases) {
+      // Set "now" to the `reassignmentTime` plus the desired assignment age.
+      val now: Instant = reassignmentTime.plusNanos(testCase.assignmentAge.toNanos)
+      val churnConfig: ChurnConfig = testCase.churnConfig
+      for (sliceAssignment: SliceAssignment <- sliceAssignments) {
+        val penaltyRatio: Double =
+          churnConfig.getPenaltyRatioForExistingAssignment(
+            now,
+            sliceAssignment,
+            createTestSquid("resource")
+          )
+        assert(penaltyRatio == testCase.expected, s", for $testCase and $sliceAssignment at $now")
+      }
+    }
+  }
+
+  test("ChurnConfig getPenaltyRatioForExistingAssignment multiple resources") {
+    // Test plan: verify that `ChurnConfig.getPenaltyRatioForExistingAssignment` returns the
+    // expected values based on the age of the existing assignment for various different reosurces.
+
+    // Helper creating a generation number representing a time at `offset` from `now`.
+    val now = Instant.now()
+    def gen(offset: FiniteDuration = Duration.Zero): Long = {
+      now.plusNanos(offset.toNanos).toEpochMilli
+    }
+
+    val sliceAssignment: SliceAssignment =
+      (0 -- 10) @@ gen() -> Seq("resource0", "resource1", "resource2") | Map(
+        // resource0's maximum continuous assigned time is `now` (note the subslice annotation
+        // doesn't cover the full range for slice assignment).
+        "resource0" -> Seq(SubsliceAnnotation(2 -- 6, gen(-1.second), stateTransferOpt = None)),
+        // resource1's maximum continuous assigned time is 1 minute ago.
+        "resource1" -> Seq(
+          SubsliceAnnotation(0 -- 2, gen(-2.minute), stateTransferOpt = None),
+          SubsliceAnnotation(2 -- 6, gen(-1.minute), stateTransferOpt = None),
+          SubsliceAnnotation(6 -- 10, gen(-5.minute), stateTransferOpt = None)
+        ),
+        // resource2's maximum continuous assigned time is 2 minute ago.
+        "resource2" -> Seq(
+          SubsliceAnnotation(0 -- 2, gen(-2.minute), stateTransferOpt = None),
+          SubsliceAnnotation(2 -- 10, gen(-1.hour), stateTransferOpt = None)
+        )
+      )
+
+    // Test case: The `resource` on `sliceAssignment` should have `expectedChurnPenaltyRatio` as of
+    // `assignmentAge`, based on `churnConfig`.
+    case class TestCase(
+        assignmentAge: FiniteDuration,
+        churnConfig: ChurnConfig,
+        resource: Squid,
+        expectedChurnPenaltyRatio: Double)
+
+    val testCases: Seq[TestCase] = Seq(
+      // Verify that ZERO_PENALTY_CHURN_CONFIG config always results in zero penalty.
+      TestCase(0.seconds, ConfigTestUtils.ZERO_PENALTY_CHURN_CONFIG, "resource0", 0.0),
+      TestCase(1.minute, ConfigTestUtils.ZERO_PENALTY_CHURN_CONFIG, "resource1", 0.0),
+      TestCase(2.minute, ConfigTestUtils.ZERO_PENALTY_CHURN_CONFIG, "resource2", 0.0),
+      // Churn penalties decay for various resources as time going by.
+      TestCase(0.seconds, ChurnConfig.DEFAULT, "resource0", 0.25),
+      TestCase(0.seconds, ChurnConfig.DEFAULT, "resource1", 0.125),
+      TestCase(0.seconds, ChurnConfig.DEFAULT, "resource2", 0.0),
+      TestCase(1.minute, ChurnConfig.DEFAULT, "resource0", 0.125),
+      TestCase(1.minute, ChurnConfig.DEFAULT, "resource1", 0.0),
+      TestCase(1.minute, ChurnConfig.DEFAULT, "resource2", 0.0)
+    )
+
+    for (testCase: TestCase <- testCases) {
+      assert(
+        testCase.churnConfig.getPenaltyRatioForExistingAssignment(
+          now.plusNanos(testCase.assignmentAge.toNanos),
+          sliceAssignment,
+          testCase.resource
+        ) == testCase.expectedChurnPenaltyRatio
+      )
+    }
+  }
+
   test("InternalTargetConfig.toString") {
     // Test plan: Verify that InternalTargetConfig.toString prints non-default configurations and
     // omits default ones. Verify this by checking the toString() results of 2 configs: the first

@@ -189,6 +189,27 @@ abstract class ScalaSliceLookupSuiteBase(watchFromDataPlane: Boolean)
     sharedWatchStubManagers.getOrElseUpdate(name, new WatchStubManager(config))
   }
 
+  gridTest("repeated cancellation decrements the active lookup gauge once")(Seq(false, true)) {
+    started =>
+      // Test plan: Verify that repeated cancellation leaves the active gauge at zero for started
+      // and unstarted lookups, while the cumulative creation counter remains one.
+      val lookup: SliceLookupHarness =
+        createUnstartedSliceLookup(singleAssignerTestEnv.testAssigner, ClientType.Clerk)
+      if (started) {
+        lookup.start()
+        lookup.start()
+        TestUtils.awaitResult(sec.call(()), Duration.Inf)
+        assert(
+          readSliceLookupMetric("dicer_client_num_active_slice_lookups", ClientType.Clerk) == 1
+        )
+      }
+      lookup.cancel()
+      lookup.cancel()
+      TestUtils.awaitResult(sec.call(()), Duration.Inf)
+      assert(readSliceLookupMetric("dicer_client_num_active_slice_lookups", ClientType.Clerk) == 0)
+      assert(readSliceLookupMetric("dicer_client_num_slice_lookups_total", ClientType.Clerk) == 1)
+  }
+
   // This test case is not exercised for Rust, because the Rust implementation currently (as of
   // April 2026) does not have z-pages.
   // TODO(<internal bug>): Move this test to SliceLookupSuiteBase.scala once Rust getSlicezData is fully

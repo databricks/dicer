@@ -1,7 +1,9 @@
 use std::fmt;
+use std::marker::PhantomData;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 
+use arc_swap::{ArcSwap, Guard};
 use tokio::sync::watch;
 
 /// A cell storing a versioned value of type `Value`.
@@ -70,17 +72,19 @@ use tokio::sync::watch;
 /// This implementation wraps the `tokio::sync::watch` crate to reduce surface
 /// and complexity:
 ///
-/// - The value is stored in a `Ref` wrapper which allows for cheap cloning
-///   (via an `Arc` internally) rather than blocking the underlying `watch`
-///   sender as Tokio's `watch::Ref` abstraction does. This avoids potential
-///   deadlocks.
+/// - `get()` does not take a lock. A `Ref` does not hold a lock on the
+///   channel, as Tokio's `watch::Ref` does. This avoids potential deadlocks.
+/// - A `watch` channel carries only a change signal for `changed_since()`.
+///   Its value is `()`, so waiters never hold a reference to the value.
 /// - The versioning system ensures that observers can efficiently request
 ///   only values newer than what they've already seen, avoiding redundant
 ///   notifications. In addition, the contract is relative to the version of the
 ///   value, not the time it was set, resulting in cleaner semantics and greater
 ///   resilience to timing issues in applications.
 pub struct WatchCell<Value: Versioned> {
-    sender: watch::Sender<Ref<Value>>,
+    // Dropping the last sender closes the channel, which ends every pending
+    // `changed_since()` call once it has seen the latest value.
+    notifier: watch::Sender<()>,
     watcher: Watcher<Value>,
 }
 
@@ -96,10 +100,10 @@ pub trait Versioned: Send + Sync + 'static {
 impl<Value: Versioned> WatchCell<Value> {
     /// Creates a new `WatchCell` with the specified initial value.
     pub fn new(initial_value: Value) -> Self {
-        let value = Arc::new(initial_value);
-        let (sender, receiver) = watch::channel(Ref { value });
-        let watcher = Watcher { receiver };
-        Self { sender, watcher }
+        let (notifier, receiver) = watch::channel(());
+        let current: Arc<ArcSwap<Value>> = Arc::new(ArcSwap::from_pointee(initial_value));
+        let watcher = Watcher { current, receiver };
+        Self { notifier, watcher }
     }
 
     /// Stores the given value in the cell if the provided version is greater
@@ -109,21 +113,71 @@ impl<Value: Versioned> WatchCell<Value> {
     /// Returns true if the value was updated (i.e., if the supplied value's
     /// version was greater than the current version), or false otherwise.
     pub fn set(&self, value: Value) -> bool {
-        self.sender
-            .send_if_modified(move |current: &mut Ref<Value>| {
-                if current.version() < value.version() {
-                    let value = Arc::new(value);
-                    *current = Ref { value };
-                    true
-                } else {
-                    false
-                }
-            })
+        // The check and the store run under the notifier's write lock. This
+        // keeps two concurrent `set` calls from both passing the check.
+        self.notifier.send_if_modified(move |_: &mut ()| {
+            let current: &Arc<ArcSwap<Value>> = &self.watcher.current;
+            if current.load().version() < value.version() {
+                current.store(Arc::new(value));
+                true
+            } else {
+                false
+            }
+        })
     }
 
-    /// See [`Watcher::get`].
+    /// See [`Watcher::get`]. Hold the returned `Ref` briefly. Use
+    /// [`Ref::into_arc`] to keep the value for longer.
     pub fn get(&self) -> Ref<Value> {
         self.watcher.get()
+    }
+
+    /// Atomically replaces the value based on its current contents.
+    ///
+    /// `f` receives the current value. It returns `(Some(new_value), result)`
+    /// to store `new_value`, or `(None, result)` to keep the current value.
+    /// `compute` returns `result`. Callers that need to know whether the value
+    /// was stored can return that fact in `result`.
+    ///
+    /// To avoid race conditions, use `compute()` rather than `get()` followed
+    /// by `set()`.
+    ///
+    /// A replacement is stored only if its version is greater than the current
+    /// version, as with `set`. A replacement with a version that is not newer
+    /// is dropped. That is a caller bug, so debug builds assert. Release builds
+    /// drop it silently. Watchers are woken only when a replacement is stored.
+    ///
+    /// `f` runs while the write lock is held. It must not block. It must not
+    /// call `set` or `compute` on this cell, because either call waits for
+    /// the same lock and deadlocks.
+    pub fn compute<R>(&self, f: impl FnOnce(&Value) -> (Option<Value>, R)) -> R {
+        let mut output: Option<R> = None;
+        self.notifier.send_if_modified(|_: &mut ()| {
+            let (replacement, result) = {
+                let current = self.watcher.current.load();
+                f(&current)
+            };
+            output = Some(result);
+            let Some(value) = replacement else {
+                return false;
+            };
+            let is_newer = self.watcher.current.load().version() < value.version();
+            debug_assert!(
+                is_newer,
+                "compute replacement version must be newer than the current version"
+            );
+            if !is_newer {
+                return false;
+            }
+            self.watcher.current.store(Arc::new(value));
+            true
+        });
+        // If the closure panics (in `f` or in the debug assertion),
+        // `send_if_modified` releases the lock without poisoning it, wakes no
+        // watchers, and re-raises the panic. The store comes last, so the cell
+        // keeps its value. This line runs only when the closure returns, so
+        // `output` is set.
+        output.expect("the send_if_modified closure always runs")
     }
 
     /// See [`Watcher::changed_since`]. Does not return an error because the
@@ -144,15 +198,26 @@ impl<Value: Versioned> WatchCell<Value> {
 /// A watcher for a `WatchCell` that can be used to wait for changes to the
 /// cell.
 pub struct Watcher<Value: Versioned> {
-    receiver: watch::Receiver<Ref<Value>>,
+    /// The latest stored value. The cell and all of its clones and watchers
+    /// share it. Only `WatchCell::set` stores a value, while it holds the
+    /// notifier's write lock.
+    // Readers load the value without a lock. Each load takes a thread-local
+    // debt slot, which `Ref` keeps until it is dropped (see `Ref::guard`).
+    current: Arc<ArcSwap<Value>>,
+    receiver: watch::Receiver<()>,
 }
 
 impl<Value: Versioned> Watcher<Value> {
     /// Returns a `Ref` to the current value stored in the cell.
     ///
-    /// This is a non-blocking call (returns immediately).
+    /// This is a non-blocking call (returns immediately). Hold the returned
+    /// `Ref` briefly. See [`Ref`] for details and [`Ref::into_arc`] for
+    /// keeping the value.
     pub fn get(&self) -> Ref<Value> {
-        self.receiver.borrow().clone()
+        Ref {
+            guard: self.current.load(),
+            _not_send: PhantomData,
+        }
     }
 
     /// Waits for a value with a version greater than the given `known_version`
@@ -171,17 +236,15 @@ impl<Value: Versioned> Watcher<Value> {
         // `changed`).
         let mut receiver = self.receiver.clone();
         loop {
-            {
-                // We use `borrow_and_update` to record that we've seen the
-                // current value so that `changed` doesn't return
-                // immediately if we need to call it below. See
-                // https://docs.rs/tokio/latest/tokio/sync/watch/index.html#borrow_and_update-versus-borrow
-                // for details.
-                let current: watch::Ref<Ref<Value>> = receiver.borrow_and_update();
-                if current.version() > known_version {
-                    return Ok(());
-                }
-            } // Release mutable borrow of `receiver` before waiting.
+            // Mark the current notification as seen before reading the value.
+            // A `set` that stores a value after this point also sends a
+            // notification, so `changed` returns and the loop reads it. A
+            // `set` that ran earlier stored its value before the mark, so the
+            // read below sees it. Either way no wake-up is lost.
+            receiver.mark_unchanged();
+            if self.current.load().version() > known_version {
+                return Ok(());
+            }
             if receiver.changed().await.is_err() {
                 // The sender (i.e., the cell) has been dropped, so we exit the loop.
                 return Err(WatchCellError::CellDropped);
@@ -194,6 +257,7 @@ impl<Value: Versioned> Watcher<Value> {
 impl<Value: Versioned> Clone for Watcher<Value> {
     fn clone(&self) -> Self {
         Self {
+            current: Arc::clone(&self.current),
             receiver: self.receiver.clone(),
         }
     }
@@ -218,37 +282,62 @@ impl fmt::Display for WatchCellError {
 impl<Value: Versioned> Clone for WatchCell<Value> {
     fn clone(&self) -> Self {
         Self {
-            sender: self.sender.clone(),
+            notifier: self.notifier.clone(),
             watcher: self.watcher.clone(),
         }
     }
 }
 
-/// A reference to a value stored in a `WatchCell`, along with its associated
-/// version. Returned by `WatchCell::get()`.
+/// A reference to the value that was current when it was created. Returned by
+/// `WatchCell::get()` and `Watcher::get()`.
 ///
-/// This reference is not responsive to changes in the cell - it is a snapshot
-/// of the value and version at the time it was retrieved. It uses an `Arc`
-/// internally to allow for cheap cloning without copying the underlying value.
+/// Creating and dropping a `Ref` does not change the reference count of the
+/// value, so concurrent readers do not contend on one counter.
+///
+/// Hold a `Ref` briefly. A long-lived `Ref` can slow other reads on the same
+/// thread. To keep the value longer, call [`Ref::into_arc`] and store the
+/// `Arc`. Do not hold a `Ref` across an `.await` point.
+///
+/// A `Ref` is not `Send`. A future that holds a `Ref` across an `.await` is
+/// therefore not `Send` either, so `tokio::spawn` on a multi-threaded runtime
+/// rejects it at compile time. A single-threaded runtime does not require
+/// `Send`, so there the rule above is not checked.
 ///
 /// The `Ref` implements `Deref` to allow direct access to the underlying value
 /// and provides a `version()` method to access the associated version.
 pub struct Ref<Value: Versioned> {
-    value: Arc<Value>,
+    // The guard occupies a thread-local debt slot until it is dropped. Every
+    // `ArcSwap` in the process shares the slots of a thread. When a thread has
+    // no free slot, loads on it fall back to a slower path that bumps the
+    // reference count.
+    guard: Guard<Arc<Value>>,
+    // Makes `Ref` `!Send` (see the type docs). `MutexGuard` is `!Send` but
+    // `Sync`, so `&Ref` can still be shared between threads.
+    _not_send: PhantomData<MutexGuard<'static, ()>>,
 }
 
 impl<Value: Versioned> Ref<Value> {
     /// Returns the version of the referenced value.
     pub fn version(&self) -> Value::Version {
-        self.value.version()
+        self.guard.version()
+    }
+
+    /// Converts this reference into an owned `Arc` to the same value.
+    ///
+    /// The returned `Arc` can be stored for any length of time. This costs one
+    /// atomic increment.
+    pub fn into_arc(self) -> Arc<Value> {
+        Guard::into_inner(self.guard)
     }
 }
 
-/// Implemented rather than derived because `Value` may not implement `Clone`.
+/// Clones the reference. This costs one atomic increment. The clone is as cheap
+/// to hold as the original.
 impl<Value: Versioned> Clone for Ref<Value> {
     fn clone(&self) -> Self {
         Self {
-            value: Arc::clone(&self.value),
+            guard: Guard::from(Arc::clone(&self.guard)),
+            _not_send: PhantomData,
         }
     }
 }
@@ -257,6 +346,6 @@ impl<Value: Versioned> Deref for Ref<Value> {
     type Target = Value;
 
     fn deref(&self) -> &Self::Target {
-        self.value.deref()
+        &self.guard
     }
 }

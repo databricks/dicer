@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use caching_rust_util::watch_cell;
 use caching_rust_util_examples::{Assignment, AssignmentGenerator};
 use caching_rust_util_testing::fake_clock::FakeClock;
 
@@ -49,7 +48,7 @@ async fn test_assignment_generator() {
     generator.on_resource_heartbeat("res1");
 
     generator.on_assignment_changed(0).await;
-    let assignment: watch_cell::Ref<Assignment> = generator.assignment();
+    let assignment: Arc<Assignment> = generator.assignment();
     assert_eq!(assignment.generation, 1);
     assert_eq!(assignment.resources, HashSet::from(["res1".to_string()]));
 
@@ -101,7 +100,7 @@ async fn test_watch_cell_integration() {
     let generator = Arc::new(AssignmentGenerator::new(clock.clone().into_clock()));
 
     // Verify initial assignment is accessible
-    let current: watch_cell::Ref<Assignment> = generator.assignment();
+    let current: Arc<Assignment> = generator.assignment();
     assert_eq!(current.generation, 0);
     assert!(current.resources.is_empty());
 

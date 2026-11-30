@@ -599,8 +599,8 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       .toMap
   }
 
-  private def kubernetesWatchTarget: KubernetesWatchTarget =
-    KubernetesWatchTarget(
+  private def kubernetesWatchTarget: WatchTarget.Kubernetes =
+    WatchTarget.Kubernetes(
       appName = defaultTarget.getKubernetesAppName,
       namespace = DEFAULT_K8S_NAMESPACE
     )
@@ -2003,7 +2003,10 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       val latestAssignment: Assignment = driver.getGeneratorCell.getLatestValueOpt.get
       for (id <- Seq(0, 1)) {
         val request = createSliceletRequest(id, latestAssignment.generation)
-        val sliceletData = request.subscriberData.asInstanceOf[SliceletData]
+        val sliceletData: SliceletData = request.subscriberData match {
+          case data: SliceletData => data
+          case ClerkData => fail("Slicelet request must carry SliceletData.")
+        }
 
         // Construct load report for the Slicelet based on its assigned Slices.
         val attributedLoads: Vector[SliceLoad] = latestAssignment.sliceAssignments.flatMap {
@@ -2090,8 +2093,8 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
   test("Watch from Slicelet triggers KubernetesTargetWatcher only once") {
     // Test plan: Verify that a KubernetesTargetWatcher is created/started only once for a given
     // target. Verify this by creating an assignment generator and sending it slicelet requests for
-    // the same target, and checking that only the first triggers a StartKubernetesTargetWatcher
-    // action.
+    // the same target, checking that only the first triggers a StartKubernetesTargetWatcher
+    // action, and the attempted watch metric is recorded.
     val clock = new FakeTypedClock
     val targetConfig: InternalTargetConfig = defaultTargetConfig
     val generator: AssignmentGenerator =
@@ -2125,9 +2128,12 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
     // Create third watch for the target with a new namespace, should not trigger
     // StartKubernetesTargetWatcher action.
     val req = createSliceletRequest(0, Generation.EMPTY)
+    val sliceletData: SliceletData = req.subscriberData match {
+      case data: SliceletData => data
+      case ClerkData => fail(s"Expected SliceletData, got ${req.subscriberData}")
+    }
     val sliceletRequest = req.copy(
-      subscriberData =
-        req.subscriberData.asInstanceOf[SliceletData].copy(kubernetesNamespace = "foobar")
+      subscriberData = sliceletData.copy(kubernetesNamespace = "foobar")
     )
     val watchOutput3: Output =
       generator.forTest.onEvent(
@@ -2139,6 +2145,75 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       watchOutput3.nextTickerTime == clock.tickerTime() + 30.seconds
     )
     assert(watchOutput3.actions.isEmpty)
+
+    // Verify: The attempted watch metric is recorded.
+    assert(
+      TargetMetricsUtils.getAssignmentGeneratorAttemptingToWatchTargetOpt(defaultTarget) ==
+      Some(1.0)
+    )
+  }
+
+  test("Attempted k8s target watching gauge is restored after a replaced generator shuts down") {
+    // Test plan: Verify that the attempted k8s target watching gauge is set once a generator of a
+    // target attempts to watch the namespace, that each Slicelet watch request sets it again, and
+    // that it is removed when the generator shuts down. Verify this with two generators for one
+    // local target, the second one replacing the first. Shut the generators down one by one, and
+    // check the gauge after each step, including that the replacing generator's next Slicelet watch
+    // request restores it.
+    val clock = new FakeTypedClock
+    // Use a target that no other test in this suite uses, so that no other generator writes the
+    // gauge series checked here.
+    val target: Target = Target("attempted-watch-gauge-target")
+    val oldGenerator: AssignmentGenerator =
+      createGenerator(
+        createGeneratorConfig(),
+        defaultTargetConfig,
+        clock,
+        assignerServiceInfoOpt = None,
+        target
+      )
+    val newGenerator: AssignmentGenerator =
+      createGenerator(
+        createGeneratorConfig(),
+        defaultTargetConfig,
+        clock,
+        assignerServiceInfoOpt = None,
+        target
+      )
+    val watchRequest: ClientRequest = createSliceletRequestForTarget(0, Generation.EMPTY, target)
+
+    /** Returns the value of the gauge series of `target`, if it has one. */
+    def getGaugeOpt: Option[Double] = {
+      TargetMetricsUtils.getAssignmentGeneratorAttemptingToWatchTargetOpt(target)
+    }
+
+    // Setup: A Slicelet watch request makes both generators start a watch.
+    oldGenerator.forTest.onEvent(
+      clock.tickerTime(),
+      clock.instant(),
+      Event.WatchRequest(watchRequest)
+    )
+    newGenerator.forTest.onEvent(
+      clock.tickerTime(),
+      clock.instant(),
+      Event.WatchRequest(watchRequest)
+    )
+    assert(getGaugeOpt == Some(1.0))
+
+    // Verify: Shutting down the replaced generator removes the gauge, and the next Slicelet watch
+    // request to the replacing generator sets it again.
+    oldGenerator.forTest.onEvent(clock.tickerTime(), clock.instant(), Event.Shutdown())
+    assert(getGaugeOpt.isEmpty)
+    newGenerator.forTest.onEvent(
+      clock.tickerTime(),
+      clock.instant(),
+      Event.WatchRequest(watchRequest)
+    )
+    assert(getGaugeOpt == Some(1.0))
+
+    // Verify: Shutting down the last generator that attempted the watch removes the gauge.
+    newGenerator.forTest.onEvent(clock.tickerTime(), clock.instant(), Event.Shutdown())
+    assert(getGaugeOpt.isEmpty)
   }
 
   test("Watch from local cluster Slicelet triggers KubernetesTargetWatcher, else does not") {
@@ -2171,7 +2246,7 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       assert(
         watchOutput.actions == Seq(
           StartKubernetesTargetWatcher(
-            KubernetesWatchTarget(
+            WatchTarget.Kubernetes(
               appName = target.getKubernetesAppName,
               namespace = DEFAULT_K8S_NAMESPACE
             )
@@ -2201,7 +2276,7 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       assert(
         watchOutput.actions == Seq(
           StartKubernetesTargetWatcher(
-            KubernetesWatchTarget(
+            WatchTarget.Kubernetes(
               appName = target.getKubernetesAppName,
               namespace = DEFAULT_K8S_NAMESPACE
             )
@@ -2258,7 +2333,10 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
     // Setup: Send a Slicelet request without Kubernetes namespace.
     val req = createSliceletRequest(0, Generation.EMPTY)
     val sliceletRequest = req.copy(
-      subscriberData = req.subscriberData.asInstanceOf[SliceletData].copy(kubernetesNamespace = "")
+      subscriberData = req.subscriberData match {
+        case sliceletData: SliceletData => sliceletData.copy(kubernetesNamespace = "")
+        case ClerkData => fail(s"Expected a Slicelet request but got a Clerk request: $req")
+      }
     )
 
     val watchOutput1: Output =
@@ -2318,7 +2396,7 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       assert(
         watchOutput.actions == Seq(
           StartKubernetesTargetWatcher(
-            KubernetesWatchTarget(
+            WatchTarget.Kubernetes(
               appName = defaultTarget.getKubernetesAppName,
               namespace = "namespace-foo"
             )
@@ -3059,8 +3137,8 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
         target = target2
       )
 
-    val kubernetesWatchTarget1: KubernetesWatchTarget =
-      KubernetesWatchTarget(target1.getKubernetesAppName, namespace = DEFAULT_K8S_NAMESPACE)
+    val kubernetesWatchTarget1: WatchTarget.Kubernetes =
+      WatchTarget.Kubernetes(target1.getKubernetesAppName, namespace = DEFAULT_K8S_NAMESPACE)
 
     // Deliver heartbeats and advance past initial health report delay to allow the initial
     // assignment to be generated for the resources.
@@ -3119,6 +3197,9 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       )
       assert(getLatestKnownGenerationMetric(target1) > 0)
       assert(TargetMetricsUtils.getSliceReplicaCountDistribution(target1).size > 0)
+      assert(
+        TargetMetricsUtils.getAssignmentGeneratorAttemptingToWatchTargetOpt(target1) == Some(1.0)
+      )
     }
 
     // Send a shutdown event.
@@ -3139,6 +3220,7 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       assert(getLatestWrittenIncarnationMetric(target1) == 0)
       assert(getLatestKnownGenerationMetric(target1) == 0)
       assert(TargetMetricsUtils.getSliceReplicaCountDistribution(target1).size == 0)
+      assert(TargetMetricsUtils.getAssignmentGeneratorAttemptingToWatchTargetOpt(target1).isEmpty)
     }
     // Verify that the gauge metrics are not cleared for `target2`.
     AssertionWaiter("gauge metrics are not cleared for target2").await {
@@ -3151,6 +3233,9 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       )
       assert(getLatestKnownGenerationMetric(target2) > 0)
       assert(TargetMetricsUtils.getSliceReplicaCountDistribution(target2).size > 0)
+      assert(
+        TargetMetricsUtils.getAssignmentGeneratorAttemptingToWatchTargetOpt(target2) == Some(1.0)
+      )
     }
     driver2.shutdown()
   }

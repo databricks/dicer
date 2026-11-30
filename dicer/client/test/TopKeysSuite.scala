@@ -27,10 +27,14 @@ import com.databricks.testing.DatabricksTest
 import com.databricks.rpc.RequestHeaders
 import com.databricks.dicer.common.testing.{InternalDicerTestEnvironment, TestAssigner}
 
+/** End-to-end tests that hot keys reported by Slicelets as top keys drive Assigner Slice splits. */
 class TopKeysSuite extends DatabricksTest {
 
+  /**
+   * The Assigner config used by [[testEnv]], with top keys allowed and a short suggested watch RPC
+   * timeout to speed up the test.
+   */
   private val assignerConfig = {
-    // Shorten the watch RPC timeout to speed up the test.
     val default = TestAssigner.Config.create()
     TestAssigner.Config.create(
       assignerConf = new DicerAssignerConf(
@@ -45,6 +49,7 @@ class TopKeysSuite extends DatabricksTest {
     )
   }
 
+  /** The target configs used by [[testEnv]], which load balance based on top keys. */
   private val targetConfigMap: InternalTargetConfigMap = createTargetConfigMap()
 
   /** The test environment used for all tests. */

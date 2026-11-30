@@ -1,0 +1,85 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "slicelet_lib",
+    srcs = [
+        "src/lib.rs",
+        "src/slicelet.rs",
+    ],
+    crate_name = "dicer_rust_external_slicelet",
+    visibility = ["//dicer:internal"],
+    deps = [
+        "//dicer/rust/client/feature-rollouts:feature-rollouts_lib",
+        "//dicer/rust/client:client_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//dicer/rust/friend:friend_lib",
+        "//wrappers/rust/tls",
+        "//wrappers/rust/whereami",
+        "@crates//:futures",
+        "@crates//:tonic",
+        "@crates//:uuid",
+    ],
+)
+
+rust_test(
+    name = "singleton_slicelet_test",
+    srcs = ["tests/singleton_slicelet_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":slicelet_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//dicer/rust/external:external_lib",
+        "//wrappers/rust/static_flag/testing",
+        "//wrappers/rust/whereami",
+        "@crates//:tokio",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "slicelet_version_test",
+    srcs = ["tests/slicelet_version_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":slicelet_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//dicer/rust/external:external_lib",
+        "//wrappers/rust/metrics/testing",
+        "//wrappers/rust/static_flag/testing",
+        "//wrappers/rust/whereami",
+        "@crates//:tokio",
+    ],
+)
+
+rust_test(
+    name = "slicelet_create_handle_test",
+    srcs = ["tests/slicelet_create_handle_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":slicelet_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//dicer/rust/external:external_lib",
+        "//wrappers/rust/metrics/testing",
+        "//wrappers/rust/whereami",
+        "@crates//:tokio",
+    ],
+)
+
+rust_test(
+    name = "slicelet_tls_test",
+    srcs = ["tests/slicelet_tls_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":slicelet_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//dicer/common/proto:common_proto_prost_lib",
+        "//dicer/rust/external:external_lib",
+        "//wrappers/rust/testing/crypto",
+        "//wrappers/rust/tls/testing/test_tls_options",
+        "//wrappers/rust/whereami",
+        "@crates//:tokio",
+        "@crates//:tonic",
+    ],
+)

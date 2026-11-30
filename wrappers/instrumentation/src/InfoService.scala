@@ -162,6 +162,12 @@ object InfoService extends ConsoleLogging {
   }
 
   /**
+   * Matches the internal API. A no-op because [[stop]] never waits for the server to finish
+   * stopping.
+   */
+  def disableAwaitStopCompletionForTesting(): Unit = {}
+
+  /**
    * Stops the HTTP server. After stopping, the service may be restarted by calling `start()`.
    *
    * This method is idempotent: calling it when no server is running is a no-op. This is

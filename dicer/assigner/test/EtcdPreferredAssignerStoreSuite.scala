@@ -40,15 +40,22 @@ import com.databricks.testing.DatabricksTest
 import com.databricks.caching.util.TestUtils
 
 class EtcdPreferredAssignerStoreSuite extends DatabricksTest with TestName {
+
+  /** Store incarnation for the stores created in this suite. */
   private val STORE_INCARNATION = Incarnation(36)
+
+  /** etcd key namespace shared by the stores under test. */
   private val NAMESPACE = EtcdClient.KeyNamespace("test-namespace")
 
+  /** Pool from which the execution contexts of the stores under test are created. */
   protected val pool: SequentialExecutionContextPool =
     SequentialExecutionContextPool.create(
       poolName = "test-pool",
       numThreads = 2,
       alertOwnerTeam = AlertOwnerTeam.CACHING_TEAM_NAME
     )
+
+  /** Dockerized etcd shared by all tests in this suite; cleared before each test. */
   private val etcd = EtcdTestEnvironment.create()
 
   override def afterAll(): Unit = {

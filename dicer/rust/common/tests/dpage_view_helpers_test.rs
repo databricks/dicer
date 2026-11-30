@@ -29,7 +29,7 @@ use uuid::Uuid;
 fn parse_simple_assignment(proto: &SimpleDiffAssignmentP) -> Assignment {
     Assignment::from_diff(
         /*known_assignment_opt=*/ None,
-        parse_simple_diff_assignment(proto).unwrap(),
+        &parse_simple_diff_assignment(proto).unwrap(),
     )
     .unwrap()
 }

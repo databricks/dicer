@@ -157,10 +157,10 @@ object HealthWatcher {
         extends Event
 
     /**
-     * Informs the health watcher of a Slicelet state update from Kubernetes. Kubernetes state
-     * updates only include the resource's UUID.
+     * Informs the health watcher of the full set of resource UUIDs that the cluster manager
+     * (Kubernetes) reports as terminating. Each event replaces the set from the previous event.
      */
-    case class PodTerminatingFromKubernetes(resourceUUID: UUID) extends Event
+    case class InformClusterManagerResources(terminatingUuids: Set[UUID]) extends Event
 
     /**
      * Informs the health watcher that we've observed an assignment synchronization. The
@@ -692,6 +692,9 @@ class HealthWatcher(
   /** Whether the health watcher is aware of unreported health status changes. */
   private var dirty: Boolean = false
 
+  /** The latest set of resource UUIDs that the cluster manager reports as terminating. */
+  private var clusterManagerTerminatingUuids: Set[UUID] = Set.empty
+
   override def onEvent(tickerTime: TickerTime, instant: Instant, event: Event): Output = {
     event match {
       case Event.SliceletStateFromSlicelet(resource, sliceletState) =>
@@ -700,12 +703,9 @@ class HealthWatcher(
           Left(resource),
           HealthSignal.ResourceIncarnationState(sliceletState)
         )
-      case Event.PodTerminatingFromKubernetes(resourceUuid) =>
-        informHealthStatus(
-          tickerTime,
-          Right(resourceUuid),
-          HealthSignal.ResourceTerminating
-        )
+      case Event.InformClusterManagerResources(terminatingUuids: Set[UUID]) =>
+        // `onAdvance` applies the set to the tracked resources.
+        clusterManagerTerminatingUuids = terminatingUuids
       case assignmentSyncObserved: Event.AssignmentSyncObserved =>
         handleAssignmentSyncObserved(assignmentSyncObserved)
     }
@@ -741,6 +741,21 @@ class HealthWatcher(
         resourceHealth.getLearnedTerminatingFromKubernetesTimeOpt
       )
       logger.info(s"Removed expired resource: $resourceHealth")
+    }
+
+    // Mark every tracked resource in the cluster manager's terminating set as terminating. This
+    // runs on every event and before every health report, so no heartbeat or health bootstrap can
+    // make such a resource healthy. `ResourceTerminating` is sticky, so a resource that leaves the
+    // set stays terminating until it expires. Otherwise, a Running heartbeat could make it healthy
+    // again, e.g., when the network drops the Slicelet's TERMINATING heartbeat, or delivers an
+    // earlier Running heartbeat after it. Resources without health are not added here: they
+    // are tracked from their first heartbeat, and are marked terminating in the same advance.
+    for (uuid: UUID <- clusterManagerTerminatingUuids) {
+      for (resourceHealth: ResourceHealth <- healthByUuid.get(uuid)) {
+        if (resourceHealth.getComputedHealthStatus != HealthStatus.ResourceTerminating) {
+          informHealthStatus(tickerTime, Right(uuid), HealthSignal.ResourceTerminating)
+        }
+      }
     }
     logger.trace(makeHealthSummary(Some(tickerTime)))
 
@@ -1084,6 +1099,17 @@ class HealthWatcher(
         val (uuid, resourceHealth): (UUID, ResourceHealth) = uuidWithHealth
         iassert(resourceHealth.getResourceUuid == uuid)
         resourceCountInMap += 1
+      }
+
+      // Every tracked resource that the cluster manager reports as terminating is terminating.
+      for (uuid: UUID <- clusterManagerTerminatingUuids) {
+        for (resourceHealth: ResourceHealth <- healthByUuid.get(uuid)) {
+          iassert(
+            resourceHealth.getComputedHealthStatus == HealthStatus.ResourceTerminating,
+            s"Resource $uuid is terminating in the cluster manager, but has status " +
+            resourceHealth.getComputedHealthStatus.statusName
+          )
+        }
       }
 
       // `healthByUuid` and `healthByExpiry` are kept in sync.

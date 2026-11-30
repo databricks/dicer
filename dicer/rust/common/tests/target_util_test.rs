@@ -14,7 +14,7 @@ use dicer_rust_testing::test_data::{
 };
 /// Example of valid Kubernetes cluster URIs.
 const VALID_CLUSTER_URIS: [Option<&str>; 3] = [
-    Some("kubernetes-cluster:prod/cloud1/public/region1/clustertype2/01"), // homegrown CP cluster
+    Some("kubernetes-cluster:prod/cloud1/public/region1/clustertype2/01"), // CP cluster
     Some("kubernetes-cluster:prod/cloud1/public/region1/clustertype3/01"), // general cluster
     None,                                                       // empty cluster URI is valid
 ];

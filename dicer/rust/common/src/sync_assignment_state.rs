@@ -7,7 +7,7 @@ use crate::diff_assignment::DiffAssignment;
 use crate::Generation;
 
 /// The parsed and validated representation of [`SyncAssignmentStateP`].
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SyncAssignmentState {
     /// Generation of the latest assignment known to the sender. This case is used when the sender
     /// believes the remote server knows of an assignment with a higher generation or may learn of

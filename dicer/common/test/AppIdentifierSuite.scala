@@ -4,7 +4,7 @@ import com.databricks.caching.util.TestUtils.assertThrow
 import com.databricks.dicer.common.testing.AppIdentifierTestUtils
 import com.databricks.testing.DatabricksTest
 
-/** Tests for [[AppIdentifier]]. */
+/** Tests for [[DicerAppIdentifier]]. */
 class AppIdentifierSuite extends DatabricksTest {
 
   // TODO(<internal bug>): AppIdentifierTestUtils configures the app identifier by replacing the
@@ -26,15 +26,15 @@ class AppIdentifierSuite extends DatabricksTest {
 
   /**
    * Configures the process-wide app identifier source with `name` and `instanceId` and returns the
-   * resulting [[AppIdentifier]].
+   * resulting [[DicerAppIdentifier]].
    *
    * Each call returns a distinct instance, which is how a test obtains two identifiers to compare
-   * given that [[AppIdentifier.getFromEnv]] is the only way to obtain one.
+   * given that [[DicerAppIdentifier.getFromEnv]] is the only way to obtain one.
    */
-  private def getIdentifierFromEnv(name: String, instanceId: String): AppIdentifier = {
+  private def getIdentifierFromEnv(name: String, instanceId: String): DicerAppIdentifier = {
     AppIdentifierTestUtils.configureForTest(name = name, instanceId = instanceId)
-    AppIdentifier.getFromEnv match {
-      case Some(appIdentifier: AppIdentifier) => appIdentifier
+    DicerAppIdentifier.getFromEnv match {
+      case Some(appIdentifier: DicerAppIdentifier) => appIdentifier
       case None => fail(s"getFromEnv returned no identifier for $name / $instanceId")
     }
   }
@@ -44,7 +44,7 @@ class AppIdentifierSuite extends DatabricksTest {
     // process. Do this by configuring both and confirming the returned identifier carries them.
 
     // Setup: Configure both an app name and an app instance for the process.
-    val appIdentifier: AppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
+    val appIdentifier: DicerAppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
 
     // Verify: The returned identifier carries the configured values.
     assertResult("test-app")(appIdentifier.name)
@@ -60,7 +60,7 @@ class AppIdentifierSuite extends DatabricksTest {
     AppIdentifierTestUtils.clearForTest()
 
     // Verify: getFromEnv yields no identifier.
-    assertResult(None)(AppIdentifier.getFromEnv)
+    assertResult(None)(DicerAppIdentifier.getFromEnv)
   }
 
   test("getFromEnv throws when the configured app name or instance is invalid") {
@@ -76,7 +76,7 @@ class AppIdentifierSuite extends DatabricksTest {
 
     // Verify: Reading the identifier throws.
     assertThrow[IllegalArgumentException]("Invalid app identifier 'Invalid_Name'") {
-      AppIdentifier.getFromEnv
+      DicerAppIdentifier.getFromEnv
     }
 
     // Setup: Configure an app instance that fails validation.
@@ -87,16 +87,16 @@ class AppIdentifierSuite extends DatabricksTest {
 
     // Verify: Reading the identifier throws.
     assertThrow[IllegalArgumentException]("Invalid app instance identifier 'Invalid_Instance'") {
-      AppIdentifier.getFromEnv
+      DicerAppIdentifier.getFromEnv
     }
   }
 
   test("identifiers with the same app name and app instance are equal and share a hash code") {
     // Test plan: Verify that equality is structural rather than by reference, which matters because
-    // AppIdentifier is not a case class and so defines equals and hashCode by hand. Do this by
+    // DicerAppIdentifier is not a case class and so defines equals and hashCode by hand. Do this by
     // obtaining two separately created identifiers for the same app name and app instance.
-    val appIdentifier: AppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
-    val sameAppIdentifier: AppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
+    val appIdentifier: DicerAppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
+    val sameAppIdentifier: DicerAppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
 
     // Verify: The two identifiers are distinct objects that compare equal and hash alike.
     assert(!appIdentifier.eq(sameAppIdentifier), "expected two distinct instances")
@@ -108,9 +108,9 @@ class AppIdentifierSuite extends DatabricksTest {
     // Test plan: Verify that equality considers both fields, so that identifiers differing in
     // either one do not compare equal. Do this by comparing an identifier against one that differs
     // only in its app name and one that differs only in its app instance.
-    val appIdentifier: AppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
-    val differentName: AppIdentifier = getIdentifierFromEnv("other-app", "test-instance")
-    val differentInstanceId: AppIdentifier = getIdentifierFromEnv("test-app", "other-instance")
+    val appIdentifier: DicerAppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
+    val differentName: DicerAppIdentifier = getIdentifierFromEnv("other-app", "test-instance")
+    val differentInstanceId: DicerAppIdentifier = getIdentifierFromEnv("test-app", "other-instance")
 
     // Verify: Neither identifier compares equal to the original.
     assert(appIdentifier != differentName, "identifiers with different app names must be unequal")
@@ -123,7 +123,7 @@ class AppIdentifierSuite extends DatabricksTest {
   test("an identifier is unequal to a value that is not an app identifier") {
     // Test plan: Verify that equals rejects a value of an unrelated type rather than throwing. Do
     // this by comparing an identifier against a string.
-    val appIdentifier: AppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
+    val appIdentifier: DicerAppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
 
     // Verify: The identifier does not equal an unrelated value.
     assert(!appIdentifier.equals("test-app"), "an identifier must not equal a String")
@@ -132,9 +132,11 @@ class AppIdentifierSuite extends DatabricksTest {
   test("toString includes the app name and the app instance") {
     // Test plan: Verify that the string form names both parts of the identifier, since it is what
     // appears in logs. Do this by rendering a configured identifier.
-    val appIdentifier: AppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
+    val appIdentifier: DicerAppIdentifier = getIdentifierFromEnv("test-app", "test-instance")
 
     // Verify: Both configured values appear in the rendered identifier.
-    assertResult("AppIdentifier(test-app, test-instance)")(appIdentifier.toString)
+    assertResult("DicerAppIdentifier(name=test-app, instanceId=test-instance)")(
+      appIdentifier.toString
+    )
   }
 }

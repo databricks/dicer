@@ -289,18 +289,23 @@ class DicerAssignerConf(config: Config)
     configure("databricks.dicer.assigner.enableDicerSimulatorEventLogging", false)
 
   /**
-   * The maximum number of clients (per target) that should quickly sync their assignment back to
-   * the Assigner during assignment recovery (i.e. when the Assigner has no assignment and needs the
-   * latest assignment from clients). This bound applies separately to each generation, ensuring
-   * the Assigner can always sync with the highest generation assignment.
-   *
-   * Defaults to 0, which disables this bound.
+   * Whether a standby Assigner reports the client's own generation, instead of the empty
+   * generation, in the redirect it returns. See the standby case in `Assigner.handleWatch`.
+   * Set to false to restore the empty generation.
    */
-  val maxClientsPromptedForAssignmentRecovery: Int =
-    configure("databricks.dicer.assigner.maxClientsPromptedForAssignmentRecovery", 0)
+  val standbyEchoesClientGeneration: Boolean =
+    configure("databricks.dicer.assigner.standbyEchoesClientGeneration", true)
+
+  /**
+   * Maximum requests for client assignments per second per target, with a burst of one second of
+   * requests. Use Long.MaxValue for no practical limit. Clients above the limit receive their own
+   * generation in the response. These clients omit assignments from their next requests.
+   */
+  val assignmentRequestsPerSecond: Long =
+    configure("databricks.dicer.assigner.assignmentRequestsPerSecond", Long.MaxValue)
   require(
-    maxClientsPromptedForAssignmentRecovery >= 0,
-    "maxClientsPromptedForAssignmentRecovery must be non-negative."
+    assignmentRequestsPerSecond > 0,
+    "assignmentRequestsPerSecond must be positive."
   )
 
   /**
@@ -410,6 +415,14 @@ class DicerAssignerConf(config: Config)
       "databricks.dicer.assigner.storeNamespacePrefix",
       defaultValue = ""
     )
+
+  /**
+   * Incarnation used for etcd Assigner membership versions, independent of the assignment and
+   * preferred-assigner store incarnations. Versions with greater incarnations supersede those from
+   * the previous incarnation.
+   */
+  val assignerMembershipStoreIncarnation: Long =
+    configure("databricks.dicer.assigner.assignerMembership.storeIncarnation", 0L)
 
   /**
    * Whether the assigner performs validation of the target in a watch request using App

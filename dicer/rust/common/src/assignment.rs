@@ -337,7 +337,7 @@ impl Assignment {
     /// Returns either the full assignment or an error if the diff cannot be used.
     pub fn from_diff(
         known_assignment_opt: Option<&Assignment>,
-        diff: DiffAssignment,
+        diff: &DiffAssignment,
     ) -> Result<Assignment, Status> {
         if let Some(known_assignment) = known_assignment_opt {
             #[allow(clippy::comparison_chain)] // Basic comparison operators are more readable here.
@@ -350,14 +350,7 @@ impl Assignment {
             }
         }
 
-        // Capture the fields from the diff before we consume the diff to get its slice map by
-        // value.
-        let is_frozen: bool = diff.is_frozen();
-        let generation: Generation = diff.generation();
-        let assigner_service_info_opt: Option<AssignerServiceInfo> =
-            diff.assigner_service_info_opt().cloned();
-
-        let slice_map: SliceMap<InternalSliceAssignment> = match diff.into_slice_map() {
+        let slice_map: SliceMap<InternalSliceAssignment> = match diff.slice_map() {
             DiffAssignmentSliceMap::Partial {
                 diff_generation,
                 slice_map,
@@ -366,18 +359,18 @@ impl Assignment {
                     // We can't create an assignment from a diff when there is no known assignment.
                     Status::invalid_argument("Can't use diff because there is no known assignment")
                 })?;
-                full_slice_map_from_partial_diff(known_assignment, diff_generation, slice_map)?
+                full_slice_map_from_partial_diff(known_assignment, *diff_generation, slice_map)?
             }
 
             // If we have a full assignment, pass it through.
-            DiffAssignmentSliceMap::Full(slice_map) => slice_map,
+            DiffAssignmentSliceMap::Full(slice_map) => slice_map.clone(),
         };
 
         Ok(Assignment {
-            is_frozen,
-            generation,
+            is_frozen: diff.is_frozen(),
+            generation: diff.generation(),
             slice_map,
-            assigner_service_info_opt,
+            assigner_service_info_opt: diff.assigner_service_info_opt().cloned(),
         })
     }
 }
@@ -389,7 +382,7 @@ impl Assignment {
 fn full_slice_map_from_partial_diff(
     known_assignment: &Assignment,
     diff_generation: Generation,
-    diff_slice_map: SliceMap<Option<InternalSliceAssignment>>,
+    diff_slice_map: &SliceMap<Option<InternalSliceAssignment>>,
 ) -> Result<SliceMap<InternalSliceAssignment>, Status> {
     if known_assignment.generation < diff_generation {
         // We don't have enough information to decode the assignment.
@@ -400,7 +393,7 @@ fn full_slice_map_from_partial_diff(
     type IntersectionSliceMap<'a> =
         SliceMap<IntersectionEntry<'a, InternalSliceAssignment, Option<InternalSliceAssignment>>>;
     let intersected: IntersectionSliceMap =
-        SliceMap::intersect(&known_assignment.slice_map, &diff_slice_map);
+        SliceMap::intersect(&known_assignment.slice_map, diff_slice_map);
 
     let mut new_slice_map_builder: SliceMapBuilder<InternalSliceAssignment> = SliceMap::builder();
     for entry in &intersected {

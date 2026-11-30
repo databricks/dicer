@@ -1,7 +1,21 @@
+load("//bazel/rules/java:java.bzl", "java_proto_library")
 load("//bazel/rules/rust:rules_rust.bzl", "rust_buffa_library", "rust_prost_library")
-load("@protobuf//bazel:java_proto_library.bzl", "java_proto_library")
 load("@rules_proto//proto:defs.bzl", "proto_library")
 load("@rules_scala//scala_proto:scala_proto.bzl", "scala_proto_library")
+
+proto_library(
+    name = "echo_proto",
+    srcs = ["echo.proto"],
+    visibility = ["//dicer:internal"],
+    deps = ["//wrappers/rpc:scalapb_proto"],
+)
+
+rust_prost_library(
+    name = "echo_proto_prost_lib",
+    crate_name = "dicer_common_test_proto_echo_proto",
+    proto = ":echo_proto",
+    visibility = ["//dicer:internal"],
+)
 
 proto_library(
     name = "test_data_proto",

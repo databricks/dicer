@@ -170,6 +170,11 @@ object ClerkMetrics {
     }
   }
 
+  /**
+   * Counts calls to [[com.databricks.dicer.external.Clerk.getStubForKey]], labeled by the target,
+   * the entry point used to create the Clerk (`factoryContext`), and whether the call supplied a
+   * secondary key (`secondaryKeyProvided`).
+   */
   private val getStubForKeyCallCount: SafeCounter = SafeCounter.create(
     metricName = "dicer_clerk_getstubforkey_call_count_total",
     help = "The number of times Clerk was called to get a stub for a key.",
@@ -182,6 +187,10 @@ object ClerkMetrics {
     )
   )
 
+  /**
+   * Counts Clerk instances created in this process, labeled by the target and the entry point used
+   * to create the Clerk (`factoryContext`).
+   */
   private val clerkCreatedTotal: SafeCounter = SafeCounter.create(
     metricName = "dicer_clerk_created_total",
     help =
@@ -190,6 +199,10 @@ object ClerkMetrics {
     labelNames = Seq("targetCluster", "targetName", "targetInstanceId", "factoryContext")
   )
 
+  /**
+   * Counts getNextStubForKey calls, labeled by the target, the entry point used to create the
+   * Clerk (`factoryContext`), and the [[ResourceType]] of the returned resource (`resourceType`).
+   */
   private val getNextStubForKeyCallCount: SafeCounter = SafeCounter.create(
     metricName = "dicer_clerk_getnextstubforkey_call_count_total",
     help = "The number of getNextStubForKey calls",
@@ -202,11 +215,16 @@ object ClerkMetrics {
     )
   )
 
-  // The histogram observes every `getNextStubForKey` picked resource count, which will inflate the
-  // histogram distribution towards 1. For example, if at the time of recording this metric,
-  // `RetryTokenImpl.pickedResources.size == 5`, the samples observed so far would've been
-  // [1, 2, 3, 4]. Ideally, only the successful attempt's pickedResources get reported, but that
-  // information is unknown at the Clerk's layer.
+  /**
+   * Distribution of the number of resources picked so far at each getNextStubForKey call, labeled
+   * by the target and the entry point used to create the Clerk (`factoryContext`).
+   *
+   * Every call is observed, not only the one whose resource the caller ends up using, so the
+   * distribution is biased towards 1. For example, if at the time of recording this metric,
+   * `RetryTokenImpl.pickedResources.size == 5`, the samples observed so far would've been
+   * [1, 2, 3, 4]. Ideally, only the successful attempt's pickedResources get reported, but that
+   * information is unknown at the Clerk's layer.
+   */
   private val getNextStubForKeyPickedResourceCountHistogram: Histogram = Histogram
     .build()
     .name("dicer_clerk_getnextstubforkey_picked_resource_count_histogram")

@@ -56,9 +56,16 @@ object TargetMetrics {
   /** Identifies which component fed an assignment into the assigner state machine. */
   sealed trait AssignmentDistributionSource
 
+  /** The cases of [[AssignmentDistributionSource]]. */
   object AssignmentDistributionSource {
+
+    /** The assignment was read from the assignment store or committed to it by a write. */
     case object Store extends AssignmentDistributionSource
+
+    /** The assignment was synced from a Clerk's watch request. */
     case object Clerk extends AssignmentDistributionSource
+
+    /** The assignment was synced from a Slicelet's watch request. */
     case object Slicelet extends AssignmentDistributionSource
 
     /** All cases of [[AssignmentDistributionSource]], for callers that iterate. */
@@ -473,6 +480,46 @@ object TargetMetrics {
         removalReason.toString
       )
       .inc()
+  }
+
+  /**
+   * Gauge tracking if the generate of a target has attempted to start a
+   * [[KubernetesTargetWatcher]]. It is a best-effort record of the attempt, not the watcher's
+   * current status.
+   */
+  private val assignmentGeneratorAttemptingToWatchTarget: Gauge = Gauge
+    .build()
+    .help("1 once a generator of the target attempted to start a KubernetesTargetWatcher")
+    .name("dicer_assigner_generator_attempted_target_watching")
+    .labelNames("targetType", "targetName", "targetInstanceId")
+    .register()
+
+  /**
+   * Records that a generator of `target` attempted to start a [[KubernetesTargetWatcher]].
+   *
+   * @param target The target of the generator.
+   */
+  def setAssignmentGeneratorAttemptingToWatchTarget(target: Target): Unit = {
+    assignmentGeneratorAttemptingToWatchTarget
+      .labels(
+        target.getTargetTypeLabel,
+        target.getTargetNameLabel,
+        target.getTargetInstanceIdLabel
+      )
+      .set(1)
+  }
+
+  /**
+   * Clears the gauge that a generator attempted to watch `target`.
+   *
+   * @param target The target of the generator.
+   */
+  def removeAssignmentGeneratorAttemptingToWatchTarget(target: Target): Unit = {
+    assignmentGeneratorAttemptingToWatchTarget.remove(
+      target.getTargetTypeLabel,
+      target.getTargetNameLabel,
+      target.getTargetInstanceIdLabel
+    )
   }
 
   /** Gauge tracking the current number of targets with active generators. */
@@ -959,6 +1006,25 @@ object TargetMetrics {
     .labelNames("targetCluster", "targetName", "targetInstanceId")
     .register()
 
+  // Track the replication threshold for the current assignment at the time it is generated. A Slice
+  // replica whose per-replica load exceeds this threshold is a candidate for replication.
+  private val replicateThresholdAtGeneration = Gauge
+    .build()
+    .name("dicer_assigner_replication_threshold_at_generation")
+    .help(
+      "Replication threshold for the current assignment at the time it is generated."
+    )
+    .labelNames("targetCluster", "targetName", "targetInstanceId")
+    .register()
+
+  /** Tracks key locality in the last reported reassignment. */
+  private val maxResourcesPer8BytePrefix = Gauge
+    .build()
+    .name("dicer_assigner_max_resources_per_8_byte_prefix")
+    .help("Maximum number of distinct resources assigned keys sharing an 8-byte prefix.")
+    .labelNames("targetCluster", "targetName", "targetInstanceId")
+    .register()
+
   /** Tracks the number of slices assigned to each resource. */
   private val numAssignedSlicesPerResource = Gauge
     .build()
@@ -980,8 +1046,12 @@ object TargetMetrics {
    *    `churnAndLoadStats.loadStatsUniformKeyAssignment`.
    *  - Per-resource min and max desired loads that were used to generate the new assignment,
    *    indicated by `desiredLoad`.
+   *  - The replication threshold used to generate the new assignment, indicated by
+   *    `desiredLoadOpt.replicateThreshold`.
    *  - The size limit relaxation ratio used to generate the new assignment, indicated by
    *    `desiredSizeLimitOpt.relaxationRatio`.
+   *  - The maximum number of resources assigned keys sharing an 8-byte prefix in the new
+   *    assignment, included in `churnAndLoadStats.loadStatsAfter`.
    *  - The number of assigned slices per resource in the new assignment, included in
    *    `churnAndLoadStats.loadStatsAfter`.
    *
@@ -1006,9 +1076,17 @@ object TargetMetrics {
     additionChurnRatio.report(target, churnStats.additionChurnRatio)
     loadBalancingChurnRatio.report(target, churnStats.loadBalancingChurnRatio)
 
+    val loadStatsAfter: AssignmentLoadStats = churnAndLoadStats.loadStatsAfter
+    maxResourcesPer8BytePrefix
+      .labels(
+        target.getTargetClusterLabel,
+        target.getTargetNameLabel,
+        target.getTargetInstanceIdLabel
+      )
+      .set(loadStatsAfter.maxResourcesPer8BytePrefix)
+
     // Export per-resource load metrics for the current assignment and the hypothetical assignment,
     // which contains the same resources as the current assignment.
-    val loadStatsAfter: AssignmentLoadStats = churnAndLoadStats.loadStatsAfter
     val loadStatsUniformKeyAssignment: AssignmentLoadStats =
       churnAndLoadStats.loadStatsUniformKeyAssignment
     val currentResourceMapping: Map[Squid, Int] =
@@ -1066,6 +1144,14 @@ object TargetMetrics {
         )
         .set(desiredLoad.minDesiredLoadExistingResource)
 
+      // Export the replication threshold used to generate the new assignment.
+      replicateThresholdAtGeneration
+        .labels(
+          target.getTargetClusterLabel,
+          target.getTargetNameLabel,
+          target.getTargetInstanceIdLabel
+        )
+        .set(desiredLoad.replicateThreshold)
     }
     for (desiredSizeLimit: Algorithm.DesiredSizeLimit <- desiredSizeLimitOpt) {
       sizeLimitRelaxationRatioAtGeneration
@@ -1452,6 +1538,7 @@ object TargetMetrics {
       )
     }
     numTopKeys.remove(targetClusterLabel, targetNameLabel, targetInstanceIdLabel)
+    maxResourcesPer8BytePrefix.remove(targetClusterLabel, targetNameLabel, targetInstanceIdLabel)
     maxDesiredLoadAtGeneration.remove(targetClusterLabel, targetNameLabel, targetInstanceIdLabel)
     minDesiredLoadAtGeneration.remove(targetClusterLabel, targetNameLabel, targetInstanceIdLabel)
     sizeLimitRelaxationRatioAtGeneration.remove(
@@ -1459,6 +1546,12 @@ object TargetMetrics {
       targetNameLabel,
       targetInstanceIdLabel
     )
+    replicateThresholdAtGeneration.remove(
+      targetClusterLabel,
+      targetNameLabel,
+      targetInstanceIdLabel
+    )
+
     // Clean up replica count distribution metrics.
     for (bucketLabel: String <- REPLICA_COUNT_BUCKETS.map(_.toDouble.toString) ++ Seq("+Inf")) {
       sliceReplicaCountHistogram.remove(
@@ -1505,6 +1598,10 @@ object TargetMetrics {
     )
   }
 
+  /**
+   * Decrements the active-generator gauge for `target`. Call once for each generator of `target`
+   * that shuts down.
+   */
   private def decrementNumActiveGenerators(target: Target): Unit = {
     numActiveGenerators
       .labels(
@@ -1623,18 +1720,31 @@ object TargetMetrics {
 
   /** The reason for shutting down a generator. */
   sealed trait GeneratorShutdownReason {
+
+    /** Returns the name of the reason, which is stable and suitable for use as a metric label. */
     def toString: String
   }
 
+  /** The cases of [[GeneratorShutdownReason]]. */
   object GeneratorShutdownReason {
+
+    /**
+     * The generator was shut down because the preferred assigner changed and this Assigner became a
+     * standby, which does not generate assignments.
+     */
     case object PREFERRED_ASSIGNER_CHANGE extends GeneratorShutdownReason {
       override def toString: String = "PREFERRED_ASSIGNER_CHANGE"
     }
 
+    /**
+     * The generator was shut down because the target's configuration changed; a new generator is
+     * created with the latest configuration on the next watch request.
+     */
     case object TARGET_CONFIG_CHANGE extends GeneratorShutdownReason {
       override def toString: String = "TARGET_CONFIG_CHANGE"
     }
 
+    /** The generator was shut down because its target received no watch requests for too long. */
     case object GENERATOR_INACTIVITY extends GeneratorShutdownReason {
       override def toString: String = "GENERATOR_INACTIVITY"
     }
@@ -1668,6 +1778,7 @@ object TargetMetrics {
       podSetSizeReported.clear()
       numActiveGenerators.clear()
       targetsWithActiveGenerators.clear()
+      assignmentGeneratorAttemptingToWatchTarget.clear()
       latestWrittenAssignmentIncarnationGauge.clear()
       latestWrittenGenerationNumberGauge.clear()
       latestKnownGenerationIncarnationGauge.clear()
@@ -1676,10 +1787,12 @@ object TargetMetrics {
       staticPerResourceLoadAtGeneration.clear()
       realTimeLoadPerResource.clear()
       numAssignedSlicesPerResource.clear()
+      maxResourcesPer8BytePrefix.clear()
       numTopKeys.clear()
       maxDesiredLoadAtGeneration.clear()
       minDesiredLoadAtGeneration.clear()
       sizeLimitRelaxationRatioAtGeneration.clear()
+      replicateThresholdAtGeneration.clear()
       assignmentLoadDistributionHistogram.clear()
       sliceReplicaCountHistogram.clear()
       keyOfDeathHeuristic.clear()

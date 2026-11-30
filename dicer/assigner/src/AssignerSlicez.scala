@@ -136,6 +136,11 @@ object AssignerSlicez {
 
 /** Trait that allows the caller to get the [[AssignerSlicezData]] for displaying. */
 trait AssignerSlicezDataExporter {
+
+  /**
+   * Returns a future that completes with a snapshot of the Assigner's slicez data, covering all
+   * targets that are active at the time of the call.
+   */
   def getSlicezData: Future[AssignerSlicezData]
 }
 

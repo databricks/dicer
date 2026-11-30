@@ -179,8 +179,8 @@ class AssignmentGenerator(
     }
 
     event match {
-      case Event.TerminationSignalFromKubernetes(resourceUuid) =>
-        handleTerminationSignalFromKubernetes(tickerTime, instant, outputBuilder, resourceUuid)
+      case Event.InformClusterManagerResources(terminatingUuids: Set[UUID]) =>
+        handleInformClusterManagerResources(tickerTime, instant, outputBuilder, terminatingUuids)
       case Event.WatchRequest(request) =>
         handleWatchRequest(tickerTime, instant, outputBuilder, request)
       case Event.AssignmentWriteComplete(result, contextOpt) =>
@@ -557,13 +557,13 @@ class AssignmentGenerator(
     // which declare the start and end of a key of death scenario, respectively.
   }
 
-  /** Handles termination signal from Kubernetes. */
-  private def handleTerminationSignalFromKubernetes(
+  /** Handles the full set of terminating pods from Kubernetes. */
+  private def handleInformClusterManagerResources(
       tickerTime: TickerTime,
       instant: Instant,
       outputBuilder: StateMachineOutput.Builder[DriverAction],
-      resourceUuid: UUID): Unit = {
-    val event = HealthWatcher.Event.PodTerminatingFromKubernetes(resourceUuid)
+      terminatingUuids: Set[UUID]): Unit = {
+    val event = HealthWatcher.Event.InformClusterManagerResources(terminatingUuids)
     handleHealthWatcherOutput(
       tickerTime,
       instant,
@@ -642,56 +642,79 @@ class AssignmentGenerator(
       source,
       outputBuilder
     )
+    maybeStartKubernetesWatch(request, outputBuilder)
+  }
 
-    target match {
+  /**
+   * Starts the k8s watch for [[target]] on the first Slicelet watch request with a non-empty
+   * namespace, and checks each later Slicelet request's namespace against the watched one. A
+   * Slicelet request with an empty namespace, or with a namespace other than the watched one, fires
+   * an alert.
+   *
+   * @param request A watch request from a Slicelet or Clerk of [[target]].
+   * @param outputBuilder The builder to which the actions are appended.
+   */
+  private def maybeStartKubernetesWatch(
+      request: ClientRequest,
+      outputBuilder: StateMachineOutput.Builder[DriverAction]): Unit = {
+    // The Assigner can talk only to the k8s API server of its own cluster, so we watch the pods of
+    // a target only when they run in that cluster. Each `Target` type has its own rule for this.
+    //
+    // Note also that we (intentionally) avoid checking or alerting on empty/mismatched k8s
+    // namespaces for remote cluster Slicelets, since otherwise we'd potentially generate alerts for
+    // functionality which is unsupported and have no plans to support (there currently exists no
+    // way to watch k8s API servers in remote clusters.)
+    val shouldStart: Boolean = target match {
       case kubernetesTarget: KubernetesTarget =>
-        // Since we're only able to watch the k8s API server in the local cluster, we only create a
-        // watcher when the target is local (note that if the target's cluster URI is absent, it is
-        // implicitly in the local cluster.)
-        //
-        // Note also that we (intentionally) avoid checking or alerting on empty/mismatched k8s
-        // namespaces for remote cluster Slicelets, since otherwise we'd potentially generate alerts
-        // for functionality which is unsupported and have no plans to support (there currently
-        // exists no way to watch k8s API servers in remote clusters.)
-        if (kubernetesTarget.clusterOpt.getOrElse(config.clusterUri) == config.clusterUri) {
-          (request.subscriberData, watchedKubernetesNamespaceOpt) match {
-            case (sliceletData: SliceletData, None) =>
-              logger.expect(
-                sliceletData.kubernetesNamespace.nonEmpty,
-                CachingErrorCode.SLICELET_EMPTY_NAMESPACE,
-                s"Received empty namespace from Slicelet ${sliceletData.squid}"
-              )
-              if (sliceletData.kubernetesNamespace.nonEmpty) {
-                // Add an action to start the KubernetesTargetWatcher if we haven't started a watch
-                // yet.
-                val watchTarget = KubernetesWatchTarget(
-                  appName = target.getKubernetesAppName,
-                  namespace = sliceletData.kubernetesNamespace
-                )
-                outputBuilder.appendAction(DriverAction.StartKubernetesTargetWatcher(watchTarget))
-                watchedKubernetesNamespaceOpt = Some(sliceletData.kubernetesNamespace)
-              }
-
-            case (sliceletData: SliceletData, Some(watchedKubernetesNamespace: String)) =>
-              logger.expect(
-                watchedKubernetesNamespace == sliceletData.kubernetesNamespace,
-                CachingErrorCode.SLICELET_NAMESPACE_MISMATCH,
-                s"Mismatch in namespace reported by Slicelet and the namespace we are watching. " +
-                s"Slicelet(${sliceletData.squid}) namespace: " +
-                s"${sliceletData.kubernetesNamespace}, Watched namespace: " +
-                watchedKubernetesNamespace,
-                30.seconds
-              )
-            case (ClerkData, _) =>
-            // We don't watch the health of Clerks, nothing to do.
-          }
-        }
+        // We watch a `KubernetesTarget` when it names the Assigner's cluster or names no cluster
+        // in its `clusterOpt`. If no cluster is defined, the client sending watch requests is
+        // assumed to be in the same cluster as the Assigner.
+        kubernetesTarget.clusterOpt.getOrElse(config.clusterUri) == config.clusterUri
       case _: AppTarget =>
         // AppTargets are currently only used by targets in the data-plane, so we cannot watch the
         // k8s API server for them. Once AppTargets are used in the same cluster as the Assigner,
         // we should watch the k8s API server for them.
         // TODO(<internal bug>): Watch k8s API server for AppTargets where possible
-        ()
+        false
+    }
+    if (shouldStart) {
+      (request.subscriberData, watchedKubernetesNamespaceOpt) match {
+        case (sliceletData: SliceletData, None) =>
+          logger.expect(
+            sliceletData.kubernetesNamespace.nonEmpty,
+            CachingErrorCode.SLICELET_EMPTY_NAMESPACE,
+            s"Received empty namespace from Slicelet ${sliceletData.squid}"
+          )
+          if (sliceletData.kubernetesNamespace.nonEmpty) {
+            // Add an action to start the KubernetesTargetWatcher if we haven't started a watch
+            // yet.
+            val watchTarget = WatchTarget.Kubernetes(
+              appName = target.getKubernetesAppName,
+              namespace = sliceletData.kubernetesNamespace
+            )
+            outputBuilder.appendAction(DriverAction.StartKubernetesTargetWatcher(watchTarget))
+            TargetMetrics.setAssignmentGeneratorAttemptingToWatchTarget(target)
+            watchedKubernetesNamespaceOpt = Some(sliceletData.kubernetesNamespace)
+          }
+
+        case (sliceletData: SliceletData, Some(watchedKubernetesNamespace: String)) =>
+          // Keep setting the gauge on every Slicelet request even after creating the
+          // KubernetesTargetWatcher. A shutting-down generator handling the same target
+          // may asynchronously clear our newly set metrics, so re-setting ensures the
+          // metric stays recorded.
+          TargetMetrics.setAssignmentGeneratorAttemptingToWatchTarget(target)
+          logger.expect(
+            watchedKubernetesNamespace == sliceletData.kubernetesNamespace,
+            CachingErrorCode.SLICELET_NAMESPACE_MISMATCH,
+            s"Mismatch in namespace reported by Slicelet and the namespace we are watching. " +
+            s"Slicelet(${sliceletData.squid}) namespace: " +
+            s"${sliceletData.kubernetesNamespace}, Watched namespace: " +
+            watchedKubernetesNamespace,
+            30.seconds
+          )
+        case (ClerkData, _) =>
+        // We don't watch the health of Clerks, nothing to do.
+      }
     }
   }
 
@@ -934,6 +957,9 @@ class AssignmentGenerator(
       resources,
       targetConfig.ownerTeamName
     )
+    if (watchedKubernetesNamespaceOpt.isDefined) {
+      TargetMetrics.removeAssignmentGeneratorAttemptingToWatchTarget(target)
+    }
     runState = RunState.Shutdown
     // Stop the watchers because there is no longer a need for these signals.
     outputBuilder.appendAction(DriverAction.StopKubernetesTargetWatcher())
@@ -1058,10 +1084,19 @@ class AssignmentGenerator(
   }
 
   object forTest {
+
+    /**
+     * Delivers `event` to the generator's state machine at the given times, as the driver would,
+     * and returns the resulting output (actions and next desired advance time).
+     */
     def onEvent(tickerTime: TickerTime, instant: Instant, event: Event): Output = {
       AssignmentGenerator.this.onEvent(tickerTime, instant, event)
     }
 
+    /**
+     * Advances the generator's state machine to the given times without a new event, as the
+     * driver would, and returns the resulting output (actions and next desired advance time).
+     */
     def onAdvance(tickerTime: TickerTime, instant: Instant): Output = {
       AssignmentGenerator.this.onAdvance(tickerTime, instant)
     }
@@ -1194,10 +1229,10 @@ object AssignmentGenerator {
     case class AssignmentReceived(assignment: Assignment) extends Event
 
     /**
-     * Informs the generator that a termination signal was received from Kubernetes for a given
-     * resourceUuid.
+     * Informs the generator of the full set of resource UUIDs that the cluster manager
+     * (Kubernetes) reports as terminating. Each event replaces the set from the previous event.
      */
-    case class TerminationSignalFromKubernetes(resourceUuid: UUID) extends Event
+    case class InformClusterManagerResources(terminatingUuids: Set[UUID]) extends Event
 
     /** Informs the generator that it should stop generating assignments. */
     case class Shutdown() extends Event
@@ -1254,9 +1289,10 @@ object AssignmentGenerator {
      * After outputting this action, the state machine must output [[StopKubernetesTargetWatcher]]
      * before it outputs this event again.
      */
-    case class StartKubernetesTargetWatcher(watchTarget: KubernetesWatchTarget) extends DriverAction
+    case class StartKubernetesTargetWatcher(watchTarget: WatchTarget.Kubernetes)
+        extends DriverAction
 
-    /** Asks the driver to stop the previously started [[KubernetesWatchTarget]], if any. */
+    /** Asks the driver to stop the previously started [[WatchTarget.Kubernetes]], if any. */
     case class StopKubernetesTargetWatcher() extends DriverAction
 
     /**

@@ -2,14 +2,53 @@ package com.databricks.dicer.common
 
 import java.nio.ByteBuffer
 
-import com.databricks.caching.util.TestUtils.assertThrow
+import com.databricks.caching.util.TestUtils.{assertThrow, loadTestData}
 import com.google.protobuf.ByteString
+import com.databricks.dicer.common.test.SliceKeySegmentedFingerprintBuilderTestDataP
+import com.databricks.dicer.common.test.SliceKeySegmentedFingerprintBuilderTestDataP.{
+  OperationP,
+  TestCaseP
+}
 import com.databricks.dicer.external.SliceKey
 import com.databricks.dicer.friend.external.SliceKeySegmentedFingerprintBuilder
 import com.databricks.testing.DatabricksTest
 
 class SliceKeySegmentedFingerprintBuilderSuite extends DatabricksTest {
 
+  private val TEST_DATA: SliceKeySegmentedFingerprintBuilderTestDataP =
+    loadTestData[SliceKeySegmentedFingerprintBuilderTestDataP](
+      "dicer/common/test/data/slice_key_segmented_fingerprint_builder_test_data.textproto"
+    )
+
+  namedGridTest("segmented builder golden bytes")(
+    TEST_DATA.testCases.map { testCase: TestCaseP =>
+      testCase.getDescription -> testCase
+    }
+  ) { testCase: TestCaseP =>
+    // Test plan: Verify that the builder produces the expected key bytes for each test case. Verify
+    // this by applying the operations in order to a new builder and comparing the complete key
+    // with the expected bytes.
+
+    val builder = SliceKeySegmentedFingerprintBuilder.create()
+    for (operation: OperationP <- testCase.operations) {
+      operation.operation match {
+        case OperationP.Operation.PutLong(value) => builder.putLong(value)
+        case OperationP.Operation.PutString(value) => builder.putString(value)
+        case OperationP.Operation.PutBytes(value) => builder.putBytes(value)
+        case OperationP.Operation.NextFingerprint(_) => builder.nextFingerprint()
+        case OperationP.Operation.Empty => fail("Empty operation in test data")
+      }
+    }
+    val key: SliceKey = builder.build()
+    val expectedBytes: Seq[Byte] = testCase.expectedRawBytes.map { byte: Int =>
+      byte.toByte
+    }
+    val expectedRawBytes: ByteString = ByteString.copyFrom(expectedBytes.toArray)
+    assertResult(expectedRawBytes)(key.toRawBytes)
+  }
+
+  // Not in the shared test data because it covers the Scala-specific `putBytes` overloads, which
+  // the test data cannot distinguish.
   test("fingerprints each segment in order") {
     // Test plan: Verify that the key is the concatenation of each segment's fingerprint, including
     // a trailing empty segment. Do this by building a three-segment key with every put overload
@@ -38,26 +77,8 @@ class SliceKeySegmentedFingerprintBuilderSuite extends DatabricksTest {
     assert(key.toRawBytes == first.toRawBytes.concat(second.toRawBytes).concat(empty.toRawBytes))
   }
 
-  test("builds eight segments") {
-    // Test plan: Verify that the maximum number of segments produces a 64-byte key that is the
-    // concatenation of each segment's fingerprint. Do this by putting different values into every
-    // segment and comparing the key with single-segment keys built from the same values.
-    val builder: SliceKeySegmentedFingerprintBuilder = SliceKeySegmentedFingerprintBuilder.create()
-    var expected: ByteString = ByteString.EMPTY
-    for (i: Int <- 0 until 8) {
-      if (i > 0) {
-        builder.nextFingerprint()
-      }
-      builder.putString(s"segment$i").putLong(i.toLong)
-      val segmentKey: SliceKey =
-        SliceKey.newFingerprintBuilder().putString(s"segment$i").putLong(i.toLong).build()
-      expected = expected.concat(segmentKey.toRawBytes)
-    }
-    val key: SliceKey = builder.build()
-    assert(key.toRawBytes == expected)
-    assert(key.toRawBytes.size() == 64)
-  }
-
+  // Not in the shared test data because the Rust builder is consumed by `build()`, so reusing a
+  // builder is Scala-specific.
   test("build leaves the builder usable") {
     // Test plan: Verify that `build()` does not modify the builder. Do this by building the same
     // builder repeatedly, then putting more values into its open segment and starting another
@@ -90,6 +111,8 @@ class SliceKeySegmentedFingerprintBuilderSuite extends DatabricksTest {
     assert(builder.build() == keyAfterNextFingerprint)
   }
 
+  // Not in the shared test data because Rust rejects a ninth segment at compile time, so the test
+  // data only contains valid keys.
   test("build throws for more than eight segments") {
     // Test plan: Verify that `build()` throws once a ninth segment is started, including after a
     // put and with a tenth segment, and that `nextFingerprint()` itself does not throw.

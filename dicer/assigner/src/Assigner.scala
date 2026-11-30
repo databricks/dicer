@@ -240,9 +240,20 @@ class Assigner private (
         case AssignerRole.Standby =>
           // If the current assigner is a standby, redirect the watch request to the preferred
           // assigner.
+          //
+          // A standby has no assignment. Reporting the empty generation tells a client with an
+          // assignment that this server is behind. Clients reach standbys through the Service
+          // address, so the client's next request through the Service (for example, a retry
+          // after the preferred Assigner fails to answer) then carries its whole assignment, and
+          // usually reaches a standby again. So, unless `standbyEchoesClientGeneration` is
+          // disabled, the standby echoes the client's own generation instead, and only the
+          // preferred Assigner asks clients for their assignments.
+          val reportedGeneration: Generation =
+            if (conf.standbyEchoesClientGeneration) request.getKnownGeneration
+            else Generation.EMPTY
           Future.successful(
             ClientResponse(
-              syncState = KnownGeneration(Generation.EMPTY),
+              syncState = KnownGeneration(reportedGeneration),
               suggestedRpcTimeout = getSuggestedWatchRpcTimeout(request),
               redirect = outboundRedirect
             ).toProto
@@ -291,6 +302,7 @@ class Assigner private (
    *
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def getAssignerInfoSync: AssignerInfo = {
     sec.assertCurrentContext()
     assignerInfo
@@ -344,6 +356,7 @@ class Assigner private (
    *
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def createAndStartDatabricksServer(): DatabricksServerWrapper = {
     sec.assertCurrentContext()
     val serviceBuilder: GenericRpcServiceBuilder = GenericRpcServiceBuilder.create()
@@ -427,6 +440,7 @@ class Assigner private (
    *
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def onPreferredAssignerConfigChange(newConfig: PreferredAssignerConfig): Unit = {
     sec.assertCurrentContext()
     newConfig.role match {
@@ -450,6 +464,7 @@ class Assigner private (
    * DANGER: Do not call this while there's an outstanding iterator over [[activeTargetManagers]],
    * as it will be invalidated!
    */
+  @GuardedBy("sec")
   private[this] def removeManager(target: Target, reason: GeneratorShutdownReason): Unit = {
     sec.assertCurrentContext()
     for (manager: TargetManager <- activeTargetManagers.remove(target)) {
@@ -505,6 +520,7 @@ class Assigner private (
    * PRECONDITION: The current assigner must be preferred.
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def handleWatchAsPreferredAssigner(
       rpcContext: RPCContext,
       request: ClientRequest,
@@ -546,6 +562,7 @@ class Assigner private (
    *
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def useAlternativeTargetEnabled(target: Target): Boolean = {
     sec.assertCurrentContext()
     val targetName: TargetName = TargetName.forTarget(target)
@@ -586,6 +603,7 @@ class Assigner private (
     "if use_alternative_target is enabled but the request omits alternative_target or names a " +
     "different target"
   )
+  @GuardedBy("sec")
   private[this] def replaceWithAlternativeTarget(request: ClientRequest): ClientRequest = {
     sec.assertCurrentContext()
     if (!useAlternativeTargetEnabled(request.target)) {
@@ -642,6 +660,7 @@ class Assigner private (
    *
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def getTargetManager(target: Target): Option[TargetManager] = {
     sec.assertCurrentContext()
     // If a target state already exists in the map, it is returned directly. Otherwise, if a
@@ -726,6 +745,7 @@ class Assigner private (
    *
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def cleanupInactiveTargets(): Unit = {
     sec.assertCurrentContext()
     val currentTime: TickerTime = sec.getClock.tickerTime()
@@ -796,7 +816,7 @@ class Assigner private (
         getSuggestedClerkRpcTimeoutFn = () => conf.getAssignerSuggestedClerkWatchTimeout,
         suggestedSliceletRpcTimeout = conf.watchServerSuggestedRpcTimeout,
         SubscriberHandler.Location.Assigner,
-        maxSubscribersPromptedForAssignmentRecovery = conf.maxClientsPromptedForAssignmentRecovery
+        assignmentRequestsPerSecond = conf.assignmentRequestsPerSecond
       )
     }
 
@@ -947,6 +967,7 @@ class Assigner private (
      * Stops the active generator and clears the internal state so that the next watch request for
      * the target will create a new generator.
      */
+    @GuardedBy("sec")
     private def stopGenerator(reason: GeneratorShutdownReason): Unit = {
       sec.assertCurrentContext()
       for (generator: AssignmentGeneratorDriver <- generatorOpt) {
@@ -960,6 +981,7 @@ class Assigner private (
     /**
      * Returns the current active generator for the target, or creates a new one if none exists.
      */
+    @GuardedBy("sec")
     private def getGenerator(): AssignmentGeneratorDriver = {
       sec.assertCurrentContext()
       generatorOpt match {
@@ -1032,6 +1054,9 @@ object Assigner {
 
   /** The [[EtcdClient]] namespace suffix in which preferred Assigner records are written. */
   private[dicer] val PREFERRED_ASSIGNER_ETCD_NAMESPACE_SUFFIX = "preferred-assigner"
+
+  /** The [[EtcdClient]] namespace suffix in which Assigner membership records are written. */
+  private[dicer] val ASSIGNER_MEMBERSHIP_ETCD_NAMESPACE_SUFFIX = "assigner-membership"
 
   /**
    * The priority at which to register the Assigner shutdown hook, which triggers the Assigner to
@@ -1223,11 +1248,19 @@ object Assigner {
    */
   private[dicer] def getPreferredAssignerEtcdNamespace(
       conf: DicerAssignerConf): EtcdClient.KeyNamespace = {
+    getEtcdNamespace(conf, PREFERRED_ASSIGNER_ETCD_NAMESPACE_SUFFIX)
+  }
+
+  /** Returns the etcd namespace containing this deployment's Assigner membership records. */
+  private[dicer] def getAssignerMembershipEtcdNamespace(
+      conf: DicerAssignerConf): EtcdClient.KeyNamespace = {
+    getEtcdNamespace(conf, ASSIGNER_MEMBERSHIP_ETCD_NAMESPACE_SUFFIX)
+  }
+
+  /** Combines the deployment's store prefix with an etcd namespace suffix. */
+  private def getEtcdNamespace(conf: DicerAssignerConf, suffix: String): EtcdClient.KeyNamespace = {
     val prefixSeparator: String = if (conf.storeNamespacePrefix.isEmpty) "" else "-"
-    EtcdClient.KeyNamespace(
-      s"${conf.storeNamespacePrefix}$prefixSeparator" +
-      PREFERRED_ASSIGNER_ETCD_NAMESPACE_SUFFIX
-    )
+    EtcdClient.KeyNamespace(s"${conf.storeNamespacePrefix}$prefixSeparator$suffix")
   }
 
   /**

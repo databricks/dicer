@@ -114,7 +114,8 @@ class AssignerInactiveTargetGcSuite extends DatabricksTest with TestName {
       watchAddress = WatchAddress.fromAddress(s"http://localhost:${testEnv.getAssignerPort}"),
       tlsOptionsOpt = TLSOptionsMigration.convert(TestSslArguments.clientSslArgs),
       watchFromDataPlane = false,
-      sourceIpOpt = None
+      sourceIpOpt = None,
+      disableMaxNumConcurrentRequests = false
     )
   )
 

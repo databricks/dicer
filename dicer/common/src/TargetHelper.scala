@@ -169,6 +169,12 @@ private[dicer] object TargetHelper {
       case appTarget: AppTarget => appTarget.instanceId
     }
 
+    /** Returns the "targetType" label value to use in metrics. */
+    private[dicer] def getTargetTypeLabel: String = target match {
+      case _: KubernetesTarget => "KubernetesTarget"
+      case _: AppTarget => "AppTarget"
+    }
+
     /** Returns a description of the target used as a prefix for related log messages. */
     private[dicer] def getLoggerPrefix: String = target.toParseableDescription
   }

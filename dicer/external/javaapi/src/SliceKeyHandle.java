@@ -7,14 +7,9 @@ package com.databricks.dicer.external.javaapi;
  *
  * <pre>{@code
  * try (SliceKeyHandle handle = slicelet.createHandle(key)) {
- *     if (handle.isAssignedContinuously()) {
- *         handle.incrementLoadBy(5);
- *         // Process request with the key
- *         processRequest(handle, request);
- *     } else {
- *         // Key is no longer assigned to this pod; handle accordingly.
- *     }
- *   } // handle.close() is called automatically
+ *     handle.incrementLoadBy(1000);
+ *     processRequest(handle, request);
+ * } // handle.close() is called automatically
  * }</pre>
  */
 public final class SliceKeyHandle implements AutoCloseable {

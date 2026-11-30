@@ -37,10 +37,10 @@ import com.databricks.common.util.ShutdownHookManager
 import com.databricks.dicer.client.featurerollouts.DicerClientFeatureRolloutFlag
 import com.databricks.dicer.common.WatchServerHelper.WATCH_RPC_TIMEOUT
 import com.databricks.dicer.common.{
-  AppIdentifier,
   Assignment,
   AssignmentMetricsSource,
   ClientType,
+  DicerAppIdentifier,
   Generation,
   SliceSetImpl,
   SliceletData,
@@ -313,6 +313,19 @@ private[dicer] object SliceletImpl {
   private val logger = PrefixLogger.create(this.getClass, "")
 
   /**
+   * Maximum number of CDF points a Slicelet reports across all its assigned Slices per load report,
+   * split across Slices. Only relevant when distribution reporting is enabled. See
+   * <internal link>.
+   */
+  private val LOAD_DISTRIBUTION_CDF_POINT_BUDGET_PER_SLICELET: Int = 100
+
+  /**
+   * Maximum key length in bytes recorded in load distributions and top keys. Longer keys are
+   * omitted from both, but still count toward their Slice's total load.
+   */
+  private val SLICELET_LOAD_DISTRIBUTION_MAX_KEY_LENGTH_BYTES: Int = 64
+
+  /**
    * Used to enforce that only a single `SliceletImpl` instance is created per process, except in
    * unit tests.
    */
@@ -391,8 +404,8 @@ private[dicer] object SliceletImpl {
     // TODO(<internal bug>): Remove the alternative target once all client-side callsites use AppTarget.
     val alternativeTargetOpt: Option[AppTarget] =
       try {
-        AppIdentifier.getFromEnv match {
-          case Some(appIdentifier: AppIdentifier) =>
+        DicerAppIdentifier.getFromEnv match {
+          case Some(appIdentifier: DicerAppIdentifier) =>
             Target.createAppTarget(target.name, appIdentifier.instanceId) match {
               case appTarget: AppTarget => Some(appTarget)
               // $COVERAGE-OFF$: createAppTarget always returns an AppTarget, so this is
@@ -476,12 +489,26 @@ private[dicer] object SliceletImpl {
 
     // Accumulates load observed by this Slicelet.
     val metrics = new SliceletMetrics(target)
+    val loadDistributionReportingEnabled: Boolean = sliceletConf.isFeatureRolloutFlagEnabled(
+      DicerClientFeatureRolloutFlag.SLICELET_LOAD_DISTRIBUTION_REPORT_FLAG_NAME,
+      target
+    )
+    val (loadDistributionCdfPointBudget, maxKeyLengthBytes): (Int, Int) =
+      if (loadDistributionReportingEnabled) {
+        (
+          LOAD_DISTRIBUTION_CDF_POINT_BUDGET_PER_SLICELET,
+          SLICELET_LOAD_DISTRIBUTION_MAX_KEY_LENGTH_BYTES
+        )
+      } else {
+        // Preserve existing top-key reporting until the distribution rollout is enabled.
+        (0, Int.MaxValue)
+      }
     val loadAccumulator = new SliceletLoadAccumulator(
       sec.getClock,
       target,
       metrics,
-      cdfPointBudget = 0,
-      maxKeyLengthBytes = Int.MaxValue
+      loadDistributionCdfPointBudget,
+      maxKeyLengthBytes = maxKeyLengthBytes
     )
     val keyCardinalityEstimator = new SliceletKeyCardinalityEstimator(sec.getClock)
     val lookup =
@@ -665,7 +692,7 @@ private[dicer] trait BlockingReadinessProvider {
   def isReady: Boolean
 }
 
-/** Uses PSM's cached readiness, including its startup gate. */
+/** Uses ProbeStatusManager's cached readiness, including its startup gate. */
 private[dicer] object RealBlockingReadinessProvider extends BlockingReadinessProvider {
   override def isReady: Boolean = ProbeStatusManager.isReady
 }
@@ -895,6 +922,7 @@ private[client] final class SliceletSliceLookup(
    * the load it is handling. The Slicelet's current state is selected and included in the
    * [[SliceletData]].
    */
+  @GuardedBy("sec")
   private def createSliceletData(): SliceletData = {
     sec.assertCurrentContext()
 

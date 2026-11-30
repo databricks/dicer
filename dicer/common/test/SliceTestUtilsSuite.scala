@@ -1,6 +1,10 @@
 package com.databricks.dicer.common
 
+import scala.util.Random
+
+import com.databricks.caching.util.TestUtils.assertApproxEqual
 import com.databricks.dicer.assigner.ProposedSliceAssignment
+import com.databricks.dicer.assigner.algorithm.LoadMap
 import com.databricks.dicer.common.testing.{SliceTestUtils}
 import com.databricks.dicer.common.testing.SliceTestUtils.{
   GenerationIncarnationFluent,
@@ -13,6 +17,7 @@ import com.databricks.dicer.common.testing.SliceTestUtils.{
   createLooseGeneration,
   createProposal,
   createProposedSliceAssignmentAssumingUniformLoad,
+  createRandomLoadMap,
   createSliceAssignmentAssumingUniformLoad,
   fp,
   identityKey,
@@ -26,6 +31,81 @@ import com.databricks.dicer.external.{Slice, SliceKey}
 import com.databricks.testing.DatabricksTest
 
 class SliceTestUtilsSuite extends DatabricksTest {
+
+  /** Checks slice coverage, total load, and density bounds in a generated load map. */
+  private def assertRandomLoadMapProperties(
+      loadMap: LoadMap,
+      totalLoad: Double,
+      numSlices: Int,
+      maxToMinDensityRatio: Double): Unit = {
+    val entries: Vector[LoadMap.Entry] = loadMap.sliceMap.entries
+    assert(entries.size == numSlices)
+    assert(entries.head.slice.lowInclusive == SliceKey.MIN)
+    assert(entries.last.slice.highExclusive == ∞)
+    for (entry: LoadMap.Entry <- entries) {
+      assert(entry.slice.lowInclusive < entry.slice.highExclusive)
+      assert(!entry.load.isNaN && !entry.load.isInfinity)
+      assert(entry.load >= 0.0)
+    }
+    for ((left, right) <- entries.zip(entries.tail)) {
+      assert(left.slice.highExclusive == right.slice.lowInclusive)
+    }
+
+    // Allow for rounding when the map adds loads from many slices.
+    val tolerance: Double = math.max(1.0, totalLoad) * 1e-12
+    assertApproxEqual(loadMap.getLoad(Slice.FULL), totalLoad, tolerance)
+    if (totalLoad == 0.0) {
+      assert(entries.forall(_.load == 0.0))
+    } else {
+      val densities: Vector[Double] = entries.map { entry: LoadMap.Entry =>
+        entry.load / LoadMap.UNIFORM_LOAD_MAP.getLoad(entry.slice)
+      }
+      assert(densities.forall(density => density > 0.0 && !density.isInfinity))
+      val densityRatio: Double = densities.max / densities.min
+      assert(densityRatio <= maxToMinDensityRatio * (1.0 + 1e-12))
+      if (maxToMinDensityRatio == 1.0) {
+        for (density: Double <- densities) {
+          assertApproxEqual(density, totalLoad, tolerance)
+        }
+      }
+    }
+  }
+
+  gridTest("createRandomLoadMap preserves slices, total load, and density bounds")(
+    for {
+      seed <- Seq(0L, 42L)
+      totalLoad <- Seq(0.0, 0.5, 100.0)
+      numSlices <- Seq(1, 3, 128)
+      maxToMinDensityRatio <- Seq(1.0, 1.2, 4.0)
+    } yield (seed, totalLoad, numSlices, maxToMinDensityRatio)
+  ) {
+    case (seed, totalLoad, numSlices, maxToMinDensityRatio) =>
+      // Test plan: Check the load map contract across fixed seeds and input values.
+      // Check coverage, load, and density on the returned entries,
+      // including zero load and one slice.
+      val loadMap: LoadMap =
+        createRandomLoadMap(new Random(seed), totalLoad, numSlices, maxToMinDensityRatio)
+      assertRandomLoadMapProperties(loadMap, totalLoad, numSlices, maxToMinDensityRatio)
+  }
+
+  gridTest("createRandomLoadMap uses the default slice count and density ratio")(Seq(0L, 42L)) {
+    seed: Long =>
+      // Test plan: Omit both optional arguments and check the documented defaults.
+      val loadMap: LoadMap = createRandomLoadMap(new Random(seed), totalLoad = 100.0)
+      val explicitDefaults: LoadMap = createRandomLoadMap(
+        new Random(seed),
+        totalLoad = 100.0,
+        numSlices = 128,
+        maxToMinDensityRatio = 4.0
+      )
+      assert(loadMap == explicitDefaults)
+      assertRandomLoadMapProperties(
+        loadMap,
+        totalLoad = 100.0,
+        numSlices = 128,
+        maxToMinDensityRatio = 4.0
+      )
+  }
 
   test("Slice examples") {
     // Test plan: illustrate shorthands supporting the creation of `Slice` instances and validate

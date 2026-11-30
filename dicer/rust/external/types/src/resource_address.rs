@@ -6,13 +6,27 @@ use std::str::FromStr;
 use http::uri::{PathAndQuery, Scheme};
 use tonic::transport::Uri;
 use tonic::Status;
+use common_conf_rust_static_flag::static_flag;
+
+static_flag!(
+    ENABLE_RESOURCE_ADDRESS_STRICT_EQ,
+    "databricks.dicer.enableResourceAddressStrictEq",
+    bool,
+    false,
+    "Whether Dicer resource addresses compare as the exact strings they were created from instead \
+     of as URIs"
+);
 
 /// A routable address for a resource within a target that is sharded by Dicer (a target may be
 /// a k8s StatefulSet for instance). The resource is always a k8s pod at present. In the future,
 /// support might be extended to targets that (say) span multiple clusters in which case the
 /// addressed resource might still be a pod, or something else.
 ///
-/// Addresses compare as URIs, not as the strings they were created from.
+/// Addresses compare as URIs, unless `databricks.dicer.enableResourceAddressStrictEq` is set, in
+/// which case they compare as the exact strings they were created from.
+/// With strict equality enabled, callers must use the same exact address string for the same
+/// resource.
+/// TODO(<internal bug>): Roll out `enableResourceAddressStrictEq` everywhere.
 #[derive(Clone, Debug)]
 pub struct ResourceAddress {
     /// The string the address was created from, which is how it is displayed and serialized.
@@ -49,30 +63,9 @@ impl ResourceAddress {
     pub fn as_str(&self) -> &str {
         &self.uri_str
     }
-}
 
-impl fmt::Display for ResourceAddress {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.uri_str)
-    }
-}
-
-impl PartialEq for ResourceAddress {
-    fn eq(&self, other: &Self) -> bool {
-        self.uri == other.uri
-    }
-}
-
-impl Eq for ResourceAddress {}
-
-impl Hash for ResourceAddress {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.uri.hash(state)
-    }
-}
-
-impl Ord for ResourceAddress {
-    fn cmp(&self, other: &Self) -> Ordering {
+    /// Compares `self` and `other` as URIs.
+    fn cmp_as_uris(&self, other: &Self) -> Ordering {
         let left: &Uri = self.uri();
         let right: &Uri = other.uri();
         // In URIs, paths are case sensitive, while schemes and hosts are not.
@@ -97,6 +90,47 @@ impl Ord for ResourceAddress {
                     .map(PathAndQuery::as_str)
                     .cmp(&right.path_and_query().map(PathAndQuery::as_str))
             })
+    }
+}
+
+impl fmt::Display for ResourceAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.uri_str)
+    }
+}
+
+// Equality, hash, and ordering read `ENABLE_RESOURCE_ADDRESS_STRICT_EQ`, a static flag whose value
+// does not change while the process runs (outside of test overrides), so they stay consistent with
+// each other.
+impl PartialEq for ResourceAddress {
+    fn eq(&self, other: &Self) -> bool {
+        if *ENABLE_RESOURCE_ADDRESS_STRICT_EQ {
+            self.uri_str == other.uri_str
+        } else {
+            self.uri == other.uri
+        }
+    }
+}
+
+impl Eq for ResourceAddress {}
+
+impl Hash for ResourceAddress {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        if *ENABLE_RESOURCE_ADDRESS_STRICT_EQ {
+            self.uri_str.hash(state)
+        } else {
+            self.uri.hash(state)
+        }
+    }
+}
+
+impl Ord for ResourceAddress {
+    fn cmp(&self, other: &Self) -> Ordering {
+        if *ENABLE_RESOURCE_ADDRESS_STRICT_EQ {
+            self.uri_str.cmp(&other.uri_str)
+        } else {
+            self.cmp_as_uris(other)
+        }
     }
 }
 

@@ -1,0 +1,162 @@
+# proto-file: dicer/common/test/proto/test_data.proto
+# proto-message: SliceKeySegmentedFingerprintBuilderTestDataP
+
+# Each segment of the expected bytes is the little-endian farmhash fingerprint64 of the bytes put
+# into that segment, one line per segment. A segment with no puts contributes the fingerprint of
+# the empty input: [79, 64, 144, 47, 59, 106, 225, 154].
+test_cases: [
+  {
+    description: "no operations"
+    operations: []
+    expected_raw_bytes: [79, 64, 144, 47, 59, 106, 225, 154]
+  },
+  {
+    description: "mixed puts in three segments"
+    operations: [
+      { put_bytes: "Balin" },
+      { put_long: 42 },
+      { next_fingerprint {} },
+      { put_string: "Dwalin" },
+      { next_fingerprint {} },
+      { put_long: -7 },
+      { put_string: "Fili" }
+    ]
+    expected_raw_bytes: [
+      77, 181, 76, 6, 230, 161, 127, 92,
+      137, 204, 105, 107, 128, 18, 122, 4,
+      205, 190, 118, 197, 255, 172, 175, 98
+    ]
+  },
+  {
+    description: "empty middle segment"
+    operations: [
+      { put_string: "Gloin" },
+      { next_fingerprint {} },
+      { next_fingerprint {} },
+      { put_string: "Gloin" }
+    ]
+    expected_raw_bytes: [
+      159, 94, 90, 33, 162, 41, 245, 204,
+      79, 64, 144, 47, 59, 106, 225, 154,
+      159, 94, 90, 33, 162, 41, 245, 204
+    ]
+  },
+  {
+    description: "empty trailing segment"
+    operations: [
+      { put_string: "Nori" },
+      { next_fingerprint {} }
+    ]
+    expected_raw_bytes: [
+      93, 170, 31, 89, 5, 62, 139, 125,
+      79, 64, 144, 47, 59, 106, 225, 154
+    ]
+  },
+  # The next three cases put the same bytes with segment boundaries in different places.
+  {
+    description: "Kili Oin in one segment"
+    operations: [
+      { put_string: "Kili" },
+      { put_string: "Oin" }
+    ]
+    expected_raw_bytes: [176, 211, 217, 194, 12, 15, 191, 124]
+  },
+  {
+    description: "Kili Oin split after Kili"
+    operations: [
+      { put_string: "Kili" },
+      { next_fingerprint {} },
+      { put_string: "Oin" }
+    ]
+    expected_raw_bytes: [
+      91, 114, 193, 237, 69, 24, 157, 230,
+      213, 161, 1, 179, 15, 238, 142, 66
+    ]
+  },
+  {
+    description: "Kili Oin split after Ki"
+    operations: [
+      { put_string: "Ki" },
+      { next_fingerprint {} },
+      { put_string: "liOin" }
+    ]
+    expected_raw_bytes: [
+      105, 150, 192, 86, 99, 187, 139, 126,
+      171, 15, 33, 152, 27, 115, 63, 141
+    ]
+  },
+  {
+    description: "bytes 0xff through 0xfb then string Ori"
+    # Bytes with the high bit set catch signedness and text-encoding mistakes that ASCII inputs
+    # would miss.
+    operations: [
+      { put_bytes: "\xff\xfe\xfd\xfc\xfb" },
+      { next_fingerprint {} },
+      { put_string: "Ori" }
+    ]
+    expected_raw_bytes: [
+      123, 81, 117, 93, 121, 63, 229, 217,
+      144, 205, 217, 45, 90, 48, 255, 95
+    ]
+  },
+  {
+    description: "eight segments"
+    operations: [
+      { put_string: "segment0" },
+      { put_long: 0 },
+      { next_fingerprint {} },
+      { put_string: "segment1" },
+      { put_long: 1 },
+      { next_fingerprint {} },
+      { put_string: "segment2" },
+      { put_long: 2 },
+      { next_fingerprint {} },
+      { put_string: "segment3" },
+      { put_long: 3 },
+      { next_fingerprint {} },
+      { put_string: "segment4" },
+      { put_long: 4 },
+      { next_fingerprint {} },
+      { put_string: "segment5" },
+      { put_long: 5 },
+      { next_fingerprint {} },
+      { put_string: "segment6" },
+      { put_long: 6 },
+      { next_fingerprint {} },
+      { put_string: "segment7" },
+      { put_long: 7 }
+    ]
+    expected_raw_bytes: [
+      15, 151, 18, 251, 51, 183, 15, 13,
+      223, 17, 72, 161, 130, 4, 143, 234,
+      78, 217, 212, 62, 237, 90, 149, 250,
+      68, 155, 179, 189, 152, 106, 171, 202,
+      151, 103, 32, 245, 118, 69, 76, 21,
+      221, 180, 206, 34, 231, 102, 229, 38,
+      200, 23, 96, 90, 191, 27, 94, 236,
+      243, 66, 165, 118, 169, 203, 161, 238
+    ]
+  },
+  {
+    description: "eight empty segments"
+    operations: [
+      { next_fingerprint {} },
+      { next_fingerprint {} },
+      { next_fingerprint {} },
+      { next_fingerprint {} },
+      { next_fingerprint {} },
+      { next_fingerprint {} },
+      { next_fingerprint {} }
+    ]
+    expected_raw_bytes: [
+      79, 64, 144, 47, 59, 106, 225, 154,
+      79, 64, 144, 47, 59, 106, 225, 154,
+      79, 64, 144, 47, 59, 106, 225, 154,
+      79, 64, 144, 47, 59, 106, 225, 154,
+      79, 64, 144, 47, 59, 106, 225, 154,
+      79, 64, 144, 47, 59, 106, 225, 154,
+      79, 64, 144, 47, 59, 106, 225, 154,
+      79, 64, 144, 47, 59, 106, 225, 154
+    ]
+  }
+]

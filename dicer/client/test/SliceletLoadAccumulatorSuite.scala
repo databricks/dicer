@@ -57,8 +57,13 @@ import com.databricks.dicer.common.test.SliceletLoadAccumulatorTestDataP.{
 import com.databricks.testing.DatabricksTest
 import org.scalatest.TestData
 
+/**
+ * Tests for [[SliceletLoadAccumulator]], driven largely by test cases from .textproto files shared
+ * with the Rust implementation.
+ */
 class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
 
+  /** The basic (non-distribution) test data from .textproto. */
   private val TEST_DATA: SliceletLoadAccumulatorTestDataP =
     loadTestData[SliceletLoadAccumulatorTestDataP](
       "dicer/common/test/data/slicelet_load_accumulator_test_data.textproto"

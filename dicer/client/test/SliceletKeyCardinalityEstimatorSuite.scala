@@ -5,6 +5,7 @@ import com.google.protobuf.ByteString
 import com.databricks.dicer.external.SliceKey
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[SliceletKeyCardinalityEstimator]]. */
 class SliceletKeyCardinalityEstimatorSuite extends DatabricksTest {
   test("thread safety") {
     // Test plan: verify that interacting with the SliceletKeyCardinalityEstimator from multiple

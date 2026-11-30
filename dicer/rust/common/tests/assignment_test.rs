@@ -43,7 +43,10 @@ fn new_builder(generation: Generation) -> Result<AssignmentBuilder, Status> {
 /// A wrapper around [`parse_simple_diff_assignment`] that converts the diff assignment to an actual
 /// assignment.
 fn parse_simple_assignment(proto: &SimpleDiffAssignmentP) -> Result<Assignment, Status> {
-    Assignment::from_diff(/*known_assignment_opt=*/ None, parse_simple_diff_assignment(proto)?)
+    Assignment::from_diff(
+        /*known_assignment_opt=*/ None,
+        &parse_simple_diff_assignment(proto)?,
+    )
 }
 
 /// Asserts that `slice_assignment` has the given contents.
@@ -568,11 +571,9 @@ fn test_round_trip_with_full_diff() {
         let diff_assignment: DiffAssignment = assignment.to_diff(Generation::EMPTY).unwrap();
         let diff_assignment_p: DiffAssignmentP = diff_assignment.to_proto();
         let diff_assignment_from_proto = DiffAssignment::from_proto(&diff_assignment_p).unwrap();
-        let assignment_after_round_trip = Assignment::from_diff(
-            /*known_assignment_opt=*/ None,
-            diff_assignment_from_proto.clone(),
-        )
-        .unwrap();
+        let assignment_after_round_trip =
+            Assignment::from_diff(/*known_assignment_opt=*/ None, &diff_assignment_from_proto)
+                .unwrap();
 
         assert_eq!(assignment_after_round_trip, assignment);
         assert_eq!(diff_assignment_from_proto, diff_assignment);
@@ -602,7 +603,7 @@ fn test_round_trip_with_partial_diff() {
                 let diff_assignment: DiffAssignment =
                     Assignment::to_diff(assignment, known_assignment.generation()).unwrap();
                 let assignment_after_diff_round_trip =
-                    Assignment::from_diff(Some(known_assignment), diff_assignment.clone()).unwrap();
+                    Assignment::from_diff(Some(known_assignment), &diff_assignment).unwrap();
                 assert_eq!(assignment_after_diff_round_trip, *assignment);
 
                 // Test round-trip via diff proto.
@@ -610,7 +611,7 @@ fn test_round_trip_with_partial_diff() {
                 let diff_assignment_from_proto =
                     DiffAssignment::from_proto(&diff_assignment_p).unwrap();
                 let assignment_after_proto_round_trip =
-                    Assignment::from_diff(Some(known_assignment), diff_assignment_from_proto)
+                    Assignment::from_diff(Some(known_assignment), &diff_assignment_from_proto)
                         .unwrap();
                 assert_eq!(assignment_after_proto_round_trip, *assignment);
             } else {
@@ -619,7 +620,7 @@ fn test_round_trip_with_partial_diff() {
                 // difference in generation.
                 let diff: DiffAssignment = assignment.to_diff(Generation::EMPTY).unwrap();
                 let error: Status =
-                    Assignment::from_diff(Some(known_assignment), diff).unwrap_err();
+                    Assignment::from_diff(Some(known_assignment), &diff).unwrap_err();
 
                 let expected_error: &str =
                     if known_assignment.generation() == assignment.generation() {
@@ -682,12 +683,12 @@ fn test_from_diff_loose_incarnation() {
         // proto.
         let roundtrip = Assignment::from_diff(
             Some(&initial_assignment),
-            DiffAssignment::from_proto(&diff_proto).unwrap(),
+            &DiffAssignment::from_proto(&diff_proto).unwrap(),
         )
         .unwrap();
         let modified_roundtrip = Assignment::from_diff(
             Some(&initial_assignment),
-            DiffAssignment::from_proto(&hacked_diff_proto).unwrap(),
+            &DiffAssignment::from_proto(&hacked_diff_proto).unwrap(),
         )
         .unwrap();
         assert_eq!(roundtrip, next_assignment);
@@ -718,8 +719,7 @@ fn test_from_diff_failure() {
             DiffUnusedP::Unspecified => panic!("Invalid DiffUnusedP"),
         };
 
-        let error: Status =
-            Assignment::from_diff(known_assignment.as_ref(), diff.clone()).unwrap_err();
+        let error: Status = Assignment::from_diff(known_assignment.as_ref(), &diff).unwrap_err();
         assert!(
             error.message().contains(expected_error),
             "Expected error message {:?} to contain {:?}",

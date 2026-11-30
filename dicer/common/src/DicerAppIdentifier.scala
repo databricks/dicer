@@ -9,8 +9,8 @@ import com.databricks.caching.util.Lock.withLock
  * An identifier for an instance of an app. This identifier uniquely identifies the instance of
  * the app across the app's known universe of deployment environments.
  *
- * The only way to obtain an [[AppIdentifier]] is through [[AppIdentifier.getFromEnv]], so a
- * holder of an identifier knows that it was constructed with verified values.
+ * The only way to obtain a [[DicerAppIdentifier]] is through [[DicerAppIdentifier.getFromEnv]], so
+ * a holder of an identifier knows that it was constructed with verified values.
  *
  * @param name The name of the app. Must:
  *             - contain at most 42 characters
@@ -21,34 +21,34 @@ import com.databricks.caching.util.Lock.withLock
  *                   character constraints as `name`, and contain at most 63 characters.
  * @throws IllegalArgumentException if the `name` or `instanceId` is invalid.
  */
-private[dicer] class AppIdentifier @throws[IllegalArgumentException]() private (
+private[dicer] class DicerAppIdentifier @throws[IllegalArgumentException]() private (
     val name: String,
     val instanceId: String) {
 
   require(
-    name != null && name.length <= AppIdentifier.MAX_NAME_LENGTH && name.matches(
-      AppIdentifier.IDENTIFIER_REGEX
+    name != null && name.length <= DicerAppIdentifier.MAX_NAME_LENGTH && name.matches(
+      DicerAppIdentifier.IDENTIFIER_REGEX
     ),
     s"Invalid app identifier '$name'."
   )
   require(
-    instanceId != null && instanceId.length <= AppIdentifier.MAX_INSTANCE_ID_LENGTH &&
-    instanceId.matches(AppIdentifier.IDENTIFIER_REGEX),
+    instanceId != null && instanceId.length <= DicerAppIdentifier.MAX_INSTANCE_ID_LENGTH &&
+    instanceId.matches(DicerAppIdentifier.IDENTIFIER_REGEX),
     s"Invalid app instance identifier '$instanceId'."
   )
 
   override def equals(other: Any): Boolean = other match {
-    case that: AppIdentifier => name == that.name && instanceId == that.instanceId
+    case that: DicerAppIdentifier => name == that.name && instanceId == that.instanceId
     case _ => false
   }
 
   override def hashCode(): Int = (name, instanceId).hashCode()
 
-  override def toString: String = s"AppIdentifier($name, $instanceId)"
+  override def toString: String = s"DicerAppIdentifier(name=$name, instanceId=$instanceId)"
 }
 
-/** Companion object for [[AppIdentifier]]. */
-private[dicer] object AppIdentifier {
+/** Companion object for [[DicerAppIdentifier]]. */
+private[dicer] object DicerAppIdentifier {
 
   /** Regex used to validate the characters in `name` and `instanceId`. */
   private val IDENTIFIER_REGEX = "[a-z][a-z0-9]*(-[a-z0-9]+)*"
@@ -67,15 +67,15 @@ private[dicer] object AppIdentifier {
   private var nameAndInstanceIdOpt: Option[(String, String)] = None
 
   /**
-   * Returns the validated [[AppIdentifier]] of the current process, or `None` if no identifier
+   * Returns the validated [[DicerAppIdentifier]] of the current process, or `None` if no identifier
    * is set.
    */
   @throws[IllegalArgumentException](
-    "if the app metadata was set to invalid values, see AppIdentifier"
+    "if the app metadata was set to invalid values, see DicerAppIdentifier"
   )
-  def getFromEnv: Option[AppIdentifier] = withLock(lock) {
+  def getFromEnv: Option[DicerAppIdentifier] = withLock(lock) {
     nameAndInstanceIdOpt match {
-      case Some((name, instanceId)) => Some(new AppIdentifier(name, instanceId))
+      case Some((name, instanceId)) => Some(new DicerAppIdentifier(name, instanceId))
       case _ => None
     }
   }

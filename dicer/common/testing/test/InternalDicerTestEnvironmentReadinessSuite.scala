@@ -79,7 +79,8 @@ class InternalDicerTestEnvironmentReadinessSuite extends DatabricksTest {
   private def startSlicelets(env: InternalDicerTestEnvironment): (Slicelet, SliceletImpl) = {
     // Dicer keeps the last assignment when no healthy Slicelets remain. Keep an extra Slicelet
     // ready so Dicer can generate an assignment that removes the Slicelet under test when its
-    // PSM readiness becomes false. Only the extra Slicelet uses a fake readiness provider.
+    // ProbeStatusManager readiness becomes false. Only the extra Slicelet uses a fake readiness
+    // provider.
     val alwaysReadyProvider: FakeBlockingReadinessProvider = new FakeBlockingReadinessProvider
     alwaysReadyProvider.setReady(true)
     val alwaysReadySlicelet: SliceletImpl = SliceletImpl.createForExternalWithReadinessProvider(
@@ -111,7 +112,7 @@ class InternalDicerTestEnvironmentReadinessSuite extends DatabricksTest {
    *
    * @param alwaysReadySlicelet The extra Slicelet that stays ready and receives assignments even
    *                           when the Slicelet under test is not ready.
-   * @param slicelet The Slicelet under test, whose readiness follows PSM.
+   * @param slicelet The Slicelet under test, whose readiness follows ProbeStatusManager.
    * @param assigned Whether the assignment should include the Slicelet under test. The extra
    *                 always-ready Slicelet must be included in either case.
    */
@@ -129,9 +130,10 @@ class InternalDicerTestEnvironmentReadinessSuite extends DatabricksTest {
     }
   }
 
-  test("Slicelet joins the assignment only after PSM startup completes") {
-    // Test plan: Start PSM with startup pending and readiness OK. Verify that only the extra ready
-    // Slicelet is assigned, then complete startup and verify the Slicelet under test joins it.
+  test("Slicelet joins the assignment only after ProbeStatusManager startup completes") {
+    // Test plan: Start ProbeStatusManager with startup pending and readiness OK. Verify that only
+    // the extra ready Slicelet is assigned, then complete startup and verify the Slicelet under
+    // test joins it.
     val startup: WatchValueCell[ProbeStatus] = new WatchValueCell[ProbeStatus]
     startup.setValue(ProbeStatuses.notYetReady("startup"))
     val startupSource: ProbeStatusSource = new ProbeStatusSource {
@@ -188,8 +190,9 @@ class InternalDicerTestEnvironmentReadinessSuite extends DatabricksTest {
   }
 
   test("Environment preserves service-owned readiness") {
-    // Test plan: Start PSM with a service-owned mutable source, then create an environment with no
-    // source. Verify the Slicelet's assignment membership continues to follow the service source.
+    // Test plan: Start ProbeStatusManager with a service-owned mutable source, then create an
+    // environment with no source. Verify the Slicelet's assignment membership continues to follow
+    // the service source.
     val status: WatchValueCell[ProbeStatus] = new WatchValueCell[ProbeStatus]
     status.setValue(ProbeStatuses.notYetReady("service"))
     val source: ProbeStatusSource = new ProbeStatusSource {

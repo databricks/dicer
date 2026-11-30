@@ -10,6 +10,7 @@ rust_library(
         "src/client_response.rs",
         "src/client_type.rs",
         "src/common_slicez.rs",
+        "src/dicer_app_identifier.rs",
         "src/dicer_internal_headers.rs",
         "src/diff_assignment.rs",
         "src/dpage_view_helpers.rs",
@@ -32,7 +33,6 @@ rust_library(
         "src/watch_server_util.rs",
     ],
     crate_name = "dicer_rust_common",
-    proc_macro_deps = ["@crates//:async-trait"],
     visibility = ["//dicer:internal"],
     deps = [
         "//caching/rust/util:util_lib",
@@ -45,6 +45,7 @@ rust_library(
         "//wrappers/rust/metrics",
         "//wrappers/rust/server",
         "//wrappers/rust/tls",
+        "@crates//:anyhow",
         "@crates//:chrono",
         "@crates//:derive_more",
         "@crates//:http",
@@ -334,3 +335,12 @@ rust_test(
     crate_features = ["test"],
     deps = [":common_lib"],
 )
+
+rust_test(
+    name = "app_identifier_missing_test",
+    timeout = "short",
+    srcs = ["tests/app_identifier_missing_test.rs"],
+    crate_features = ["test"],
+    deps = [":common_lib"],
+)
+

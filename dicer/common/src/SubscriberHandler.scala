@@ -21,6 +21,7 @@ import com.databricks.caching.util.{
   SequentialExecutionContext,
   Severity,
   TickerTime,
+  TokenBucket,
   ValueStreamCallback
 }
 import com.databricks.common.instrumentation.SCaffeineCacheInfoExporter
@@ -31,12 +32,16 @@ import com.databricks.dicer.common.SubscriberHandler.{
   ClerkInfo,
   Location,
   MetricsKey,
+  ResponseType,
   SliceletInfo,
-  SubscriberInfo
+  SubscriberInfo,
+  WatchResponse
 }
 import com.databricks.dicer.external.{AppTarget, KubernetesTarget, Target}
 import com.databricks.dicer.friend.Squid
 import com.databricks.rpc.RPCContext
+// The Scala and Rust subscriber handlers implement the same logic, including metric label values
+// such as `UNKNOWN_SENDER_CLUSTER_URI`. The pairing therefore covers the whole handler.
 /**
  * An abstraction that manages all the subscribers for a given sharded set of resources. It uses the
  * given `cell` to wait for changes to assignments and informs the pending RPC callers when the
@@ -49,12 +54,11 @@ import com.databricks.rpc.RPCContext
  *                                      timeout for [[Clerk]].
  * @param suggestedSliceletRpcTimeout the suggested watch RPC timeout for [[Slicelet]].
  * @param handlerLocation the location of this handler.
- * @param maxSubscribersPromptedForAssignmentRecovery the maximum number of subscribers prompted to
- *                                                    quickly sync their assignment back, when the
- *                                                    subscribers know a newer assignment.
- *                                                    A value of 0 disables this bound.
+ * @param assignmentRequestsPerSecond the maximum requests for client assignments
+ *                                   per second, with a burst of one second of requests.
+ *                                   Use Long.MaxValue for no practical limit.
  * @param random the random number generator used for adding jitter to the watch request timeouts.
- * @throws IllegalArgumentException if `maxSubscribersPromptedForAssignmentRecovery` is negative.
+ * @throws IllegalArgumentException if `assignmentRequestsPerSecond` is not positive.
  */
 @ThreadSafe
 class SubscriberHandler private (
@@ -63,14 +67,14 @@ class SubscriberHandler private (
     getSuggestedClerkRpcTimeoutFn: () => FiniteDuration,
     suggestedSliceletRpcTimeout: FiniteDuration,
     handlerLocation: Location,
-    maxSubscribersPromptedForAssignmentRecovery: Int,
+    assignmentRequestsPerSecond: Long,
     random: Random) {
 
-  import SubscriberHandler.{AssignmentDistributionLatencyTracker, AssignmentRecoveryState}
+  import SubscriberHandler.AssignmentDistributionLatencyTracker
 
   require(
-    maxSubscribersPromptedForAssignmentRecovery >= 0,
-    "maxSubscribersPromptedForAssignmentRecovery must be non-negative."
+    assignmentRequestsPerSecond > 0,
+    "assignmentRequestsPerSecond must be positive."
   )
 
   private val logger = PrefixLogger.create(this.getClass, target.getLoggerPrefix)
@@ -82,13 +86,19 @@ class SubscriberHandler private (
       target.getTargetNameLabel,
       target.getTargetInstanceIdLabel
     )
-  private val clientResponseSizeChild: Histogram.Child =
-    SubscriberHandlerMetrics.clientResponseSizeBytes.labels(
-      target.getTargetClusterLabel,
-      target.getTargetNameLabel,
-      target.getTargetInstanceIdLabel,
-      handlerLocation.toString
-    )
+
+  /** Cached children avoid label hashing on each response. */
+  private val clientResponseSizeChildren: Map[ResponseType, Histogram.Child] =
+    ResponseType.ALL.map { responseType: ResponseType =>
+      responseType -> SubscriberHandlerMetrics.clientResponseSizeBytes.labels(
+        target.getTargetClusterLabel,
+        target.getTargetNameLabel,
+        target.getTargetInstanceIdLabel,
+        handlerLocation.toString,
+        responseType.metricLabel
+      )
+    }.toMap
+
   private val serializedAssignmentSizeChild: Histogram.Child =
     SubscriberHandlerMetrics.serializedAssignmentSizeBytes.labels(
       target.getTargetClusterLabel,
@@ -114,13 +124,16 @@ class SubscriberHandler private (
   private var cachedSyncAssignmentStateOpt: Option[CachedSyncAssignmentState] = None
 
   /**
-   * State for bounding the number of subscribers eagerly prompted to sync their assignment back,
-   * when the subscribers know a newer assignment. When a greater generation is heard, a new
-   * instance is created so that the newest assignment is pursued with a reset prompt count.
+   * Limits requests for client assignments. When the bucket is empty, messages to clients do not
+   * attempt to prompt them for an assignment, even if their requests suggest that they have a more
+   * recent one.
    */
   @GuardedBy("sec")
-  private var assignmentRecoveryState: AssignmentRecoveryState =
-    new AssignmentRecoveryState(Generation.EMPTY)
+  private val assignmentRequestBucket: TokenBucket = TokenBucket.create(
+    capacityInSecondsOfRate = 1,
+    rate = assignmentRequestsPerSecond,
+    initTime = sec.getClock.tickerTime()
+  )
 
   /**
    * Subscriber debug name -> SubscriberInfo for those that have recently connected with the
@@ -221,11 +234,12 @@ class SubscriberHandler private (
           replyFromCell(startTime, request, cell, redirect)
         }
       }
-      .map { responseP: ClientResponseP =>
+      .map { response: WatchResponse =>
+        val responseP: ClientResponseP = response.proto
         // Record response size metrics using the cached histogram children, and alert if the
         // response is near or exceeding the content length limit clients enforce.
         val responseSizeBytes: Int = responseP.serializedSize
-        clientResponseSizeChild.observe(responseSizeBytes.toDouble)
+        clientResponseSizeChildren(response.responseType).observe(responseSizeBytes.toDouble)
         if (responseSizeBytes >= SubscriberHandler.WATCH_RESPONSE_SIZE_ALERT_THRESHOLD_BYTES) {
           logger.alert(
             Severity.DEGRADED,
@@ -332,61 +346,10 @@ class SubscriberHandler private (
       startTime: TickerTime,
       request: ClientRequest,
       cell: AssignmentValueCellConsumer,
-      redirect: Redirect): Future[ClientResponseP] = {
+      redirect: Redirect): Future[WatchResponse] = {
     sec.assertCurrentContext()
-    if (cell.getLatestValueOpt.isEmpty) {
-      // Eagerly prompt a bounded number of subscribers to return their assignments.
-      //
-      // This mechanism is intended for Assigner assignment recovery (i.e. when the Assigner has no
-      // assignment and needs the latest assignment from clients). This occurs when a new or standby
-      // assigner becomes preferred. During Assigner assignment recovery, we expect the Assigner to
-      // learn its initial assignment from these eagerly-prompted Slicelets so that other Slicelets
-      // are not prompted for their assignments. Without this bounded eager prompting, all Slicelet
-      // requests park until timeout and then send their assignments. With n Slicelets carrying
-      // O(n)-sized assignments, prompting every Slicelet creates a burst of O(n^2) work,
-      // potentially overloading the Assigner. With this bound, we eliminate the linear factor from
-      // the number of syncing Slicelets. We choose a bound of 5 to minimize the burst of work,
-      // while also providing enough redundancy in case all the eagerly-prompted syncs get delayed
-      // or fail. If all these syncs do end up delayed or failing, the Assigner will still see the
-      // burst of O(n^2) work, but this should be very rare.
-      //
-      // For now, only apply this bound when the Assigner's assignment cell is empty, to reduce
-      // unknown risks from this mechanism, and since we only expect Slicelets to sync their
-      // assignments back when a new or standby Assigner becomes preferred.
-      request.syncAssignmentState match {
-        case SyncAssignmentState.KnownGeneration(requestGeneration: Generation) =>
-          if (requestGeneration > assignmentRecoveryState.greatestGenerationHeard) {
-            // Create a new recovery state when pursuing a greater generation assignment. This also
-            // resets the subscribers-prompted count to 0.
-            assignmentRecoveryState = new AssignmentRecoveryState(requestGeneration)
-          }
-          val withinPromptBound: Boolean =
-            assignmentRecoveryState.subscribersPrompted <
-            maxSubscribersPromptedForAssignmentRecovery
-          val hasGreatestGenerationAssignment: Boolean =
-            (requestGeneration == assignmentRecoveryState.greatestGenerationHeard) &&
-            (requestGeneration != Generation.EMPTY)
-          // Only attempt to sync with subscribers at the greatest generation heard.
-          if (withinPromptBound && hasGreatestGenerationAssignment) {
-            logger.debug(
-              s"Eagerly prompting subscriber ${request.subscriberDebugName} for its assignment " +
-              s"at generation $requestGeneration during assignment recovery (bound " +
-              s"$maxSubscribersPromptedForAssignmentRecovery)."
-            )
-            assignmentRecoveryState.incrementSubscribersPrompted()
-            // Respond with empty generation to prompt subscriber for its assignment.
-            val syncState = SyncAssignmentState.KnownGeneration(Generation.EMPTY)
-            val response = ClientResponse(syncState, getSuggestedRpcTimeout(request), redirect)
-            return Future.successful(response.toProto)
-          }
-        case SyncAssignmentState.KnownAssignment(_: DiffAssignment) =>
-        // The subscriber has already supplied its assignment, so no prompt is needed.
-        // Fall through to the normal watch behavior.
-      }
-    }
-
     // The promise that is used to reply to the caller. Only completed on `sec`.
-    val promise = Promise[ClientResponseP]
+    val promise = Promise[WatchResponse]
 
     // Cancellable for the `watch` registered on `cell` below. Since we're running on the `sec`,
     // it will be initialized before being accessed in `streamCallback`.
@@ -417,22 +380,30 @@ class SubscriberHandler private (
           // Thus, we focus on load shedding and simply send back
           // `SyncAssignmentState.KnownGeneration`. Why do we do this instead of trying to use the
           // cached `SyncAssignmentStateP`?
-          // 1. It would add more branches and complexity to try to handle the case where we don't
+          // 1. Even with cached `SyncAssignmentStateP`, the RPC layer still has to do nontrivial
+          //    work to marshal the response. Marshalling the generation alone is cheaper.
+          // 2. It would add more branches and complexity to try to handle the case where we don't
           //    have the proto cached (especially once we have persistent assignments and do diffs
           //    with different generations).
-          // 2. Even with cached `SyncAssignmentStateP`, the RPC layer still has to do nontrivial
-          //    work to convert the proto to bytes.
           logger.info(
             "Processing an assignment after the request timeout, this may indicate the SEC is " +
             "overloaded. Returning just the known generation.",
             every = 30.seconds
           )
           loadShedCounterChild.inc()
-          val syncState = SyncAssignmentState.KnownGeneration(watchedAssignment.generation)
-          val response = ClientResponse(syncState, getSuggestedRpcTimeout(request), redirect)
+
+          // TODO(<internal bug>): Consider sending
+          // `max(request.getKnownGeneration, watchedAssignment.generation)` instead of
+          // `watchedAssignment.generation`. If the client has a newer assignment, sending our true
+          // generation here may prompt it to send its assignment back to us, inducing even more
+          // work (though because this branch is taken when we're running slow, it's more likely
+          // that a client-side timeout causes the client to discard the response we generate here).
+          val response: WatchResponse =
+            createKnownGenerationResponse(request, watchedAssignment.generation, redirect)
+
           // The promise is only modified on SEC, and we know above that `promise.isCompleted` was
           // false, so we can safely call `success` here.
-          promise.success(response.toProto)
+          promise.success(response)
           streamCallbackCancellable.cancel(Status.CANCELLED)
         } else if (watchedAssignment.generation > request.getKnownGeneration) {
           // Note: The sync state is always derived from the full assignment. If we switch to
@@ -440,10 +411,13 @@ class SubscriberHandler private (
           // partial assignment.
           val cachedState: CachedSyncAssignmentState =
             getOrUpdateCachedSyncAssignmentState(watchedAssignment)
-          val syncAssignmentStateP: SyncAssignmentStateP =
+          val (syncAssignmentStateP, responseType): (SyncAssignmentStateP, ResponseType) =
             if (cachedState.generation > watchedAssignment.generation) {
               // The cache is ahead of the watched assignment; reply with only its generation.
-              SyncAssignmentState.KnownGeneration(cachedState.generation).toProto
+              (
+                SyncAssignmentState.KnownGeneration(cachedState.generation).toProto,
+                ResponseType.ReportServerGeneration
+              )
             } else {
               val fullStateP: SyncAssignmentStateP = if (request.supportsSerializedAssignment) {
                 cachedState.syncSerializedAssignmentStateP
@@ -456,7 +430,7 @@ class SubscriberHandler private (
               speculativeDiffSizeChild.observe(
                 cachedState.speculativeDiffSizeBytes(request.getKnownGeneration).toDouble
               )
-              fullStateP
+              (fullStateP, ResponseType.Assignment)
             }
           val responseP: ClientResponseP = ClientResponse
             .createProtoWithSyncStateP(
@@ -468,7 +442,7 @@ class SubscriberHandler private (
           // Record the time just before the assignment is sent out on the wire, so that we can
           // report it to the tracker.
           val preAssignmentDistributionTime: TickerTime = sec.getClock.tickerTime()
-          promise.success(responseP)
+          promise.success(WatchResponse(responseP, responseType))
           logger.debug(s"New assignment from Watch cell: ${watchedAssignment.generation}")
           logger.info(
             s"Sending Watch reply with assignment generation ${watchedAssignment.generation} " +
@@ -502,31 +476,69 @@ class SubscriberHandler private (
     val elapsedTime: FiniteDuration = sec.getClock.tickerTime() - startTime
     val remainingTimeout: FiniteDuration = (processingTimeout - elapsedTime).max(0.millis)
     // Note that if we respond from the `streamCallback` above, we essentially end up leaking this
-    // scheduled task. This is not a correctness issue because we call `promise.trySuccess` below,
-    // and this task is relatively cheap.
+    // scheduled task. Check whether the promise completed before constructing a response, so
+    // unused timers cannot consume tokens from the assignment request bucket.
     sec.schedule(
       s"$target: Watch timer",
       remainingTimeout,
       () => {
-        // When this work item runs, try to send a message to the client with just the generation
-        // that this handler knows. We could first check if the promise completed and then perform
-        // this work, but the work is inexpensive and hence we just perform it and then try to
-        // complete the promise.
-        val latestAssignmentOpt: Option[Assignment] = cell.getLatestValueOpt
-        val knownGeneration: Generation = latestAssignmentOpt match {
-          case Some(latestAssignment: Assignment) => latestAssignment.generation
-          case None => Generation.EMPTY
-        }
-        val syncState = SyncAssignmentState.KnownGeneration(knownGeneration)
-        val response = ClientResponse(syncState, getSuggestedRpcTimeout(request), redirect)
+        if (!promise.isCompleted) {
+          val knownGeneration: Generation =
+            cell.getLatestValueOpt.map((_: Assignment).generation).getOrElse(Generation.EMPTY)
+          val response: WatchResponse =
+            createKnownGenerationResponse(request, knownGeneration, redirect)
 
-        if (promise.trySuccess(response.toProto)) {
-          logger.info(s"Sending Watch reply before deadline with $syncState", every = 30.seconds)
+          // Like above, writes to the promise are serialized through `sec`, so it follows from
+          // `!promise.isCompleted` that `success` here is safe.
+          promise.success(response)
+
+          logger.info(
+            s"Sending Watch reply before deadline with ${response.proto.getSyncAssignmentState}",
+            every = 30.seconds
+          )
           streamCallbackCancellable.cancel(Status.CANCELLED)
         }
       }
     )
     promise.future
+  }
+
+  /**
+   * Creates a known-generation only response to `request` given `knownGeneration`.
+   *
+   * If `request` suggests that the client's assignment is more recent, the response may either
+   * report `knownGeneration`, or echo the client's own generation back. The former case should
+   * prompt the client to send an assignment back so that the server may catch up. The latter case
+   * is used to control the potential flow of assignments into a server.
+   * Echoing the client generation does not change the stored assignment or cached generation.
+   */
+  private def createKnownGenerationResponse(
+      request: ClientRequest,
+      knownGeneration: Generation,
+      redirect: Redirect): WatchResponse = {
+    sec.assertCurrentContext()
+    val clientGeneration: Generation = request.getKnownGeneration
+    val (generation, responseType): (Generation, ResponseType) =
+      if (clientGeneration > knownGeneration) {
+        // The client is ahead. If we've recently sent our true generation back to the maximum
+        // number of clients (i.e., the bucket is empty), then just echo the client's own
+        // generation. If we don't get an assignment from one of the earlier clients, we'll get
+        // more opportunities to catch up when the bucket refills.
+        assignmentRequestBucket.refill(sec.getClock.tickerTime())
+        if (assignmentRequestBucket.tryAcquire(count = 1)) {
+          (knownGeneration, ResponseType.ReportServerGeneration)
+        } else {
+          (clientGeneration, ResponseType.EchoClientGeneration)
+        }
+      } else {
+        (knownGeneration, ResponseType.ReportServerGeneration)
+      }
+    val response = ClientResponse(
+      SyncAssignmentState.KnownGeneration(generation),
+      getSuggestedRpcTimeout(request),
+      redirect
+    )
+    WatchResponse(response.toProto, responseType)
   }
 
   /**
@@ -711,6 +723,28 @@ object SubscriberHandler {
   private val WATCH_RESPONSE_SIZE_ALERT_THRESHOLD_BYTES: Int =
     WatchServerHelper.MAX_WATCH_MESSAGE_CONTENT_LENGTH_BYTES * 4 / 5
 
+  /** Response type with a fixed metric label. */
+  private sealed abstract class ResponseType(val metricLabel: String)
+
+  private object ResponseType {
+
+    /** Carries an assignment, using either supported encoding. */
+    case object Assignment extends ResponseType("Assignment")
+
+    /** Reports the actual server generation, regardless of the client generation. */
+    case object ReportServerGeneration extends ResponseType("ReportServerGeneration")
+
+    /** Echoes the client generation because the rate limit suppresses an assignment request. */
+    case object EchoClientGeneration extends ResponseType("EchoClientGeneration")
+
+    /** All response types, used to initialize histogram children. */
+    val ALL: Vector[ResponseType] =
+      Vector(Assignment, ReportServerGeneration, EchoClientGeneration)
+  }
+
+  /** Keeps the response type with the proto until the watch completes. */
+  private case class WatchResponse(proto: ClientResponseP, responseType: ResponseType)
+
   /** The location of the handler. */
   sealed trait Location
   object Location {
@@ -730,13 +764,12 @@ object SubscriberHandler {
    *                                      timeout for [[Clerk]].
    * @param suggestedSliceletRpcTimeout the suggested watch RPC timeout for [[Slicelet]].
    * @param handlerLocation the location of this handler.
-   * @param maxSubscribersPromptedForAssignmentRecovery the maximum number of subscribers prompted
-   *                                                    to quickly sync their assignment back, when
-   *                                                    the subscribers know a newer assignment.
-   *                                                    A value of 0 disables this bound.
+   * @param assignmentRequestsPerSecond the maximum requests for client assignments
+   *                                   per second, with a burst of one second of requests.
+   *                                   Use Long.MaxValue for no practical limit.
    */
   @throws[IllegalArgumentException](
-    "if maxSubscribersPromptedForAssignmentRecovery is negative"
+    "if assignmentRequestsPerSecond is not positive"
   )
   def create(
       sec: SequentialExecutionContext,
@@ -744,14 +777,14 @@ object SubscriberHandler {
       getSuggestedClerkRpcTimeoutFn: () => FiniteDuration,
       suggestedSliceletRpcTimeout: FiniteDuration,
       handlerLocation: Location,
-      maxSubscribersPromptedForAssignmentRecovery: Int): SubscriberHandler = {
+      assignmentRequestsPerSecond: Long): SubscriberHandler = {
     new SubscriberHandler(
       sec,
       target,
       getSuggestedClerkRpcTimeoutFn,
       suggestedSliceletRpcTimeout,
       handlerLocation,
-      maxSubscribersPromptedForAssignmentRecovery,
+      assignmentRequestsPerSecond,
       random = new Random()
     )
   }
@@ -776,35 +809,6 @@ object SubscriberHandler {
 
     /** The metric label value to use for the `version` label. */
     def versionLabel: String = version.toString
-  }
-
-  /**
-   * Tracks the information for bounding the number of subscribers eagerly prompted for syncing back
-   * their assignment at `greatestGenerationHeard`.
-   *
-   * @param greatestGenerationHeard the greatest generation heard while recovering an initial
-   *                                assignment from a client.
-   */
-  @NotThreadSafe
-  private class AssignmentRecoveryState(val greatestGenerationHeard: Generation) {
-
-    /** See [[subscribersPrompted]]. */
-    private var subscribersPromptedCount: Int = 0
-
-    /**
-     * Returns the number of subscribers that have been eagerly prompted for syncing back their
-     * assignment at `greatestGenerationHeard`.
-     *
-     * Note: Technically, this is the number of prompted requests, as opposed to subscribers, but
-     * these two numbers should be equivalent in practice, because we don't expect a subscriber to
-     * send multiple requests with the same KnownGeneration before syncing back the assignment.
-     */
-    def subscribersPrompted: Int = subscribersPromptedCount
-
-    /** Increments the count of eagerly prompted subscribers by 1. */
-    def incrementSubscribersPrompted(): Unit = {
-      subscribersPromptedCount += 1
-    }
   }
 
   /**
@@ -1045,16 +1049,14 @@ object SubscriberHandler {
      *                                      timeout for [[Clerk]].
      * @param suggestedSliceletRpcTimeout the suggested watch RPC timeout for [[Slicelet]].
      * @param handlerLocation the location of this handler.
-     * @param maxSubscribersPromptedForAssignmentRecovery the maximum number of subscribers prompted
-     *                                                    to quickly sync their assignment back,
-     *                                                    when the subscribers know a newer
-     *                                                    assignment.
-     *                                                    A value of 0 disables this bound.
+     * @param assignmentRequestsPerSecond the maximum requests for client assignments
+     *                                   per second, with a burst of one second of requests.
+     *                                   Use Long.MaxValue for no practical limit.
      * @param random the random number generator used for adding jitter to the watch request
      *               timeouts.
      */
     @throws[IllegalArgumentException](
-      "if maxSubscribersPromptedForAssignmentRecovery is negative"
+      "if assignmentRequestsPerSecond is not positive"
     )
     def create(
         sec: SequentialExecutionContext,
@@ -1062,7 +1064,7 @@ object SubscriberHandler {
         getSuggestedClerkRpcTimeoutFn: () => FiniteDuration,
         suggestedSliceletRpcTimeout: FiniteDuration,
         handlerLocation: Location,
-        maxSubscribersPromptedForAssignmentRecovery: Int,
+        assignmentRequestsPerSecond: Long,
         random: Random): SubscriberHandler = {
       new SubscriberHandler(
         sec,
@@ -1070,7 +1072,7 @@ object SubscriberHandler {
         getSuggestedClerkRpcTimeoutFn,
         suggestedSliceletRpcTimeout,
         handlerLocation,
-        maxSubscribersPromptedForAssignmentRecovery,
+        assignmentRequestsPerSecond,
         random
       )
     }
@@ -1116,7 +1118,13 @@ object SubscriberHandlerMetrics {
     .build()
     .name("dicer_client_response_size_bytes_histogram")
     .help("Size of ClientResponseP protos distributed by SubscriberHandler in bytes")
-    .labelNames("targetCluster", "targetName", "targetInstanceId", "handlerLocation")
+    .labelNames(
+      "targetCluster",
+      "targetName",
+      "targetInstanceId",
+      "handlerLocation",
+      "responseType"
+    )
     .buckets(SERIALIZED_ASSIGNMENT_SIZE_BUCKETS: _*)
     .register()
 

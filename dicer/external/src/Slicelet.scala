@@ -125,21 +125,8 @@ object Slicelet {
  * Example:
  * {{{
  *   Using.resource(slicelet.createHandle(key)) { handle: SliceKeyHandle =>
- *     if (handle.isAssignedContinuously) {
- *       processRequest(handle, req)
- *     } else {
- *       // Create appropriate exception.
- *       throw DatabricksServiceException(ErrorCode.INTERNAL_ERROR,
- *         s"$key does not seem to be owned by this pod")
- *     }
- *   }
- *
- *   def processRequest(handle: SliceKeyHandle, req: Request): Unit = {
- *     val state = readFromDb()
- *     ...
- *     if (handle.isAssignedContinuously) {
- *       writeToDb(newState)
- *     }
+ *     handle.incrementLoadBy(1000)
+ *     processRequest(handle, req)
  *   }
  * }}}
  *
@@ -147,22 +134,18 @@ object Slicelet {
  * [[scala.concurrent.Future.andThen]] to close the handle at the end of the operation, taking care
  * to also handle any exceptions created by synchronous code:
  * {{{
+ *   import scala.util.control.NonFatal
+ *
  *   val handle: SliceKeyHandle = slicelet.createHandle(key)
  *   try {
- *     if (handle.isAssignedContinuously) {
- *       processRequest(handle, req)
- *         .andThen { case _ => handle.close() }
- *     } else {
- *       // Create appropriate exception.
- *       throw DatabricksServiceException(ErrorCode.INTERNAL_ERROR,
- *         s"$key does not seem to be owned by this pod")
- *     }
+ *     handle.incrementLoadBy(1000)
+ *     processRequest(handle, req)
+ *       .andThen { case _ => handle.close() }
  *   } catch {
- *     case t: Throwable =>
- *       // Handle exceptions from else case or thrown directly (i.e. synchronously) by
- *       // processRequest.
+ *     case NonFatal(t) =>
+ *       // Close the handle if processing throws before returning a Future.
  *       handle.close()
- *       throw t;
+ *       throw t
  *   }
  * }}}
  *

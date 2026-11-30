@@ -24,8 +24,11 @@ import com.databricks.dicer.common.Generation
  * For more information on the preferred assigner design, see <internal link>.
  */
 sealed trait PreferredAssignerValue {
+
+  /** The generation of this value, used to compare values for freshness and for OCC checks. */
   def generation: Generation
 
+  /** Converts this value, including its generation, to its proto form. */
   def toProto: PreferredAssignerValueP
 
   /**
@@ -113,6 +116,7 @@ case class HeartbeatRequest(
     preferredAssignerValue: PreferredAssignerValue.SomeAssigner) {
   require(opId > 0, "The opId must be greater than 0.")
 
+  /** Converts this request to its proto form. */
   def toProto: HeartbeatRequestP = {
     HeartbeatRequestP.of(
       opId = Some(opId),
@@ -150,6 +154,7 @@ object HeartbeatRequest {
 case class HeartbeatResponse(opId: Long, preferredAssignerValue: PreferredAssignerValue) {
   require(opId > 0, "The opId must be greater than 0.")
 
+  /** Converts this response to its proto form. */
   def toProto: HeartbeatResponseP = {
     HeartbeatResponseP
       .of(opId = Some(opId), preferredAssignerValue = Some(preferredAssignerValue.toProto))

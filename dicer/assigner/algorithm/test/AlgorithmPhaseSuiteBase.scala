@@ -162,6 +162,18 @@ abstract class AlgorithmPhaseSuiteBase extends AlgorithmSuiteBase {
           s"SliceAssigment $sliceAssignment will be replicated from $numReplicas to " +
           s"the configured minReplicas ${keyReplicationConfig.maxReplicas}"
         )
+        assert(
+          adjustedPerReplicaLoad <= desiredLoadRange.replicateThreshold ||
+          numReplicas == keyReplicationConfig.maxReplicas,
+          s"SliceAssignment $sliceAssignment will be replicated because replica load " +
+          s"$adjustedPerReplicaLoad exceeds threshold ${desiredLoadRange.replicateThreshold}"
+        )
+        assert(
+          adjustedPerReplicaLoad >= desiredLoadRange.deReplicateThreshold ||
+          numReplicas == keyReplicationConfig.minReplicas,
+          s"SliceAssignment $sliceAssignment will be de-replicated because replica load " +
+          s"$adjustedPerReplicaLoad is below threshold ${desiredLoadRange.deReplicateThreshold}"
+        )
       }
     }
   }

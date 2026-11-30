@@ -7,7 +7,10 @@ import com.databricks.dicer.common.test.TransferTestDataP
 import com.databricks.dicer.common.testing.SliceTestUtils.{createTestSquid, toSquid}
 import com.databricks.dicer.common.test.TransferTestDataP.ProtoValidityTestCaseP
 
+/** Tests for [[Transfer]], covering proto round-tripping and proto validation. */
 class TransferSuite extends DatabricksTest {
+
+  /** Shared, language-neutral test data for [[Transfer]], from transfer_test_data.textproto. */
   private val TEST_DATA: TransferTestDataP =
     loadTestData[TransferTestDataP]("dicer/common/test/data/transfer_test_data.textproto")
 

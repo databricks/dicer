@@ -35,7 +35,6 @@ java_junit5_test(
         "//dicer/common/test/proto:test_data_proto_java_lib",
         "//dicer/external/javaapi:slice_test_utils",
         "//dicer/external/javaapi:slicekey",
-        "@com_google_protobuf_protobuf_java",
         "@contrib_rules_jvm_deps//:org_junit_jupiter_junit_jupiter_api",
         "@maven//:org_assertj_assertj_core",
     ],

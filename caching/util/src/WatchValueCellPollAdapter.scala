@@ -105,6 +105,7 @@ sealed class WatchValueCellPollAdapter[T, R] @throws[IllegalArgumentException]()
   override def getStatus: Status = cell.getStatus
 
   /** Executes a single poll operation. Must be called from the sec context. */
+  @GuardedBy("sec")
   private def executePoll(): Unit = {
     sec.assertCurrentContext()
 

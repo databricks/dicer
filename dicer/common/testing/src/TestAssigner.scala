@@ -223,8 +223,10 @@ class TestAssigner private (
     builder.build()
   }
 
-  override def handleWatch(rpcContext: RPCContext, req: ClientRequestP): Future[ClientResponseP] =
-    withLock(lock) {
+  override def handleWatch(rpcContext: RPCContext, req: ClientRequestP): Future[ClientResponseP] = {
+    // Record the request and read the reply type under `lock`, then release it before calling into
+    // the Assigner implementation so that no lock is held across the component boundary.
+    val currentReplyType: AssignerReplyType.ReplyType = withLock(lock) {
       // Expect that the request came through the fake S2S Proxy if and only if we expected it to.
       // This ensures that data plane clients in tests don't have bugs that cause them to try to
       // talk directly to the Assigner instead of going through S2S Proxy.
@@ -271,29 +273,36 @@ class TestAssigner private (
           logger.trace(s"Didn't update the latest slicelet watch request due to an exception, $e")
       }
 
-      replyType match {
-        case AssignerReplyType.Normal => super.handleWatch(rpcContext, req)
-        case AssignerReplyType.InvalidProto =>
-          Future.successful(ClientResponseP.defaultInstance)
-        case AssignerReplyType.Error(exception: Exception) => Future.failed(exception)
-        case AssignerReplyType.OverwriteRedirect(redirect: Redirect) =>
-          val reply = super.handleWatch(rpcContext, req)
-          reply.map(_.withRedirect(redirect.toProto))(sec)
-        case AssignerReplyType.FutureOverride(future: Future[ClientResponseP]) =>
-          future
-      }
+      replyType
     }
 
-  override def handleHeartbeat(req: HeartbeatRequestP): Future[HeartbeatResponseP] =
-    withLock(lock) {
-      heartbeatReceivedCount += 1
-      if (pauseHandlingHeartbeat) {
-        logger.info("Heartbeat handling paused.")
-        Promise[HeartbeatResponseP]().future
-      } else {
-        super.handleHeartbeat(req)
-      }
+    currentReplyType match {
+      case AssignerReplyType.Normal => super.handleWatch(rpcContext, req)
+      case AssignerReplyType.InvalidProto =>
+        Future.successful(ClientResponseP.defaultInstance)
+      case AssignerReplyType.Error(exception: Exception) => Future.failed(exception)
+      case AssignerReplyType.OverwriteRedirect(redirect: Redirect) =>
+        val reply = super.handleWatch(rpcContext, req)
+        reply.map(_.withRedirect(redirect.toProto))(sec)
+      case AssignerReplyType.FutureOverride(future: Future[ClientResponseP]) =>
+        future
     }
+  }
+
+  override def handleHeartbeat(req: HeartbeatRequestP): Future[HeartbeatResponseP] = {
+    // Count the heartbeat and read the pause flag under `lock`, then release it before calling into
+    // the Assigner implementation so that no lock is held across the component boundary.
+    val isPaused: Boolean = withLock(lock) {
+      heartbeatReceivedCount += 1
+      pauseHandlingHeartbeat
+    }
+    if (isPaused) {
+      logger.info("Heartbeat handling paused.")
+      Promise[HeartbeatResponseP]().future
+    } else {
+      super.handleHeartbeat(req)
+    }
+  }
 
   def getNumberOfHeartbeatsReceived: Long = withLock(lock) {
     heartbeatReceivedCount

@@ -172,6 +172,18 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  private def getReplicateThresholdAtGenerationGauge(target: Target): Double = {
+    MetricUtils.getMetricValue(
+      registry,
+      "dicer_assigner_replication_threshold_at_generation",
+      Map(
+        "targetCluster" -> target.getTargetClusterLabel,
+        "targetName" -> target.getTargetNameLabel,
+        "targetInstanceId" -> target.getTargetInstanceIdLabel
+      )
+    )
+  }
+
   private def getPerResourceLoadAfterGenerationGauge(target: Target, resourceHash: Int): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -403,6 +415,63 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     assertResult(2.0 / 3.0)(getChurnLoadBalancingRatioGauge(defaultTarget))
   }
 
+  test("reportReassignmentStats updates key locality and clears it on generator termination") {
+    // Test plan: Report assignments with different key locality and verify that the gauge uses
+    // the new assignment's value. Verify that generator termination removes the sample.
+    val target: Target = defaultTarget
+    val labelNames: Array[String] = Array("targetCluster", "targetName", "targetInstanceId")
+    val labelValues: Array[String] = Array(
+      target.getTargetClusterLabel,
+      target.getTargetNameLabel,
+      target.getTargetInstanceIdLabel
+    )
+    def getKeyLocality: Option[Double] =
+      Option(
+        registry.getSampleValue(
+          "dicer_assigner_max_resources_per_8_byte_prefix",
+          labelNames,
+          labelValues
+        )
+      ).map(_.doubleValue())
+
+    val unsplitAssignment: Assignment = createAssignment(
+      12 ## 42,
+      assignerServiceInfoOpt = None,
+      Slice.FULL @@ (12 ## 42) -> Seq("pod0")
+    )
+    val splitAssignment: Assignment = createAssignment(
+      12 ## 43,
+      assignerServiceInfoOpt = None,
+      ("" -- "prefix00a") @@ (12 ## 43) -> Seq("pod0"),
+      ("prefix00a" -- ∞) @@ (12 ## 43) -> Seq("pod1")
+    )
+    assertResult(None)(getKeyLocality)
+    TargetMetrics.reportReassignmentStats(
+      target,
+      ReassignmentChurnAndLoadStats.calculate(
+        unsplitAssignment,
+        splitAssignment,
+        LoadMap.UNIFORM_LOAD_MAP
+      ),
+      desiredLoadOpt = None
+    )
+    assertResult(Some(2.0))(getKeyLocality)
+
+    TargetMetrics.reportReassignmentStats(
+      target,
+      ReassignmentChurnAndLoadStats.calculate(
+        splitAssignment,
+        unsplitAssignment,
+        LoadMap.UNIFORM_LOAD_MAP
+      ),
+      desiredLoadOpt = None
+    )
+    assertResult(Some(1.0))(getKeyLocality)
+
+    TargetMetrics.clearTerminatedGeneratorFromMetrics(target, Resources.empty, ownerTeamName = "")
+    assertResult(None)(getKeyLocality)
+  }
+
   test("reportReassignmentStats exports load metrics correctly") {
     // Test plan: Call reportReassignmentStats with test data and verify that the desired
     // load metrics are set correctly in Prometheus. We report the load metrics for two
@@ -545,6 +614,9 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
       assertResult(expected = desiredLoad.maxDesiredLoad)(
         getMaxDesiredLoadAtGenerationGauge(defaultTarget)
       )
+      assertResult(expected = desiredLoad.replicateThreshold)(
+        getReplicateThresholdAtGenerationGauge(defaultTarget)
+      )
     }
 
     // Case 2: Changing from a three-resource assignment to a two-resource assignment.
@@ -616,6 +688,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
       assertResult(expected = desiredLoad.maxDesiredLoad)(
         getMaxDesiredLoadAtGenerationGauge(defaultTarget)
       )
+      assertResult(expected = desiredLoad.replicateThreshold)(
+        getReplicateThresholdAtGenerationGauge(defaultTarget)
+      )
+
       // Since pod2 was removed, all of its load metrics (except per-resource load
       // before generation) should be set to 0.0.
       val pod2Hash: Int = allResourceHashes(allResources(2))

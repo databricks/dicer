@@ -55,6 +55,8 @@ message SimpleDiffAssignmentP {
   optional DiffAssignmentP.AssignerServiceInfoP assigner_service_info = 5;
 }
 
+// Shared test data for Generation parsing, ordering, incarnation and toString tests across
+// languages.
 message GenerationTestDataP {
   // Test cases with invalid generation protos and expected parsing error messages.
   repeated InvalidGenerationTestCaseP invalid_generation_test_cases = 1;
@@ -105,6 +107,7 @@ message GenerationTestDataP {
   }
 }
 
+// Shared test data for SliceMap construction, intersection and partial-map tests.
 message SliceMapTestDataP {
   // Test cases of trying to create SliceMaps with an invalid sequence of slices.
   repeated ValidateCompleteSlicesTestCaseP validate_complete_slices_test_cases = 1;
@@ -179,6 +182,7 @@ message SliceMapTestDataP {
   }
 }
 
+// Shared test data for Slicelet tests (e.g. debug name generation).
 message SliceletTestDataP {
   // Test cases of generating Slicelet debug names.
   repeated SliceletDebugNameTestCaseP slicelet_debug_name_test_cases = 1;
@@ -191,16 +195,23 @@ message SliceletTestDataP {
   }
 }
 
+// Shared test data for SliceSet canonicalization tests.
 message SliceSetTestDataP {
   // Test cases for SliceSet canonicalization.
   repeated CanonicalizationTestCaseP canonicalization_test_cases = 1;
   message CanonicalizationTestCaseP {
+    // Description of the test case.
     optional string description = 1;
+
+    // The slices from which the SliceSet is built.
     repeated friend.SliceP input_slices = 2;
+
+    // The slices expected in the canonicalized SliceSet, in order.
     repeated friend.SliceP expected_output_slices = 3;
   }
 }
 
+// Shared test data for SQUID parsing, ordering and equality tests.
 message SquidTestDataP {
   // Test cases with invalid SQUID protos and expected parsing error messages.
   repeated InvalidSquidTestCaseP invalid_squid_test_cases = 1;
@@ -223,6 +234,7 @@ message SquidTestDataP {
   }
 }
 
+// Shared test data for Target name, instance ID and cluster URI validation.
 message TargetTestDataP {
   // Valid identifiers that can be used as target names.
   repeated string valid_target_names = 1;
@@ -233,8 +245,13 @@ message TargetTestDataP {
   // Test cases for invalid Kubernetes cluster URIs.
   repeated InvalidUriTestCaseP invalid_uri_test_cases = 3;
   message InvalidUriTestCaseP {
+    // Description of the test case.
     optional string description = 1;
+
+    // The invalid Kubernetes cluster URI.
     optional string cluster_uri = 2;
+
+    // The error message expected when the cluster URI is rejected.
     optional string expected_error_message = 3;
   }
 
@@ -248,11 +265,15 @@ message TargetTestDataP {
   repeated string invalid_instance_ids = 7;
 }
 
+// Shared test data for DiffAssignment invariant, round-trip and fromProto validation tests.
 message DiffAssignmentTestDataP {
   // Test cases for validation of the DiffAssignment invariants.
   repeated InvariantValidityTestCaseP invariant_validity_test_cases = 1;
   message InvariantValidityTestCaseP {
+    // The error message expected when the diff assignment is validated.
     optional string expected_error = 1;
+
+    // A diff assignment that violates a DiffAssignment invariant.
     optional SimpleDiffAssignmentP diff_assignment = 2;
   }
 
@@ -263,7 +284,10 @@ message DiffAssignmentTestDataP {
   // Test cases for retrieving the diff assignment's assigned resources.
   repeated AssignedResourcesTestCaseP assigned_resources_test_cases = 3;
   message AssignedResourcesTestCaseP {
+    // The diff assignment to test.
     optional SimpleDiffAssignmentP diff_assignment = 1;
+
+    // The expected resources assigned to at least one slice.
     repeated string expected_assigned_resources = 2;
   }
 
@@ -274,17 +298,27 @@ message DiffAssignmentTestDataP {
   // Test cases for DiffAssignmentWithReplicas.fromProto errors.
   repeated FromProtoValidityTestCaseP from_proto_validity_test_cases = 5;
   message FromProtoValidityTestCaseP {
+    // A list of indexes into a repeated field of `valid_diff_assignment`.
     message IndexListP {
+      // The indexes, in the order in which the selected elements should appear.
       repeated int32 indexes = 1;
     }
 
+    // A replacement of one slice assignment's generation.
     message SliceGenerationChangeP {
+      // The index of the slice assignment to alter.
       optional int32 slice_index = 1;
+
+      // The generation to assign to that slice assignment.
       optional GenerationP new_generation = 2;
     }
 
+    // A replacement of the resources assigned to one slice.
     message SliceResourcesChangeP {
+      // The index of the slice assignment to alter.
       optional int32 slice_index = 1;
+
+      // Indexes into the diff assignment proto's `resources` list of the newly assigned resources.
       repeated int32 new_resource_indices = 2;
     }
 
@@ -309,6 +343,7 @@ message DiffAssignmentTestDataP {
       SliceResourcesChangeP alter_slice_resources = 6;
     }
 
+    // The error message expected when the transformed proto is parsed.
     optional string expected_error = 5;
   }
 
@@ -316,6 +351,7 @@ message DiffAssignmentTestDataP {
   repeated DiffAssignmentP.AssignerServiceInfoP invalid_assigner_service_infos = 6;
 }
 
+// Shared test data for Assignment round-trip, fromDiff, toDiff and lookup tests.
 message AssignmentTestDataP {
   // Corresponds to the enum by the same name in Assignment.scala.
   enum DiffUnusedP {
@@ -419,11 +455,15 @@ message AssignmentTestDataP {
   }
 }
 
+// Shared test data for SliceAssignment invariant, proto validity and round-trip tests.
 message SliceAssignmentTestDataP {
   // Test cases for validation of the SliceAssignment invariants.
   repeated InvariantTestCaseP invariant_test_cases = 1;
   message InvariantTestCaseP {
+    // The error message expected when the slice assignment is validated.
     optional string expected_error = 1;
+
+    // A slice assignment that violates a SliceAssignment invariant.
     optional SimpleDiffAssignmentP.SimpleSliceAssignmentP slice_assignment = 2;
   }
 
@@ -432,7 +472,10 @@ message SliceAssignmentTestDataP {
   // These test cases are only testable with protos and not covered in `invariant_test_cases`.
   repeated ProtoValidityTestCaseP proto_validity_test_cases = 2;
   message ProtoValidityTestCaseP {
+    // The error message expected when the proto is parsed.
     optional string expected_error = 1;
+
+    // An invalid slice assignment proto.
     optional DiffAssignmentP.SliceAssignmentP invalid_proto = 2;
   }
 
@@ -441,15 +484,20 @@ message SliceAssignmentTestDataP {
   repeated SimpleDiffAssignmentP.SimpleSliceAssignmentP round_trip_test_cases = 3;
 }
 
+// Shared test data for Transfer proto validation tests.
 message TransferTestDataP {
   // Test cases for calling `Transfer.fromProto` with an invalid proto.
   repeated ProtoValidityTestCaseP proto_validity_test_cases = 1;
   message ProtoValidityTestCaseP {
+    // The error message expected from `Transfer.fromProto`.
     optional string expected_error = 1;
+
+    // An invalid transfer proto.
     optional DiffAssignmentP.TransferP transfer = 2;
   }
 }
 
+// Shared test data for AssignerServiceInfo construction, round-trip and toString tests.
 message AssignerServiceInfoTestDataP {
   // A valid proto for round-trip serialization tests.
   optional DiffAssignmentP.AssignerServiceInfoP round_trip_proto = 1;
@@ -458,8 +506,13 @@ message AssignerServiceInfoTestDataP {
   // instance ID values.
   repeated ConstructorValidationTestCaseP constructor_validation_test_cases = 2;
   message ConstructorValidationTestCaseP {
+    // The name to pass to the constructor.
     optional string name = 1;
+
+    // The instance ID to pass to the constructor.
     optional string instance_id = 2;
+
+    // The error message expected when the constructor rejects the values.
     optional string expected_error = 3;
   }
 
@@ -469,12 +522,18 @@ message AssignerServiceInfoTestDataP {
     // A valid proto to deserialize into an AssignerServiceInfo.
     optional DiffAssignmentP.AssignerServiceInfoP proto = 1;
 
+    // The name expected from the deserialized AssignerServiceInfo.
     optional string expected_name = 2;
+
+    // The instance ID expected from the deserialized AssignerServiceInfo.
     optional string expected_instance_id = 3;
+
+    // The string representation expected from the deserialized AssignerServiceInfo.
     optional string expected_to_string = 4;
   }
 }
 
+// Shared test data for SliceLoad proto validation and round-trip tests.
 message SliceLoadTestDataP {
   // Test cases for calling `SliceLoad.fromProto` with an invalid proto.
   repeated ProtoValidityTestCaseP invalid_cases = 1;
@@ -491,9 +550,14 @@ message SliceLoadTestDataP {
   // 1 replica.
   optional ClientRequestP.SliceletDataP.SliceLoadP empty_num_replicas_case = 4;
 
+  // An invalid SliceLoad proto and the error expected when it is parsed.
   message ProtoValidityTestCaseP {
+    // The error message expected from `SliceLoad.fromProto`.
     optional string expected_error = 1;
+
+    // An invalid slice load proto.
     optional ClientRequestP.SliceletDataP.SliceLoadP slice_load = 2;
+
     optional string debug_name = 3; // Debug name to use in the error message.
   }
 }
@@ -504,6 +568,7 @@ message SliceletDataTestDataP {
   repeated ClientRequestP.SliceletDataP round_tripping_cases = 1;
 }
 
+// Shared action-script test data for SliceletLoadAccumulator.
 message SliceletLoadAccumulatorTestDataP {
 
   // Test cases for verifying invalid operations on SliceletLoadAccumulator.
@@ -532,6 +597,7 @@ message SliceletLoadAccumulatorTestDataP {
     optional int64 max_key_length_bytes = 2; // The maximum length of the key in bytes.
   }
 
+  // A single step to perform on the SliceletLoadAccumulator or its environment.
   message ActionP {
     oneof action {
       IncrementPrimaryLoadP increment_primary_load = 1;
@@ -618,6 +684,7 @@ message SliceletLoadAccumulatorTestDataP {
   }
 }
 
+// Shared test data for ClientRequest proto parsing and round-trip tests.
 message ClientRequestTestDataP {
 
   // Test cases for calling `ClientRequest.fromProto` with an invalid proto.
@@ -647,6 +714,7 @@ message ClientRequestTestDataP {
 
 }
 
+// Shared test data for ClientResponse proto parsing and round-trip tests.
 message ClientResponseTestDataP {
 
   // Test cases for calling `ClientResponse.fromProto` with an invalid proto.
@@ -786,6 +854,34 @@ message SliceKeyTestDataP {
   }
 }
 
+// Test data for SliceKeySegmentedFingerprintBuilder tests.
+message SliceKeySegmentedFingerprintBuilderTestDataP {
+
+  message OperationP {
+    // Closes the open segment and opens a new one.
+    message NextFingerprintP {}
+
+    oneof operation {
+      int64 put_long = 1;
+      string put_string = 2;
+      bytes put_bytes = 3;
+      NextFingerprintP next_fingerprint = 4;
+    }
+  }
+
+  message TestCaseP {
+    optional string description = 1;
+
+    // Operations to perform on a new builder, in order.
+    repeated OperationP operations = 2;
+
+    // Expected raw bytes of the built SliceKey (as int32 list).
+    repeated int32 expected_raw_bytes = 3;
+  }
+
+  repeated TestCaseP test_cases = 1;
+}
+
 // Test data for verifying `TargetHelper.shouldServeRequestTarget` behavior.
 message ShouldServeRequestTargetTestDataP {
 
@@ -825,6 +921,14 @@ message ResourceAddressTestDataP {
    */
   repeated EqualityGroupP equality_groups = 3;
 
+  /**
+   * Distinct URIs in increasing order under strict equality, including some that are equal as URIs
+   * (e.g. differing only by case or by an empty versus "/" path). ResourceAddress instances
+   * constructed from these URIs with strict equality enabled should all be different and sort in
+   * the same order.
+   */
+  repeated string strict_eq_distinct_uris = 4;
+
   /** An unsupported URI case with its expected error message. */
   message UnsupportedResourceAddressUriP {
     /** The unsupported URI string. It must be a valid URI string. */
@@ -840,12 +944,16 @@ message ResourceAddressTestDataP {
   }
 }
 
+// Shared test data for CrossClusterClerkAccessor.create validation.
 message CrossClusterClerkAccessorTestDataP {
   // Test cases for invalid Kubernetes cluster URIs rejected by CrossClusterClerkAccessor.create().
   repeated InvalidClusterUriTestCaseP invalid_cluster_uri_test_cases = 1;
 
   message InvalidClusterUriTestCaseP {
+    // The invalid Kubernetes cluster URI to pass to CrossClusterClerkAccessor.create().
     optional string cluster_uri = 1;
+
+    // The error message expected when the cluster URI is rejected.
     optional string expected_error_message = 2;
   }
 }

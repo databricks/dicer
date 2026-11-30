@@ -429,7 +429,6 @@ object SliceTestUtils extends Assertions {
    * the load per unit of Slice size (where the Slice size unit is based on [[LoadMap]]'s definition
    * of uniform load).
    *
-   * TODO(<internal bug>): Write tests for this method in `SliceTestUtilsSuite`.
    * TODO(<internal bug>): Support creating load maps that have hot keys.
    */
   def createRandomLoadMap(

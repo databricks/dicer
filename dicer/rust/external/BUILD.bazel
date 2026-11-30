@@ -1,0 +1,13 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_library")
+
+rust_library(
+    name = "external_lib",
+    srcs = ["src/lib.rs"],
+    crate_name = "dicer_rust_external",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//dicer/rust/external/clerk:clerk_lib",
+        "//dicer/rust/external/slicelet:slicelet_lib",
+        "//dicer/rust/external/types:types_lib",
+    ],
+)

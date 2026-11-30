@@ -129,13 +129,6 @@ abstract class ClerkSuiteBase extends DatabricksTest with TestName {
   protected def clientLanguage: String
 
   /**
-   * Whether the Clerks this suite creates can be given a client branch. False for entry points that
-   * are handed no [[ClerkConf]], which is where the branch comes from. Those entry points never
-   * call `Version.recordClientVersion`, so they emit no `dicer_client_build_info` either.
-   */
-  protected def supportsClientBranch: Boolean = true
-
-  /**
    * The `factoryContext` metric label that Clerks created by this suite carry, which identifies the
    * [[ClerkImpl]] entry point they came from.
    */
@@ -804,7 +797,6 @@ abstract class ClerkSuiteBase extends DatabricksTest with TestName {
   gridTest("Clerk records valid client version")(
     Seq(Target(_: String), Target.createAppTarget(_: String, "instance-id"))
   ) { (targetFactory: String => Target) =>
-    assume(supportsClientBranch, "this Clerk entry point cannot be given a client branch")
     // Test plan: Verify that the client versions are reported for a Clerk with a valid branch.
 
     // Setup: create a Clerk with a conf that has a valid branch.
@@ -849,10 +841,52 @@ abstract class ClerkSuiteBase extends DatabricksTest with TestName {
   protected final val invalidClientBranch: String =
     "test_client_version_invalid_customer_2024-09-13_ff^f9654_1957847387"
 
+  test("Clerk records client version before its first assignment") {
+    // Test plan: Verify that a Clerk exports `dicer_client_build_info` with its target and source
+    // labels as soon as it is constructed, before it has received any assignment. The Dicer alert
+    // suppressions identify running Clerks by this series, so it must not depend on an assignment
+    // having arrived. Block the assigner before creating the Clerk, check the series while the
+    // Clerk is still not ready, then release the assignment and confirm the Clerk becomes ready.
+    val target = Target(getUniqueTargetName)
+    // Await the block so it is in place before the Clerk's watch can reach the assigner.
+    TestUtils.awaitResult(testAssigner.blockAssignment(target), Duration.Inf)
+    val (clerk, expectedTarget): (ClerkHarness, Target) = createClerk(
+      target,
+      Some(LOCATION_CONFIG_MAP_DEV_AWS_US_WEST_2),
+      clientBranchOpt = Some(validClientBranch)
+    )
+    // Taken before the metric check so that, for the Rust harness, the readiness RPC has had the
+    // whole wait to come back before `isCompleted` is read.
+    val readyFuture: Future[Unit] = clerk.ready
+
+    // Verify: build info is present while the Clerk is still waiting for its first assignment.
+    AssertionWaiter("Dicer client build info is populated before the first assignment").await {
+      assert(
+        readPrometheusMetric(
+          "dicer_client_build_info",
+          Vector(
+            "targetCluster" -> expectedTarget.getTargetClusterLabel,
+            "targetName" -> expectedTarget.getTargetNameLabel,
+            "targetInstanceId" -> expectedTarget.getTargetInstanceIdLabel,
+            "source" -> AssignmentMetricsSource.Clerk.toString,
+            "commitTimestamp" -> "2024-09-13_17.05.12Z",
+            "language" -> clientLanguage
+          )
+        ) == 1
+      )
+    }
+    assert(!readyFuture.isCompleted)
+
+    // Release the assignment and verify the Clerk still becomes ready as usual.
+    TestUtils.awaitResult(testAssigner.unblockAssignment(target), Duration.Inf)
+    testAssigner.setAndFreezeAssignment(target, createProposal(("" -- ∞) -> Seq("Pod0")))
+    TestUtils.awaitResult(clerk.ready, Duration.Inf)
+    clerk.stop()
+  }
+
   gridTest("Clerk records invalid client version")(
     Seq(Target(_: String), Target.createAppTarget(_: String, "instance-id"))
   ) { (targetFactory: String => Target) =>
-    assume(supportsClientBranch, "this Clerk entry point cannot be given a client branch")
     // Test plan: Verify that the client versions are reported for a Clerk with an invalid branch.
 
     // Setup: create a Clerk with a conf that has an invalid branch.
@@ -894,7 +928,6 @@ abstract class ClerkSuiteBase extends DatabricksTest with TestName {
   }
 
   test("Clerk picks up WhereAmI cluster URI if available") {
-    assume(supportsClientBranch, "this Clerk entry point cannot be given a client branch")
     // Test plan: Verify that Clerks created with cluster-unqualified target will pick up cluster
     // URI from environment variable. Verify this by simulating the case where the Clerk, Slicelet
     // and assigner are running in the same cluster with WhereAmI being
@@ -1089,19 +1122,17 @@ abstract class ClerkSuiteBase extends DatabricksTest with TestName {
           )
         ).toLong == 1
       )
-      if (supportsClientBranch) {
-        assert(
-          readPrometheusMetric(
-            "dicer_client_build_info",
-            Vector(
-              "targetCluster" -> "",
-              "targetName" -> clusterUnqualifiedTarget.name,
-              "targetInstanceId" -> clusterUnqualifiedTarget.getTargetInstanceIdLabel,
-              "source" -> "Clerk"
-            )
-          ).toLong == 1
-        )
-      }
+      assert(
+        readPrometheusMetric(
+          "dicer_client_build_info",
+          Vector(
+            "targetCluster" -> "",
+            "targetName" -> clusterUnqualifiedTarget.name,
+            "targetInstanceId" -> clusterUnqualifiedTarget.getTargetInstanceIdLabel,
+            "source" -> "Clerk"
+          )
+        ).toLong == 1
+      )
     }
     clerk.stop()
   }

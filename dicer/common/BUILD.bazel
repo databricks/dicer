@@ -18,7 +18,7 @@ scala_library(
 
 scala_library(
     name = "app_identifier",
-    srcs = ["src/AppIdentifier.scala"],
+    srcs = ["src/DicerAppIdentifier.scala"],
     visibility = ["//dicer:internal"],
     deps = [
         "//caching/util:lock",
@@ -207,6 +207,7 @@ scala_library(
         "//caching/util:prefix_logger",
         "//caching/util:sequential_execution_context",
         "//caching/util:ticker_time",
+        "//caching/util:token_bucket",
         "//caching/util:watch_cell",
         "//dicer/common/proto:common_proto_scala_lib",
         "//dicer/external:external_common",
@@ -440,7 +441,7 @@ scala_test(
         ":target_unmarshaller",
         "//caching/util:metric_utils",
         "//caching/util:prefix_logger",
-        "//caching/util:test_util",
+        "//caching/util:test_utils",
         "//dicer/common/proto:common_proto_scala_lib",
         "//dicer/common/test/proto:test_data_proto_scala_lib",
         "//dicer/common/testing:test_common",
@@ -790,6 +791,7 @@ scala_test(
         "//caching/util:test_utils",
         "//dicer/common/test/proto:test_data_proto_scala_lib",
         "//dicer/external:external_common",
+        "//wrappers/conf:static_flag",
         "//wrappers/logging",
         "//wrappers/util:async_test_helpers",
         "//wrappers/util:databricks-test",
@@ -871,9 +873,11 @@ scala_test(
 scala_test(
     name = "slice_key_segmented_fingerprint_builder_test",
     srcs = ["test/SliceKeySegmentedFingerprintBuilderSuite.scala"],
+    data = ["//dicer/common/test/data"],
     timeout = "short",
     deps = [
         "//caching/util:test_utils",
+        "//dicer/common/test/proto:test_data_proto_scala_lib",
         "//dicer/external:external_common",
         "//dicer/friend/external:slice_key_segmented_fingerprint_builder",
         "//wrappers/rpc:rich_scalapb",
@@ -1054,6 +1058,7 @@ scala_test(
         ":generation",
         ":subscriber_handler",
         ":target_helper",
+        "//caching/util:assertion_waiter",
         "//caching/util:fake_sequential_execution_context",
         "//caching/util:lock",
         "//caching/util:metric_utils",
@@ -1146,7 +1151,7 @@ scala_test(
     timeout = "short",
     deps = [
         ":target_helper",
-        "//caching/util:test_util",
+        "//caching/util:test_utils",
         "//dicer/common/proto:common_proto_scala_lib",
         "//dicer/common/test/proto:test_data_proto_scala_lib",
         "//dicer/external:conf",
@@ -1164,11 +1169,12 @@ scala_test(
     timeout = "short",
     deps = [
         ":target_name",
-        "//caching/util:test_util",
+        "//caching/util:test_utils",
         "//dicer/common/test/proto:test_data_proto_scala_lib",
         "//dicer/external:target",
         "//wrappers/util:async_test_helpers",
         "//wrappers/util:databricks-test",
+        "@scala_proto_rules_scalapb_runtime",
     ],
 )
 
@@ -1197,7 +1203,7 @@ scala_test(
     timeout = "short",
     deps = [
         ":target_helper",
-        "//caching/util:test_util",
+        "//caching/util:test_utils",
         "//dicer/common/proto:common_proto_scala_lib",
         "//dicer/common/test/proto:test_data_proto_scala_lib",
         "//dicer/external:conf",
@@ -1213,7 +1219,6 @@ scala_test(
     deps = [
         ":target_helper",
         ":target_unmarshaller",
-        "//caching/util:test_util",
         "//dicer/common/proto:common_proto_scala_lib",
         "//dicer/external:conf",
         "//wrappers/util:async_test_helpers",
@@ -1255,7 +1260,9 @@ scala_test(
         ":assigner_service_info",
         ":assignment_core",
         ":generation",
+        "//caching/util:test_utils",
         "//caching/util:unix_time_version",
+        "//dicer/assigner/algorithm:metric_map",
         "//dicer/assigner:proposed_assignment",
         "//dicer/common/testing:test_common",
         "//dicer/external:external_common",
@@ -1325,7 +1332,7 @@ scala_test(
     timeout = "short",
     deps = [
         ":target_helper",
-        "//caching/util:test_util",
+        "//caching/util:test_utils",
         "//dicer/common/proto:common_proto_scala_lib",
         "//dicer/common/test/proto:test_data_proto_scala_lib",
         "//dicer/external:conf",

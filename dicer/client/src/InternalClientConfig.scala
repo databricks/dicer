@@ -35,6 +35,7 @@ case class InternalClientConfig(
     watchAddress = watchAddress,
     tlsOptionsOpt = tlsOptionsOpt,
     watchFromDataPlane = watchFromDataPlane,
-    sourceIpOpt = sourceIpOpt
+    sourceIpOpt = sourceIpOpt,
+    disableMaxNumConcurrentRequests = false
   )
 }

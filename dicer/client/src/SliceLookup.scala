@@ -158,9 +158,9 @@ class SliceLookup private (
       getSuggestedClerkRpcTimeoutFn = () => sliceLookupConfig.watchRpcTimeout,
       suggestedSliceletRpcTimeout = sliceLookupConfig.watchRpcTimeout,
       getHandlerLocation,
-      // Disable bounded syncing during assignment recovery, as it is only intended for the Assigner
-      // for now.
-      maxSubscribersPromptedForAssignmentRecovery = 0
+      // No limit on the rate of requests for client assignments, i.e., if a client request suggests
+      // it is ahead of us, then we'll always respond for them to send their assignment back to us.
+      assignmentRequestsPerSecond = Long.MaxValue
     )
 
   /** Cell consumer exposing the latest assignments.  */
@@ -200,8 +200,6 @@ class SliceLookup private (
     driver.handleEvent(Event.Cancel)
     handler.cancel()
     ClientSlicez.unregister(this)
-    ClientMetrics
-      .decrementNumActiveSliceLookups(sliceLookupConfig.target, sliceLookupConfig.clientType)
   }
 
   override def getSlicezData: Future[ClientTargetSlicezData] = sec.flatCall {
@@ -295,6 +293,7 @@ class SliceLookup private (
   }
 
   /** Performs an action requested by [[AssignmentSyncStateMachine]]. */
+  @GuardedBy("sec")
   private def performAction(action: DriverAction): Unit = {
     sec.assertCurrentContext()
     action match {
@@ -327,6 +326,7 @@ class SliceLookup private (
    * Performs a Watch RPC to the remote server using the given sync state. See
    * [[DriverAction.SendRequest]] for the semantics of `redirect`.
    */
+  @GuardedBy("sec")
   private def startSyncRpc(
       redirect: Redirect,
       opId: Long,

@@ -12,7 +12,6 @@ import scala.concurrent.duration.{Duration, _}
 
 import com.databricks.caching.util.AssertionWaiter
 import com.databricks.caching.util.{CachingErrorCode, MetricUtils, Severity}
-import com.databricks.caching.util.MetricUtils.ChangeTracker
 import com.databricks.caching.util.TestUtils.{TestName, assertThrow}
 import com.databricks.conf.Configs
 import com.databricks.dicer.assigner.config.InternalTargetConfig.{
@@ -58,6 +57,10 @@ class InternalDicerTestEnvironmentSuite extends DatabricksTest with TestName {
   /** The environment and assigner used for the tests. */
   private val testEnv = InternalDicerTestEnvironment.create()
 
+  /**
+   * Returns a target-safe name that is unique across tests, so targets do not collide in the shared
+   * environment.
+   */
   private def getGlobalSafeName: String =
     getSuffixedSafeName(s"${UUID.randomUUID().toString.take(5)}")
 
@@ -552,13 +555,14 @@ class InternalDicerTestEnvironmentSuite extends DatabricksTest with TestName {
     val fakeFlag: DicerClientFeatureRolloutFlag = new DicerClientFeatureRolloutFlag {
       override def isEnabled(flagName: String, t: Target): Boolean = flagName == "feature-on"
     }
-    val errorCount: ChangeTracker[Int] = ChangeTracker[Int] { () =>
+
+    val getFeatureRolloutEnvUnavailableAlert: () => Int = () =>
       MetricUtils.getPrefixLoggerErrorCount(
         Severity.DEGRADED,
         CachingErrorCode.DICER_CLIENT_FEATURE_ROLLOUT_ENV_UNAVAILABLE,
         prefix = "dicer-client-feature-rollout"
       )
-    }
+    val initialErrorCount: Int = getFeatureRolloutEnvUnavailableAlert()
 
     val sliceletConfWithFakeFlag: SliceletConf = TestClientUtils.createTestSliceletConf(
       assignerPort = 0,
@@ -589,11 +593,11 @@ class InternalDicerTestEnvironmentSuite extends DatabricksTest with TestName {
     assert(!directClerkConfWithFakeFlag.isFeatureRolloutFlagEnabled("feature-off", target))
 
     // The injected flag bypasses the singleton, so no caching_errors are recorded.
-    assert(errorCount.totalChange() == 0)
+    assert(getFeatureRolloutEnvUnavailableAlert() == initialErrorCount)
 
     // Without injection, the conf falls back to the process-wide singleton. In tests no LOCATION
-    // env var is set, so the first call here triggers the singleton's lazy construction, which
-    // fires the env-unavailable alert.
+    // env var is set, so construction fires the env-unavailable alert unless an earlier test
+    // already initialized the singleton. Either way, the total count of the alert should be 1.
     val sliceletConfNoFakeFlag: SliceletConf = TestClientUtils.createTestSliceletConf(
       assignerPort = 0,
       sliceletHost = "localhost",
@@ -602,7 +606,7 @@ class InternalDicerTestEnvironmentSuite extends DatabricksTest with TestName {
       watchFromDataPlane = false
     )
     assert(!sliceletConfNoFakeFlag.isFeatureRolloutFlagEnabled("feature-on", target))
-    assert(errorCount.totalChange() == 1)
+    assert(getFeatureRolloutEnvUnavailableAlert() == 1)
   }
 
   test("Slicelet for target with use_alternative_target enabled receives assignment") {

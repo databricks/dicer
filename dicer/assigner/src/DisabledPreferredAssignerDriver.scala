@@ -19,6 +19,10 @@ class DisabledPreferredAssignerDriver extends PreferredAssignerDriver {
   private val DISABLED_PREFERRED_ASSIGNER_VALUE: PreferredAssignerValue =
     PreferredAssignerValue.ModeDisabled(Generation.EMPTY)
 
+  /**
+   * Cell holding the preferred assigner config, which never changes once set. Empty until [[start]]
+   * is called; watchers are notified when it is populated.
+   */
   private val preferredAssignerWatchCell: WatchValueCell[PreferredAssignerConfig] =
     new WatchValueCell[PreferredAssignerConfig]()
 

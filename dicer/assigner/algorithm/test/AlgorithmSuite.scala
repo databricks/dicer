@@ -239,6 +239,81 @@ class ParameterizedAlgorithmSuite(keyReplicationConfig: KeyReplicationConfig)
     )
   }
 
+  /**
+   * Number of rounds to run the algorithm in size limit tests, so that churn-penalized migration
+   * can converge.
+   */
+  private val SIZE_LIMIT_NUM_ROUNDS: Int = 10
+
+  /**
+   * Tolerated overshoot of the maximum desired size, as a fraction of it, given the granularity of
+   * Slice sizes (see [[Algorithm.SIZE_SPLIT_THRESHOLD_RATIO]]) and a migration phase that stops
+   * short of aggressive moves.
+   */
+  private val SIZE_OVERSHOOT_TOLERANCE_RATIO: Double = 0.2
+
+  /**
+   * Returns a predecessor assignment for 10 resources, a load map, and a size map: two Slices on
+   * resource0 and resource1 each have load `pairLoad` and size `pairSize`, while eight Slices on
+   * resource2 through resource9 each have load `otherLoad` and size `otherSize`. Each Slice has a
+   * single replica in the predecessor.
+   */
+  private def createTwoGroupSizeSetup(
+      pairLoad: Double,
+      pairSize: Double,
+      otherLoad: Double,
+      otherSize: Double): (Resources, Assignment, LoadMap, SizeMap) = {
+    val resources: Resources = createNResources(10)
+    val sizedSlices: Vector[Slice] = Vector("" -- 500L, 500L -- 1000L)
+    val loadedSlices: Vector[Slice] =
+      (1 to 8).map { i: Int =>
+        if (i < 8) (i * 1000L) -- ((i + 1) * 1000L) else (i * 1000L) -- ∞
+      }.toVector
+    val generation: Generation = createLooseGeneration(42)
+    val predecessor: Assignment = createAssignment(
+      generation,
+      assignerServiceInfoOpt = None,
+      (sizedSlices ++ loadedSlices).zipWithIndex.map {
+        case (slice: Slice, i: Int) => slice @@ generation -> Seq(s"resource$i")
+      }
+    )
+    val loadMapBuilder: LoadMap.Builder = LoadMap.newBuilder()
+    val sizeMapBuilder: SizeMap.Builder = SizeMap.newBuilder()
+    for (slice: Slice <- sizedSlices) {
+      loadMapBuilder.putLoad(LoadMap.Entry(slice, pairLoad))
+      sizeMapBuilder.putSize(SizeMap.Entry(slice, pairSize))
+    }
+    for (slice: Slice <- loadedSlices) {
+      loadMapBuilder.putLoad(LoadMap.Entry(slice, otherLoad))
+      sizeMapBuilder.putSize(SizeMap.Entry(slice, otherSize))
+    }
+    (resources, predecessor, loadMapBuilder.build(), sizeMapBuilder.build())
+  }
+
+  /**
+   * Starting from `predecessor`, runs the algorithm [[SIZE_LIMIT_NUM_ROUNDS]] times with the given
+   * config and measurements, returning the final assignment.
+   */
+  private def runSizeLimitRounds(
+      targetConfig: InternalTargetConfig,
+      resources: Resources,
+      predecessor: Assignment,
+      loadMap: LoadMap,
+      sizeMap: SizeMap): Assignment = {
+    var assignment: Assignment = predecessor
+    for (_ <- 0 until SIZE_LIMIT_NUM_ROUNDS) {
+      assignment = generateAssignmentWithSizes(
+        target,
+        targetConfig,
+        resources,
+        assignment,
+        loadMap,
+        Some(sizeMap)
+      )
+    }
+    assignment
+  }
+
   test("Initial assignments have the desired properties") {
     // Test plan: Verify that initial assignments have the common desired properties for assignments
     // as described in [[SliceTestUtils.assertDesirableAssignmentProperties]], and in addition, do
@@ -480,6 +555,101 @@ class ParameterizedAlgorithmSuite(keyReplicationConfig: KeyReplicationConfig)
     val newAssignment: Assignment =
       generateAssignment(target, targetConfig, resources, assignment, loadMap)
     assertDesirableAssignmentProperties(targetConfig, newAssignment, resources)
+  }
+
+  test("Splits are based on raw load (per-replica) rather than effective (churn adjusted) load") {
+    // Test plan: Verify that split thresholds are applied based on the per-replica raw load for a
+    // Slice rather than the effective (churn adjusted) load. Verify this by constructing a previous
+    // assignment with sufficient Slices to satisfy MIN_AVG_SLICE_REPLICAS (so that no splits are
+    // performed merely to get above the minimum count) and where one Slice has per-replica load
+    // over the split threshold and one Slice has per-replica load over the split threshold only
+    // after churn adjustment. Verify that the new assignment splits the former but not the latter
+    // Slice when reassignment is forced (the assigned resources in the previous assignment are no
+    // longer available).
+
+    val churnConfig = ChurnConfig(maxPenaltyRatio = 0.5, duration = 1.hour)
+    val maxLoadHint: Double = 100.0
+    val targetConfig = createConfigForLoadBalancing(churnConfig, maxLoadHint)
+    // For simplicity, all slices in this test will have `minReplicas` replicas.
+    val minReplicas: Int = targetConfig.keyReplicationConfig.minReplicas
+    val resources: Resources = createNResources(minReplicas)
+    val expectedSplitThreshold: Double = 10.0
+
+    // Verify expected split threshold, assuming total load is below the max load hint.
+    val expectedConfig = Algorithm.Config.create(
+      target,
+      targetConfig.loadBalancingConfig,
+      targetConfig.keyReplicationConfig,
+      numResources = minReplicas,
+      totalAdjustedLoad = minReplicas * 50.0
+    )
+    assert(expectedConfig.desiredLoadRange.splitThreshold == expectedSplitThreshold)
+
+    val generation: Generation = createGeneration()
+    val sliceAssignments = mutable.ArrayBuffer.empty[SliceAssignment]
+    val loadMapBuilder = LoadMap.newBuilder()
+    // Start with the minimum number of slice replicas an assignment should have given available
+    // resources.
+    val startingNumSliceReplicas: Int = minReplicas * Algorithm.forTest.MIN_AVG_SLICE_REPLICAS
+    val startingNumBaseSlices: Int =
+      Math.ceil(startingNumSliceReplicas.toDouble / minReplicas).toInt
+    // Sanity check: No slices will be split or merged due to replica count restrictions.
+    assert(
+      startingNumBaseSlices * minReplicas >=
+      resources.availableResources.size * Algorithm.forTest.MIN_AVG_SLICE_REPLICAS
+    )
+    assert(
+      startingNumBaseSlices * minReplicas <=
+      resources.availableResources.size * Algorithm.forTest.MAX_AVG_SLICE_REPLICAS
+    )
+
+    for (i <- 0 until startingNumBaseSlices) {
+      val (slice, load): (Slice, Double) = if (i == 0) {
+        // The first Slice has per replica raw load greater than the Split threshold. It should be
+        // split.
+        ("" -- 100, minReplicas * expectedSplitThreshold + 1.0)
+      } else if (i == 1) {
+        // The last Slice is over the split threshold but only after churn adjustment (we make it so
+        // that all replicas take the max churn penalty). It should _not_ be split.
+        val lastSliceLoad = minReplicas * expectedSplitThreshold - 1.0
+        assert(
+          (lastSliceLoad * (1 + churnConfig.maxPenaltyRatio)) / minReplicas > expectedSplitThreshold
+        )
+        (i * 100 -- (i + 1) * 100, lastSliceLoad)
+      } else if (i < startingNumBaseSlices - 1) {
+        // Remaining Slices are well below the split threshold, and should not be split. We just set
+        // them to 0.0.
+        (i * 100 -- (i + 1) * 100, 0.0)
+      } else {
+        // Last slice goes to ∞
+        (i * 100 -- ∞, 0.0)
+      }
+      sliceAssignments += slice @@ generation -> resources.availableResources
+      loadMapBuilder.putLoad(LoadMap.Entry(slice, load))
+    }
+    // Note that `generation` is set to now, so all slices will have a generation of now (making it
+    // so that when a new assignment is generated, all these slices will incur the max churn
+    // penalty).
+    val predecessor: Assignment =
+      createAssignment(
+        generation,
+        assignerServiceInfoOpt = None,
+        sliceAssignments
+      )
+    val loadMap: LoadMap = loadMapBuilder.build()
+
+    val assignment: Assignment =
+      generateAssignment(target, targetConfig, resources, predecessor, loadMap)
+
+    // Expect the first Slice to be split.
+    assert(assignment.sliceMap.entries.size == startingNumBaseSlices + 1)
+    assert(assignment.sliceMap.entries(0).slice == "" -- 50)
+    assert(assignment.sliceMap.entries(1).slice == 50 -- 100)
+
+    // Remaining Slices should be unaffected.
+    val remainingSlicesBefore: Seq[Slice] = predecessor.sliceMap.entries.drop(1).map(_.slice)
+    val remainingSlicesAfter: Seq[Slice] = assignment.sliceMap.entries.drop(2).map(_.slice)
+    assert(remainingSlicesBefore == remainingSlicesAfter)
   }
 
   test("Slices are split according to the split threshold") {
@@ -1289,4 +1459,83 @@ class ParameterizedAlgorithmSuite(keyReplicationConfig: KeyReplicationConfig)
     verifyHomomorphicAssignment(initialAssignment, newAssignment)
   }
 
+  test("Size limit is respected when size is anti-correlated with load") {
+    // Test plan: Verify that when size is concentrated on resources bearing little load, the
+    // algorithm brings every resource (approximately) within the size limit hint, whereas plain
+    // load balancing does not. Do this by running the algorithm for several rounds from the same
+    // predecessor with and without a size limit, and comparing the maximum per-resource size.
+    val sizeLimitHint: Double = 100
+    // Each sized Slice replica alone exceeds the hint, but the total target size (at most
+    // 3 * (2 * 110 + 8 * 5) = 780) fits within the hint across all resources with headroom.
+    val (resources, predecessor, loadMap, sizeMap): (Resources, Assignment, LoadMap, SizeMap) =
+      // Size and load are anti-correlated: the large Slices bear little load (total load 500).
+      createTwoGroupSizeSetup(pairLoad = 25, pairSize = 110, otherLoad = 56.25, otherSize = 5)
+    val config: InternalTargetConfig = createConfigForLoadBalancing(ChurnConfig.DEFAULT, 100)
+
+    val withoutLimit: Assignment =
+      runSizeLimitRounds(config, resources, predecessor, loadMap, sizeMap)
+    val maxSizeWithoutLimit: Double = getSizeByResource(withoutLimit, sizeMap).values.max
+    assert(maxSizeWithoutLimit > sizeLimitHint, "test setup should exceed the hint without limits")
+
+    val withLimit: Assignment = runSizeLimitRounds(
+      withSizeLimit(config, sizeLimitHint),
+      resources,
+      predecessor,
+      loadMap,
+      sizeMap
+    )
+    assertDesirableAssignmentProperties(
+      config,
+      withLimit,
+      resources,
+      imbalanceToleranceOverrideOpt = Some(100)
+    )
+    assert(getMaxDesiredSize(sizeLimitHint, resources, withLimit, sizeMap) == sizeLimitHint)
+    val sizes: Map[Squid, Double] = getSizeByResource(withLimit, sizeMap)
+    assert(sizes.values.max <= sizeLimitHint * (1 + SIZE_OVERSHOOT_TOLERANCE_RATIO), s"$sizes")
+  }
+
+  test("Size limit is respected when size is proportional to load") {
+    // Test plan: Verify that when size follows load, the algorithm keeps every resource
+    // (approximately) within the size limit hint without giving up load balance. Do this by
+    // running the algorithm for several rounds from a predecessor whose two busiest resources are
+    // also over the hint by size, and checking per-resource sizes and the usual load properties.
+    val sizeLimitHint: Double = 100
+    // Size is 1.1 times load everywhere. Total load is 500 and total size 550 before replication.
+    val (resources, predecessor, loadMap, sizeMap): (Resources, Assignment, LoadMap, SizeMap) =
+      createTwoGroupSizeSetup(pairLoad = 100, pairSize = 110, otherLoad = 37.5, otherSize = 41.25)
+    val config: InternalTargetConfig = createConfigForLoadBalancing(ChurnConfig.DEFAULT, 100)
+
+    val assignment: Assignment = runSizeLimitRounds(
+      withSizeLimit(config, sizeLimitHint),
+      resources,
+      predecessor,
+      loadMap,
+      sizeMap
+    )
+
+    assertDesirableAssignmentProperties(config, assignment, resources)
+    val maxDesiredSize: Double = getMaxDesiredSize(sizeLimitHint, resources, assignment, sizeMap)
+    val sizes: Map[Squid, Double] = getSizeByResource(assignment, sizeMap)
+    assert(sizes.values.max <= maxDesiredSize * (1 + SIZE_OVERSHOOT_TOLERANCE_RATIO), s"$sizes")
+  }
+
+  test("Size limit is relaxed when the total target size exceeds capacity") {
+    // Test plan: Verify that when the total target size exceeds the size limit hint across all
+    // resources, the algorithm targets a relaxed maximum desired size with headroom over the
+    // average size per resource. Do this by configuring a size limit hint well below the average
+    // size per resource and checking that every resource is (approximately) within the relaxed
+    // maximum desired size computed from the final assignment.
+    val sizeLimitHint: Double = 100
+    val (resources, predecessor, loadMap, sizeMap): (Resources, Assignment, LoadMap, SizeMap) =
+      createTwoGroupSizeSetup(pairLoad = 25, pairSize = 1000, otherLoad = 56.25, otherSize = 5)
+    val config: InternalTargetConfig =
+      withSizeLimit(createConfigForLoadBalancing(ChurnConfig.DEFAULT, 100), sizeLimitHint)
+    val assignment: Assignment =
+      runSizeLimitRounds(config, resources, predecessor, loadMap, sizeMap)
+    val maxDesiredSize: Double = getMaxDesiredSize(sizeLimitHint, resources, assignment, sizeMap)
+    assert(maxDesiredSize > sizeLimitHint)
+    val sizes: Map[Squid, Double] = getSizeByResource(assignment, sizeMap)
+    assert(sizes.values.max <= maxDesiredSize * (1 + SIZE_OVERSHOOT_TOLERANCE_RATIO), s"$sizes")
+  }
 }

@@ -160,7 +160,6 @@ java_library(
         ":slicekey",
         "//dicer/common/test/proto:test_data_proto_java_lib",
         "//dicer/friend/external/javaapi:slice_key_accessor",
-        "@com_google_protobuf_protobuf_java",
     ],
 )
 
@@ -251,7 +250,6 @@ java_junit5_test(
         ":slicekey",
         "//caching/util/javaapi:test_utils",
         "//dicer/common/test/proto:test_data_proto_java_lib",
-        "@com_google_protobuf_protobuf_java",
         "@contrib_rules_jvm_deps//:org_junit_jupiter_junit_jupiter_api",
         "@maven//:org_assertj_assertj_core",
     ],

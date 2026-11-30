@@ -120,6 +120,7 @@ class EtcdPreferredAssignerDriver(
     }
   }
 
+  @GuardedBy("sec")
   private def performAction(action: DriverAction): Unit = {
     sec.assertCurrentContext()
 
@@ -153,6 +154,7 @@ class EtcdPreferredAssignerDriver(
    * Incorporates the new preferred assigner value if a new one is received, and updates the
    * `preferredAssignerConfig` accordingly.
    */
+  @GuardedBy("sec")
   private def onPreferredAssignerValueChange(
       preferredAssignerValue: PreferredAssignerValue): Unit = {
     sec.assertCurrentContext()
@@ -164,6 +166,7 @@ class EtcdPreferredAssignerDriver(
   }
 
   /** Watches the preferred assigner value changes in the store. */
+  @GuardedBy("sec")
   private def watchPreferredAssignerValueChanges(): Unit = {
     sec.assertCurrentContext()
     store.getPreferredAssignerWatchCell.watch(
@@ -177,6 +180,7 @@ class EtcdPreferredAssignerDriver(
   }
 
   /** Starts a heartbeat request RPC. */
+  @GuardedBy("sec")
   private def startHeartbeatRequestRpc(
       heartbeatRequest: HeartbeatRequest,
       preferredAssignerInfo: AssignerInfo): Unit = {

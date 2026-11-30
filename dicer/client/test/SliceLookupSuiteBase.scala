@@ -312,6 +312,19 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
    */
   protected def readPrometheusMetric(metricName: String, labels: Vector[(String, String)]): Double
 
+  /** Reads a lookup metric for this test's target and the given client type. */
+  protected def readSliceLookupMetric(metricName: String, clientType: ClientType): Double = {
+    readPrometheusMetric(
+      metricName,
+      labels = Vector(
+        "targetCluster" -> target.getTargetClusterLabel,
+        "targetName" -> target.getTargetNameLabel,
+        "targetInstanceId" -> target.getTargetInstanceIdLabel,
+        "clientType" -> clientType.toString
+      )
+    )
+  }
+
   /**
    * Returns the sum of all metric series with the given name, containing the given labels, or zero
    * if no series matches. Use this to read a metric whose other labels differ between the Scala and
@@ -1062,50 +1075,53 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
     }
   }
 
-  test("createUnstarted increments metric") {
-    // Test plan: verify that creating SliceLookups increments the expected metric.
-    def getNumSliceLookupsMetric(target: Target, clientType: ClientType): Long = {
-      readPrometheusMetric(
-        "dicer_client_num_slice_lookups_total",
-        labels = Vector(
-          "targetCluster" -> target.getTargetClusterLabel,
-          "targetName" -> target.getTargetNameLabel,
-          "targetInstanceId" -> target.getTargetInstanceIdLabel,
-          "clientType" -> clientType.toString
-        )
-      ).toLong
+  gridTest("SliceLookup metrics track creation and cancellation")(Seq(false, true)) { started =>
+    // Test plan: Verify that creation increments the cumulative counter and startup increments
+    // the active gauge. Cancellation decrements the gauge only for started lookups.
+    def verifyMetrics(clientType: ClientType, created: Long, active: Long): Unit = {
+      AssertionWaiter("SliceLookup lifecycle metrics").await {
+        assert(readSliceLookupMetric("dicer_client_num_slice_lookups_total", clientType) == created)
+        assert(readSliceLookupMetric("dicer_client_num_active_slice_lookups", clientType) == active)
+      }
     }
 
-    // No lookups for the target: metric should be 0.
-    val initialClerkLookups: Long = getNumSliceLookupsMetric(target, ClientType.Clerk)
-    val initialSliceletLookups: Long = getNumSliceLookupsMetric(target, ClientType.Slicelet)
+    verifyMetrics(ClientType.Clerk, created = 0, active = 0)
+    verifyMetrics(ClientType.Slicelet, created = 0, active = 0)
 
-    assert(initialClerkLookups == 0)
-    assert(initialSliceletLookups == 0)
+    val clerkLookup1: SliceLookupHarness =
+      createUnstartedSliceLookup(singleAssignerTestEnv.testAssigner, ClientType.Clerk)
+    verifyMetrics(ClientType.Clerk, created = 1, active = 0)
+    verifyMetrics(ClientType.Slicelet, created = 0, active = 0)
 
-    createUnstartedSliceLookup(
-      singleAssignerTestEnv.testAssigner,
-      ClientType.Clerk
-    )
+    val sliceletLookup: SliceLookupHarness =
+      createUnstartedSliceLookup(singleAssignerTestEnv.testAssigner, ClientType.Slicelet)
+    verifyMetrics(ClientType.Clerk, created = 1, active = 0)
+    verifyMetrics(ClientType.Slicelet, created = 1, active = 0)
 
-    assert(getNumSliceLookupsMetric(target, ClientType.Clerk) == initialClerkLookups + 1)
-    assert(getNumSliceLookupsMetric(target, ClientType.Slicelet) == initialSliceletLookups)
+    val clerkLookup2: SliceLookupHarness =
+      createUnstartedSliceLookup(singleAssignerTestEnv.testAssigner, ClientType.Clerk)
+    verifyMetrics(ClientType.Clerk, created = 2, active = 0)
+    verifyMetrics(ClientType.Slicelet, created = 1, active = 0)
 
-    createUnstartedSliceLookup(
-      singleAssignerTestEnv.testAssigner,
-      ClientType.Slicelet
-    )
+    if (started) {
+      clerkLookup1.start()
+      sliceletLookup.start()
+      clerkLookup2.start()
+      verifyMetrics(ClientType.Clerk, created = 2, active = 2)
+      verifyMetrics(ClientType.Slicelet, created = 1, active = 1)
+    }
 
-    assert(getNumSliceLookupsMetric(target, ClientType.Clerk) == initialClerkLookups + 1)
-    assert(getNumSliceLookupsMetric(target, ClientType.Slicelet) == initialSliceletLookups + 1)
+    clerkLookup1.cancel()
+    verifyMetrics(ClientType.Clerk, created = 2, active = (if (started) 1 else 0))
+    verifyMetrics(ClientType.Slicelet, created = 1, active = (if (started) 1 else 0))
 
-    createUnstartedSliceLookup(
-      singleAssignerTestEnv.testAssigner,
-      ClientType.Clerk
-    )
+    sliceletLookup.cancel()
+    verifyMetrics(ClientType.Clerk, created = 2, active = (if (started) 1 else 0))
+    verifyMetrics(ClientType.Slicelet, created = 1, active = 0)
 
-    assert(getNumSliceLookupsMetric(target, ClientType.Clerk) == initialClerkLookups + 2)
-    assert(getNumSliceLookupsMetric(target, ClientType.Slicelet) == initialSliceletLookups + 1)
+    clerkLookup2.cancel()
+    verifyMetrics(ClientType.Clerk, created = 2, active = 0)
+    verifyMetrics(ClientType.Slicelet, created = 1, active = 0)
   }
 
   test("A second SliceLookup handed the same WatchStubManager opens no new watch channel") {

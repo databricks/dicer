@@ -492,6 +492,12 @@ private[dicer] object ClientMetrics {
         clientType.getMetricLabel
       )
       .inc()
+  }
+
+  /** Increments the metric tracking the number of active [[SliceLookup]]s in this process. */
+  private[client] def incrementNumActiveSliceLookups(
+      target: Target,
+      clientType: ClientType): Unit = {
     numActiveSliceLookups
       .labels(
         target.getTargetClusterLabel,

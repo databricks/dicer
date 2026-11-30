@@ -31,6 +31,9 @@ object Samples {
       extends ProjectConf(project, rawConfig)
       with ClerkConf
       with RPCPortConf {
+    def this(projectName: String, rawConfig: Config) =
+      this(Project.withName(projectName).asInstanceOf[Project.Project], rawConfig)
+
     // Configure sslArgs based on Truststore and Keystore for your service. For test environment, we
     // need to override this because of the difference in TLS/SSL setup, so we leave this
     // disabled here. PLEASE DON'T DO THIS IN PRODUCTION.
@@ -49,6 +52,9 @@ object Samples {
       extends ProjectConf(project, rawConfig)
       with SliceletConf
       with RPCPortConf {
+    def this(projectName: String, rawConfig: Config) =
+      this(Project.withName(projectName).asInstanceOf[Project.Project], rawConfig)
+
     // Read the comment in [[SampleClientConf]].
     val sslArgs: SslArguments = SslArguments.disabled
 
@@ -82,13 +88,13 @@ object Samples {
       private var assignedRanges: ImmutableRangeSet[SliceKey] = ImmutableRangeSet.of[SliceKey]()
 
       override def onAssignmentUpdated(): Unit = {
-        // Convert assigned Slices to an ImmutableRangeSet supporting diffing.
-        val assignedSlices: Seq[Slice] = slicelet.assignedSlices
-        val currentAssignedRanges =
-          ImmutableRangeSet.copyOf(asJavaIterable(assignedSlices.map(sliceToRange)))
-
         lock.lock()
         try {
+          // Convert assigned Slices to an ImmutableRangeSet supporting diffing.
+          val assignedSlices: Seq[Slice] = slicelet.assignedSlices
+          val currentAssignedRanges =
+            ImmutableRangeSet.copyOf(asJavaIterable(assignedSlices.map(sliceToRange)))
+
           // Swap current assigned ranges.
           val previousAssignedRanges = this.assignedRanges
           this.assignedRanges = currentAssignedRanges
@@ -107,8 +113,8 @@ object Samples {
 
       /** Returns the ranges assigned to this Slicelet sorted by the low end point. */
       def getAssignedRanges: ImmutableRangeSet[SliceKey] = {
+        lock.lock()
         try {
-          lock.lock()
           this.assignedRanges
         } finally lock.unlock()
       }

@@ -43,6 +43,11 @@ object CachingErrorCode {
     override val alertOwnerTeam: AlertOwnerTeam = AlertOwnerTeam.CachingTeam
   }
 
+  /** No higher membership version is available in the assigner's current store incarnation. */
+  case object ASSIGNER_MEMBERSHIP_VERSIONS_EXHAUSTED extends CachingErrorCode {
+    override val alertOwnerTeam: AlertOwnerTeam = AlertOwnerTeam.CachingTeam
+  }
+
   /**
    * The namespace for Kubernetes watch for the given target does not match the namespace seen in
    * SliceletData.

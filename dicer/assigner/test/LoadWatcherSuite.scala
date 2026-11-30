@@ -81,6 +81,10 @@ class LoadWatcherSuite extends DatabricksTest {
       watcher.forTest.checkInvariants(now)
     }
 
+    /**
+     * Returns the number of measurements tracked by the watcher after expiring those that are
+     * stale as of [[now]]. Checks the watcher's invariants.
+     */
     def size: Int = {
       // Report empty load to make load watcher perform cleaning up based on `now`.
       watcher.reportLoad(now, primaryRateMeasurements = Seq.empty)
@@ -88,6 +92,10 @@ class LoadWatcherSuite extends DatabricksTest {
       watcher.forTest.size
     }
 
+    /**
+     * Creates a [[Measurement]] with the wrapped watcher; see [[LoadWatcher.createMeasurement]] for
+     * the parameter semantics.
+     */
     def createMeasurement(
         time: TickerTime,
         windowDuration: FiniteDuration,
@@ -342,19 +350,20 @@ class LoadWatcherSuite extends DatabricksTest {
   }
 
   test("useLoadDistribution conf is respected") {
-    // Test plan: verify that the load distribution is carried onto the returned Measurement only
-    // when `LoadWatcherTargetConfig.useLoadDistribution` is true, and is dropped (set to None)
-    // otherwise.
-    //
-    // TODO(<internal bug>): The distribution is currently always unused downstream, so this asserts on the
-    // Measurement field directly. Once it is consumed (incorporated into the LoadMap), verify the
-    // gate behaviorally via `getPrimaryRateLoadMap`, matching the other Measurement fields.
+    // Test plan: Verify that useLoadDistribution controls the Measurement field and the returned
+    // LoadMap. Record the same load report with the flag enabled and disabled. Check all entry
+    // boundaries and loads, the entry count, and the total load through getPrimaryRateLoadMap.
     val distribution = LoadDistribution(
       points = IndexedSeq(CdfPoint(identityKey("foo"), 1.0)),
       maxErrorFraction = 0.1
     )
+    val assignment: Assignment = createAssignment(
+      12,
+      assignerServiceInfoOpt = None,
+      ("".andGreater @@ 12 -> Seq("pod0")).clearPrimaryRateLoad()
+    )
 
-    def measurementWith(useLoadDistribution: Boolean): Measurement = {
+    for (useLoadDistribution: Boolean <- Seq(true, false)) {
       val targetConfig = LoadWatcherTargetConfig(
         minDuration = 1.minute,
         maxAge = 1.minute,
@@ -362,8 +371,8 @@ class LoadWatcherSuite extends DatabricksTest {
         useLoadDistribution = useLoadDistribution
       )
       val watcher = new LoadWatcherWrapper(targetConfig)
-      watcher.createMeasurement(
-        time = TickerTime.ofNanos(1.day.toNanos),
+      val measurement: Measurement = watcher.createMeasurement(
+        time = watcher.now - 1.second,
         windowDuration = 2.minutes,
         slice = Slice.FULL,
         resource = "pod0",
@@ -372,17 +381,30 @@ class LoadWatcherSuite extends DatabricksTest {
         topKeys = Seq.empty,
         loadDistributionOpt = Some(distribution)
       )
-    }
 
-    for (useLoadDistribution: Boolean <- Seq(true, false)) {
-      val loadDistributionOpt: Option[LoadDistribution] =
-        measurementWith(useLoadDistribution).loadDistributionOpt
       withClue(s"useLoadDistribution=$useLoadDistribution: ") {
         if (useLoadDistribution) {
-          assert(loadDistributionOpt.contains(distribution))
+          assert(measurement.loadDistributionOpt.contains(distribution))
         } else {
-          assert(loadDistributionOpt.isEmpty)
+          assert(measurement.loadDistributionOpt.isEmpty)
         }
+
+        watcher.recordSliceletLoad(Seq(measurement))
+        val actual: LoadMap = watcher.getPrimaryRateLoadMap(assignment).get
+        val expected: LoadMap = if (useLoadDistribution) {
+          LoadMap
+            .newBuilder()
+            .putLoad(
+              Entry("" -- succ("foo"), 20.0),
+              Entry(succ("foo").andGreater, 0.0)
+            )
+            .build()
+        } else {
+          LoadMap.newBuilder().putLoad(Entry(Slice.FULL, 20.0)).build()
+        }
+        assert(actual.sliceMap.entries.size == expected.sliceMap.entries.size)
+        assertEqualWithinTolerance(actual, expected)
+        assert(actual.getLoad(Slice.FULL) == 20.0)
       }
     }
   }

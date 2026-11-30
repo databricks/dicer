@@ -10,7 +10,7 @@ use prometheus_client::metrics::histogram::Histogram;
 use prost::Message;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use tonic::{Request, Response, Status};
+use tonic::Status;
 use caching_rust_util::prefix_logger::PrefixLogger;
 use caching_rust_util::sequential_executor::SequentialExecutor;
 use caching_rust_util::watch_cell::{self, WatchCell};
@@ -21,12 +21,7 @@ use caching_rust_util::{
     prefix_info,
     Clock,
 };
-use dicer_common_proto_common_proto::dicer::assignment_service_server::AssignmentService;
-use dicer_common_proto_common_proto::dicer::{
-    ClientRequestP,
-    ClientResponseP,
-    SyncAssignmentStateP,
-};
+use dicer_common_proto_common_proto::dicer::{ClientResponseP, SyncAssignmentStateP};
 use dicer_rust_external_types::target::{
     get_target_cluster,
     target_variant,
@@ -58,6 +53,8 @@ use crate::{
     TargetMetricLabels,
 };
 
+// The Scala and Rust subscriber handlers implement the same logic, including metric label values
+// such as `UNKNOWN_SENDER_CLUSTER_URI`. The pairing therefore covers the whole handler.
 /// Minimum time after a subscriber last watched that it remains in the active Clerks or Slicelets
 /// collection. We expect subscriber entries to be cleared up within twice this interval in the
 /// general case.
@@ -268,7 +265,7 @@ impl SubscriberHandler {
     ///  - the current known generation, if timeout occurs first.
     pub async fn handle_watch<A: AssignmentCellValue>(
         &self,
-        request: ClientRequest,
+        request: Arc<ClientRequest>,
         assignment_cell: WatchCell<A>,
     ) -> Result<ClientResponseP, Status> {
         // Explicitly capture start time before calling into the sequential executor, because the
@@ -276,7 +273,7 @@ impl SubscriberHandler {
         let start_time: Instant = self.executor.clock().instant();
 
         // Track this client in recent-subscribers collection and update metrics.
-        let (request, processing_timeout): (ClientRequest, Duration) = self
+        let (request, processing_timeout): (Arc<ClientRequest>, Duration) = self
             .executor
             .call(|_executor, inner| {
                 inner.update_watch_metrics(&request);
@@ -401,7 +398,7 @@ impl SubscriberHandler {
     async fn reply_from_cell<A: AssignmentCellValue>(
         &self,
         start_time: Instant,
-        request: ClientRequest,
+        request: Arc<ClientRequest>,
         assignment_cell: WatchCell<A>,
         processing_timeout: Duration,
     ) -> Result<ClientResponseP, Status> {
@@ -430,7 +427,9 @@ impl SubscriberHandler {
 
             _ = assignment_cell.changed_since(remote_server_known_generation) => {
                 // Assignment changed within timeout. Return the updated assignment.
-                let assignment_value: watch_cell::Ref<A> = assignment_cell.get();
+                // Convert to an owned `Arc`. The value is moved into a task that runs on the
+                // executor and is awaited below, so a `Ref` would be held that long.
+                let assignment_value: Arc<A> = assignment_cell.get().into_arc();
 
                 let sync_state_p: SyncAssignmentStateP = self.executor.call(
                     move |_executor, inner| -> Result<SyncAssignmentStateP, Status> {
@@ -778,43 +777,6 @@ impl Drop for Inner {
     }
 }
 
-/// The implementation of `AssignmentService` for Slicelets.
-///
-/// This server handles watch requests from Clerks, allowing them to discover the latest
-/// assignment information from this Slicelet.
-pub struct SliceletAssignmentServer<A: AssignmentCellValue> {
-    subscriber_handler: Arc<SubscriberHandler>,
-    assignment_cell: WatchCell<A>,
-}
-
-impl<A: AssignmentCellValue> SliceletAssignmentServer<A> {
-    pub fn new(subscriber_handler: Arc<SubscriberHandler>, assignment_cell: WatchCell<A>) -> Self {
-        Self {
-            subscriber_handler,
-            assignment_cell,
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl<A: AssignmentCellValue> AssignmentService for SliceletAssignmentServer<A> {
-    async fn watch(
-        &self,
-        request: Request<ClientRequestP>,
-    ) -> Result<Response<ClientResponseP>, Status> {
-        // Convert the proto request to our internal ClientRequest type.
-        let proto_request: ClientRequestP = request.into_inner();
-        let client_request: ClientRequest = ClientRequest::from_proto(&proto_request)?;
-
-        // Delegate to SubscriberHandler's business logic.
-        let response_proto: ClientResponseP = self
-            .subscriber_handler
-            .handle_watch(client_request, self.assignment_cell.clone())
-            .await?;
-
-        Ok(Response::new(response_proto))
-    }
-}
 /// Prometheus labels for metrics that are broken down by watch request attributes.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 #[allow(non_snake_case)]

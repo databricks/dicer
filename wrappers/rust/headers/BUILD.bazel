@@ -1,0 +1,8 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_library")
+
+rust_library(
+    name = "headers",
+    srcs = ["src/lib.rs"],
+    crate_name = "common_http_headers_rust",
+    visibility = ["//visibility:public"],
+)

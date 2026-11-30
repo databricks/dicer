@@ -41,14 +41,15 @@ rust_library(
     visibility = ["//caching:all_caching"],
     deps = [
         "//caching/util/proto:hyper_log_log_proto_prost_lib",
+        "//wrappers/rust/farmhash",
         "//wrappers/rust/infra:infra",
         "//wrappers/rust/metrics",
         "//wrappers/rust/throttled_logger",
         "@crates//:anyhow",
+        "@crates//:arc-swap",
         "@crates//:backoff",
         "@crates//:chrono",
         "@crates//:derive_more",
-        "@crates//:farmhash",
         "@crates//:futures",
         "@crates//:ordered-float",
         "@crates//:prometheus-client",
@@ -240,6 +241,7 @@ rust_test(
     crate_features = ["test"],
     deps = [
         ":util_lib",
+        "@crates//:static_assertions",
         "@crates//:tokio",
     ],
 )

@@ -29,6 +29,7 @@ import com.databricks.caching.util.EtcdClient.{
   Config,
   GlobalLogEntry,
   JetcdWrapper,
+  NamespaceReadResponse,
   NewKeyVersionTxnBuilder,
   ReadResponse,
   ReadResumeToken,
@@ -61,13 +62,13 @@ import com.databricks.rpc.tls.{JetcdTLS, TLSOptions}
  *    [[Version]])
  *
  *    Note that the Versions exposed and maintained by this client are different from the "versions"
- *    and "revisions" exposed by etcd, which are used internally in the [[EtcdClient]]
- *    implementation but are not exposed to the application:
+ *    and "revisions" exposed by etcd:
  *
  *     - etcd version: applies to an individual key in etcd. For keys that do not exist, the version
  *       is 0. Whenever a key value is modified, the version is incremented, and the version is
  *       reset to 0 when the key is deleted.
  *     - etcd revision: applies to the entire etcd store, strictly increasing with each write.
+ *       Exposed by [[readNamespace()]] to order namespace snapshots from the same store history.
  *
  *  - EtcdClient enforces that key versions are strictly monotonically increasing within each
  *    [[Config.keyNamespace]], even across creations/deletions of the key. To ensure this
@@ -280,16 +281,11 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
     )
 
     val readPipeline: Pipeline[ReadResponse] = getPipeline.map { result: GetResponse =>
-      val versionedValues: mutable.Buffer[VersionedValue] = result.getKvs.asScala.map {
+      val versionedValues: mutable.Buffer[VersionedValue] = result.getKvs.asScala.flatMap {
         kv: KeyValue =>
-          try {
-            parseVersionedKeyValue(kv.getKey, kv.getValue)
-          } catch {
-            case ex: IllegalArgumentException =>
-              throw Status.DATA_LOSS
-                .withDescription(s"Data corruption: malformed key: ${kv.getKey}")
-                .withCause(ex)
-                .asException()
+          parseVersionedKeyValue(kv.getKey, kv.getValue).map { entry: (String, VersionedValue) =>
+            val (_, value): (String, VersionedValue) = entry
+            value
           }
       }
 
@@ -301,6 +297,39 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
       ReadResponse(versionedValues, result.isMore, ReadResumeToken(key, maxCreateRevision))
     }(InlinePipelineExecutor) // no side-effects or mutable state in the transform
     readPipeline.toFuture
+  }
+
+  /**
+   * Reads all values currently stored in the configured namespace at a single consistent etcd
+   * revision. Returns the snapshot's etcd revision and a map from application keys or
+   * [[GlobalLogEntry.logName]] to their [[VersionedValue]] entries. An empty namespace returns an
+   * empty map with a revision, even before watermark initialization. See [[NamespaceReadResponse]]
+   * for revision semantics.
+   *
+   * Intended for small namespaces: the entire result must fit in one etcd response and in memory.
+   * Failures use the same status conventions as [[read()]], including DATA_LOSS for malformed keys.
+   */
+  def readNamespace(): Future[NamespaceReadResponse] = {
+    val prefix: ByteSequence = EtcdKeyValueMapper.getNamespacePrefixBytes(config.keyNamespace)
+    val options: GetOption = GetOption
+      .newBuilder()
+      .isPrefix(true)
+      .build()
+
+    Pipeline
+      .fromFuture(jetcd.get(prefix, options).toScala)
+      .map { result: GetResponse =>
+        val entries: Vector[(String, VersionedValue)] = result.getKvs.asScala.toVector.flatMap {
+          kv: KeyValue =>
+            parseVersionedKeyValue(kv.getKey, kv.getValue)
+        }
+        val values: Map[String, Seq[VersionedValue]] =
+          entries.groupBy { case (key, _) => key }.map {
+            case (key, entriesForKey) => key -> entriesForKey.map { case (_, value) => value }
+          }
+        NamespaceReadResponse(result.getHeader.getRevision, values)
+      }(InlinePipelineExecutor) // Stateless decoding of a small namespace snapshot.
+      .toFuture
   }
 
   /**
@@ -783,39 +812,43 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
   }
 
   /**
-   * Attempts to parse the given versioned `key` and `value` into a [[VersionedValue]].
+   * Returns the application key and its [[VersionedValue]], or None for client metadata.
+   * For global log entries written with [[GlobalLogEntry]], returns [[GlobalLogEntry.logName]] as
+   * the key and records the original application key in
+   * [[VersionedValue.globalLogApplicationKeyOpt]].
    *
-   * @throws IllegalArgumentException if parsing failed.
+   * @throws StatusException with DATA_LOSS if the key is malformed.
    */
-  @throws[IllegalArgumentException]
-  private def parseVersionedKeyValue(key: ByteSequence, value: ByteSequence): VersionedValue = {
+  @throws[StatusException]
+  private def parseVersionedKeyValue(
+      key: ByteSequence,
+      value: ByteSequence): Option[(String, VersionedValue)] = {
     try {
-      EtcdKeyValueMapper.parseVersionedKey(key) match {
-        case ParsedVersionedKey(_, retVersion: Version) =>
-          VersionedValue(retVersion, ByteString.copyFrom(value.getBytes), None)
-      }
-    } catch {
-      case _: IllegalArgumentException =>
-        try {
-          EtcdKeyValueMapper.parseGlobalLogVersionedKey(key) match {
-            case ParsedGlobalLogVersionedKey(
-                _,
-                retVersion: Version,
-                scopedKey: ScopedKey
+      EtcdKeyValueMapper.parseKey(key).map {
+        parsedKey: Either[ParsedVersionedKey, ParsedGlobalLogVersionedKey] =>
+          parsedKey match {
+            case Left(ParsedVersionedKey(scopedKey: ScopedKey, retVersion: Version)) =>
+              scopedKey.key -> VersionedValue(retVersion, ByteString.copyFrom(value.getBytes), None)
+            case Right(
+                ParsedGlobalLogVersionedKey(
+                  logName: String,
+                  retVersion: Version,
+                  scopedKey: ScopedKey
+                )
                 ) =>
-              VersionedValue(
+              logName -> VersionedValue(
                 retVersion,
                 ByteString.copyFrom(value.getBytes),
                 Some(scopedKey.key)
               )
           }
-        } catch {
-          case _: IllegalArgumentException =>
-            throw new IllegalArgumentException(
-              s"key was not a valid versioned key nor a valid global log key: " +
-              s"${bytesToDebugString(key)}"
-            )
-        }
+      }
+    } catch {
+      case ex: IllegalArgumentException =>
+        throw Status.DATA_LOSS
+          .withDescription(s"Data corruption: malformed key: ${bytesToDebugString(key)}")
+          .withCause(ex)
+          .asException()
     }
   }
 }
@@ -1023,6 +1056,18 @@ object EtcdClient {
    * @param resumeToken A token for resuming reading after the read of this response.
    */
   case class ReadResponse(values: Seq[VersionedValue], more: Boolean, resumeToken: ReadResumeToken)
+
+  /**
+   * A complete namespace snapshot returned by [[EtcdClient.readNamespace()]].
+   *
+   * @param revision The etcd revision at which `values` was read. Within the same namespace and
+   *                 etcd cluster history, equal revisions identify equal snapshots and higher
+   *                 revisions identify later snapshots, including deletions. Revisions are
+   *                 cluster-wide, so unrelated writes can advance them without changing `values`.
+   * @param values Application keys or [[GlobalLogEntry.logName]] mapped to their [[VersionedValue]]
+   *               entries.
+   */
+  case class NamespaceReadResponse(revision: Long, values: Map[String, Seq[VersionedValue]])
 
   /** Event emitted by [[EtcdClient.watch()]]. */
   sealed trait WatchEvent

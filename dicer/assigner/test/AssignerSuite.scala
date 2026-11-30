@@ -23,6 +23,7 @@ import com.databricks.caching.util.{
   TestUtils
 }
 import com.databricks.caching.util.MetricUtils.ChangeTracker
+import com.databricks.caching.util.EtcdClient.KeyNamespace
 import com.databricks.caching.util.TestUtils.{TestName, assertThrow}
 import com.databricks.conf.Configs
 import com.databricks.dicer.assigner.conf.DicerAssignerConf
@@ -205,7 +206,8 @@ class AssignerSuite extends DatabricksTest with TestName {
       watchAddress = WatchAddress.fromAddress(s"http://localhost:${testEnv.getAssignerPort}"),
       tlsOptionsOpt = TLSOptionsMigration.convert(TestSslArguments.clientSslArgs),
       watchFromDataPlane = false,
-      sourceIpOpt = None
+      sourceIpOpt = None,
+      disableMaxNumConcurrentRequests = false
     )
   )
   override def beforeAll(): Unit = {
@@ -228,6 +230,8 @@ class AssignerSuite extends DatabricksTest with TestName {
   }
 
   override def afterAll(): Unit = {
+    // The JVM exits after this suite, so skip waiting for the 2s boss event loop quiet period.
+    InfoService.disableAwaitStopCompletionForTesting()
     InfoService.stop()
     super.afterAll()
   }
@@ -276,6 +280,24 @@ class AssignerSuite extends DatabricksTest with TestName {
     val asnResponse: ClientResponse = performWatchCallSync(stub, request)
     assert(
       asnResponse.syncState == SyncAssignmentState.KnownAssignment(assignment)
+    )
+  }
+
+  gridTest("Membership namespaces use the deployment prefix")(
+    Seq("", "deployment-a", "deployment-b")
+  ) { prefix: String =>
+    // Test plan: Verify namespace selection for empty and nonempty deployment prefixes.
+    val conf: DicerAssignerConf = new DicerAssignerConf(
+      Configs.parseMap(
+        Map(
+          "databricks.dicer.assigner.rpc.port" -> 0,
+          "databricks.dicer.assigner.storeNamespacePrefix" -> prefix
+        )
+      )
+    )
+    val base: String = if (prefix.isEmpty) "" else s"$prefix-"
+    assertResult(KeyNamespace(s"${base}assigner-membership"))(
+      Assigner.getAssignerMembershipEtcdNamespace(conf)
     )
   }
 
@@ -1176,7 +1198,8 @@ class AssignerSuite extends DatabricksTest with TestName {
             WatchAddress.fromAddress(s"http://localhost:${localTestEnv.getAssignerPort}"),
           tlsOptionsOpt = TLSOptionsMigration.convert(TestSslArguments.clientSslArgs),
           watchFromDataPlane = false,
-          sourceIpOpt = None
+          sourceIpOpt = None,
+          disableMaxNumConcurrentRequests = false
         )
       )
       val enabledStub: AssignmentServiceStub = localStubManager.createWatchStub(
@@ -1322,7 +1345,8 @@ class AssignerSuite extends DatabricksTest with TestName {
             WatchAddress.fromAddress(s"http://localhost:${standbyTestEnv.getAssignerPort}"),
           tlsOptionsOpt = TLSOptionsMigration.convert(TestSslArguments.clientSslArgs),
           watchFromDataPlane = false,
-          sourceIpOpt = None
+          sourceIpOpt = None,
+          disableMaxNumConcurrentRequests = false
         )
       )
       val standbyStub: AssignmentServiceStub = standbyStubManager.createWatchStub(

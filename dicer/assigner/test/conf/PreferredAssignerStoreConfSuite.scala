@@ -17,6 +17,7 @@ class PreferredAssignerStoreConfSuite extends DatabricksTest {
     "http://dicer-etcd-service.test-env-test.svc.cluster.local:2379"
   )
 
+  /** Preferred assigner store incarnation used in every generated config. */
   private val STORE_INCARNATION: Incarnation = Incarnation(4)
 
   private def generateConfigMap(

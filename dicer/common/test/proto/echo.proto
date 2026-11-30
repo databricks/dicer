@@ -1,0 +1,229 @@
+syntax = "proto2";
+
+package dicer.test;
+
+
+import "scalapb.proto";
+
+option java_package = "com.databricks.dicer.common";
+option java_generate_equals_and_hash = true;
+
+option java_multiple_files = true;
+option (scalapb.options) = {
+  package_name: "com.databricks.dicer.common",
+  flat_package: true,
+};
+
+// Example RPC service definitions used in tests for verifying ShardedStub codegen behavior.
+
+// ===========================================================================================
+// Shared Response Message
+// ===========================================================================================
+message EchoResponseP {
+  // The original request body, echoed back to the sender.
+  optional string body = 1;
+
+  // Some identifier for the server that processed the request.
+  optional string server_identity = 2;
+}
+
+// ===========================================================================================
+// Case 1: Top-level optional field
+// ===========================================================================================
+// Request whose slice key comes from an optional top-level field.
+message EchoRequestP {
+  option (scalapb.message).extends = "com.databricks.rpc.RPC[EchoResponseP]";
+  // The request body; echoed back and used as the slice key part.
+  optional string body = 1;
+}
+
+// Service that exercises a slice key from an optional top-level field.
+service EchoService {
+    // Echoes the request back, routed by the slice key in its options.
+  rpc Echo(EchoRequestP) returns (EchoResponseP) {
+
+  }
+}
+
+// ===========================================================================================
+// Case 2: Top-level required field
+// ===========================================================================================
+// Request whose slice key comes from a required top-level field.
+message EchoTopLevelRequiredRequestP {
+  option (scalapb.message).extends = "com.databricks.rpc.RPC[EchoResponseP]";
+  // The request body; echoed back and used as the slice key part.
+  required string body = 1;
+}
+
+// Service that exercises a slice key from a required top-level field.
+service EchoTopLevelRequiredService {
+    // Echoes the request back, routed by the slice key in its options.
+  rpc Echo(EchoTopLevelRequiredRequestP) returns (EchoResponseP) {
+
+  }
+}
+
+// ===========================================================================================
+// Case 3: Optional intermediate field with optional final field
+// ===========================================================================================
+// Request whose slice key comes from a optional field inside a optional nested message.
+message EchoOptionalNestedOptionalBodyRequestP {
+  option (scalapb.message).extends = "com.databricks.rpc.RPC[EchoResponseP]";
+
+  // The nested message that holds the slice key field.
+  message Nested {
+    // The request body; echoed back and used as the slice key part.
+    optional string body = 1;
+  }
+
+  // The nested message that holds the request body.
+  optional Nested nested = 1;
+}
+
+// Service that exercises a slice key from a optional field inside a optional nested message.
+service EchoOptionalNestedOptionalBodyService {
+    // Echoes the request back, routed by the slice key in its options.
+  rpc Echo(EchoOptionalNestedOptionalBodyRequestP) returns (EchoResponseP) {
+
+  }
+}
+
+// ===========================================================================================
+// Case 4: Optional intermediate field with required final field
+// ===========================================================================================
+// Request whose slice key comes from a required field inside a optional nested message.
+message EchoOptionalNestedRequiredBodyRequestP {
+  option (scalapb.message).extends = "com.databricks.rpc.RPC[EchoResponseP]";
+
+  // The nested message that holds the slice key field.
+  message Nested {
+    // The request body; echoed back and used as the slice key part.
+    required string body = 1;
+  }
+
+  // The nested message that holds the request body.
+  optional Nested nested = 1;
+}
+
+// Service that exercises a slice key from a required field inside a optional nested message.
+service EchoOptionalNestedRequiredBodyService {
+    // Echoes the request back, routed by the slice key in its options.
+  rpc Echo(EchoOptionalNestedRequiredBodyRequestP) returns (EchoResponseP) {
+
+  }
+}
+
+// ===========================================================================================
+// Case 5: Required intermediate field with optional final field
+// ===========================================================================================
+// Request whose slice key comes from a optional field inside a required nested message.
+message EchoRequiredNestedOptionalBodyRequestP {
+  option (scalapb.message).extends = "com.databricks.rpc.RPC[EchoResponseP]";
+
+  // The nested message that holds the slice key field.
+  message Nested {
+    // The request body; echoed back and used as the slice key part.
+    optional string body = 1;
+  }
+
+  // The nested message that holds the request body.
+  required Nested nested = 1;
+}
+
+// Service that exercises a slice key from a optional field inside a required nested message.
+service EchoRequiredNestedOptionalBodyService {
+    // Echoes the request back, routed by the slice key in its options.
+  rpc Echo(EchoRequiredNestedOptionalBodyRequestP) returns (EchoResponseP) {
+
+  }
+}
+
+// ===========================================================================================
+// Case 6: Required intermediate field with required final field
+// ===========================================================================================
+// Request whose slice key comes from a required field inside a required nested message.
+message EchoRequiredNestedRequiredBodyRequestP {
+  option (scalapb.message).extends = "com.databricks.rpc.RPC[EchoResponseP]";
+
+  // The nested message that holds the slice key field.
+  message Nested {
+    // The request body; echoed back and used as the slice key part.
+    required string body = 1;
+  }
+
+  // The nested message that holds the request body.
+  required Nested nested = 1;
+}
+
+// Service that exercises a slice key from a required field inside a required nested message.
+service EchoRequiredNestedRequiredBodyService {
+    // Echoes the request back, routed by the slice key in its options.
+  rpc Echo(EchoRequiredNestedRequiredBodyRequestP) returns (EchoResponseP) {
+
+  }
+}
+
+// ===========================================================================================
+// Cases 7–10: Multi-part keys (all four part-kind combinations)
+// ===========================================================================================
+
+// Shared request for RPCs that take two string field parts. Routing is agnostic to part type (it
+// keys on the opaque fingerprint), so these routing services use string parts uniformly; per-type
+// fingerprinting is covered in the generator suite. The two parts carry independent values so the
+// test still catches a part-order bug.
+message EchoMultiPartFieldFieldRequestP {
+  option (scalapb.message).extends = "com.databricks.rpc.RPC[EchoResponseP]";
+  // The first slice key part.
+  optional string part_one = 1;
+
+  // The second slice key part.
+  optional string part_two = 2;
+}
+
+// Shared request for RPCs that take one field part (the other comes from ctx).
+message EchoMultiPartOneFieldRequestP {
+  option (scalapb.message).extends = "com.databricks.rpc.RPC[EchoResponseP]";
+  // The slice key part that comes from the request.
+  optional string part_one = 1;
+}
+
+// Request for RPCs where both parts come from ctx (no request fields needed for routing).
+message EchoMultiPartCtxCtxRequestP {
+  option (scalapb.message).extends = "com.databricks.rpc.RPC[EchoResponseP]";
+}
+
+// Case 7: field + field
+// Service that exercises a two-part slice key built from two request fields.
+service EchoMultiPartFieldFieldService {
+    // Echoes the request back, routed by the slice key in its options.
+  rpc Echo(EchoMultiPartFieldFieldRequestP) returns (EchoResponseP) {
+
+  }
+}
+
+// Case 8: field + ctx_extractor
+// Service that exercises a two-part slice key built from a request field followed by a context value.
+service EchoMultiPartFieldCtxService {
+    // Echoes the request back, routed by the slice key in its options.
+  rpc Echo(EchoMultiPartOneFieldRequestP) returns (EchoResponseP) {
+
+  }
+}
+
+// Case 9: ctx_extractor + field
+// Service that exercises a two-part slice key built from a context value followed by a request field.
+service EchoMultiPartCtxFieldService {
+    // Echoes the request back, routed by the slice key in its options.
+  rpc Echo(EchoMultiPartOneFieldRequestP) returns (EchoResponseP) {
+
+  }
+}
+
+// Case 10: ctx_extractor + ctx_extractor
+// Service that exercises a two-part slice key built from two context values.
+service EchoMultiPartCtxCtxService {
+    // Echoes the request back, routed by the slice key in its options.
+  rpc Echo(EchoMultiPartCtxCtxRequestP) returns (EchoResponseP) {
+
+  }
+}

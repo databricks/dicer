@@ -37,7 +37,7 @@ use crate::{slice_from_proto, slice_to_proto, Generation};
 static LOGGER: LazyLock<PrefixLogger> = LazyLock::new(|| PrefixLogger::new("ClientRequest", ""));
 
 /// The parsed and validated representation of [`ClientRequestP`].
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ClientRequest {
     target: Target,
     sync_assignment_state: SyncAssignmentState,

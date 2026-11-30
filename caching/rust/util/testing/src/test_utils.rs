@@ -125,18 +125,35 @@ pub fn check_equality_groups<T: Eq + Hash + Debug>(groups: &[Vec<T>]) {
     }
 }
 
-/// Given an ordered sequence of objects, determines whether ordering and
-/// equality ops are well-behaved.
+/// REQUIRES: `ordered` is sorted in increasing order with distinct elements.
+///
+/// Checks equality, `Ord`, `PartialOrd`, and hashes for every pair, including self-comparison.
 pub fn check_rel_ops(ordered: &[impl Ord + Hash + Debug]) {
+    let groups: Vec<_> = ordered.iter().map(std::slice::from_ref).collect();
+    check_comparison_groups(&groups);
+}
+
+/// Checks equality, `Ord`, `PartialOrd`, and hashes against groups in increasing order.
+/// Values within a group must be equal, compare as equal, and have equal hashes.
+/// Values in different groups must be unequal and follow the group order.
+/// Checks every pair, including self-comparison. Panics if a group is empty or a check fails.
+pub fn check_comparison_groups<T: Ord + Hash + Debug>(groups: &[&[T]]) {
+    assert!(groups.iter().all(|group| !group.is_empty()), "Comparison groups must be nonempty");
     let mut hash_collisions: usize = 0;
-    for (i, x) in ordered.iter().enumerate() {
-        for (j, y) in ordered.iter().enumerate() {
-            assert_eq!(x.cmp(y), i.cmp(&j), "comparison of {:?} and {:?}", x, y);
-            assert_eq!(x.eq(y), i.eq(&j), "equality of {:?} and {:?}", x, y);
-            if i == j {
-                assert_eq!(calculate_hash(x), calculate_hash(y), "hashes of equal values");
-            } else if calculate_hash(x) == calculate_hash(y) {
-                hash_collisions += 1;
+    for (i, left) in groups.iter().enumerate() {
+        for (j, right) in groups.iter().enumerate() {
+            for x in left.iter() {
+                for y in right.iter() {
+                    let expected = i.cmp(&j);
+                    assert_eq!(x == y, i == j, "equality of {x:?} and {y:?}");
+                    assert_eq!(x.cmp(y), expected, "comparison of {x:?} and {y:?}");
+                    assert_eq!(x.partial_cmp(y), Some(expected), "PartialOrd of {x:?} and {y:?}");
+                    if i == j {
+                        assert_eq!(calculate_hash(x), calculate_hash(y), "hashes of equal values");
+                    } else if calculate_hash(x) == calculate_hash(y) {
+                        hash_collisions += 1;
+                    }
+                }
             }
         }
         // We allow a small number of hash collisions. Since the hash function

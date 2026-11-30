@@ -37,6 +37,7 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     extends DatabricksTest
     with TestUtils.ParameterizedTestNameDecorator {
 
+  /** Generation used for the assignments observed in the tests. */
   private val GENERATION = Generation(Incarnation(42), number = 43)
 
   /** The target used in the tests. */
@@ -553,7 +554,7 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
 
     harness.event(
       34.seconds,
-      Event.PodTerminatingFromKubernetes(pod1.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod1.resourceUuid)),
       createHealthReportOutput(
         if (observeSliceletReadiness) Set(pod0) else Set(pod0, pod2, pod3)
       ),
@@ -561,7 +562,7 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     )
     harness.event(
       34.seconds,
-      Event.PodTerminatingFromKubernetes(pod3.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod1.resourceUuid, pod3.resourceUuid)),
       createHealthReportOutput(if (observeSliceletReadiness) Set(pod0) else Set(pod0, pod2)),
       64.seconds
     )
@@ -585,8 +586,8 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
   }
 
   test("Pod without SQUID does not show up in health report") {
-    // Test plan: Mark a pod as terminating without SQUID, and expect it not show up in
-    // HealthReportReady.
+    // Test plan: Mark a pod as terminating without SQUID, and expect it not to be tracked, so that
+    // the watcher has nothing to report.
     val harness =
       new TestHarness(
         DefaultFactory.create(target, config, healthWatcherTargetConfig, ownerTeamName = "")
@@ -594,17 +595,14 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     // Advance the watcher to initialize its start time and enter the starting state.
     harness.advance(Duration.Zero, Seq.empty, Duration.Inf)
 
-    // While the watcher learns about the initial health of pods, the output should be empty and
-    // request us to callback after the initial report delay.
+    // pod0 is not tracked until its first heartbeat, so the watcher has nothing to report.
     harness.event(
       5.seconds,
-      Event.PodTerminatingFromKubernetes(pod0.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
       Seq.empty,
-      30.seconds
+      Duration.Inf
     )
-
-    // pod0 does not show up in health report, since it does not have a SQUID.
-    harness.advance(30.seconds, createHealthReportOutput(Set.empty), 65.seconds)
+    harness.advance(30.seconds, Seq.empty, Duration.Inf)
   }
 
   test("Terminating after Terminating does not update expiry") {
@@ -621,20 +619,27 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     // request us to callback after the initial report delay.
     harness.event(
       5.seconds,
-      Event.PodTerminatingFromKubernetes(pod0.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
+      Seq.empty,
+      Duration.Inf
+    )
+
+    // pod0's first heartbeat makes it tracked, and it is terminating at once. It expires at
+    // 6s + 60s = 66s.
+    harness.event(
+      6.seconds,
+      createSliceletStateFromSliceletEvent(pod0, SliceletState.Running),
       Seq.empty,
       30.seconds
     )
-
-    // pod0 does not show up in health report, since it does not have a SQUID.
-    harness.advance(30.seconds, createHealthReportOutput(Set.empty), 65.seconds)
+    harness.advance(30.seconds, createHealthReportOutput(Set.empty), 66.seconds)
 
     // pod0's Terminating status expiry does not change.
     harness.event(
       35.seconds,
-      Event.PodTerminatingFromKubernetes(pod0.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
       Seq.empty,
-      65.seconds
+      66.seconds
     )
   }
 
@@ -718,23 +723,23 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     // request us to callback after the initial report delay.
     harness.event(
       5.seconds,
-      Event.PodTerminatingFromKubernetes(pod0.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
       Seq.empty,
-      30.seconds
+      Duration.Inf
     )
 
-    // Advance to the initial report time.
-    harness.advance(30.seconds, createHealthReportOutput(Set.empty), 65.seconds)
+    // pod0 is not tracked yet, so there is nothing to report.
+    harness.advance(30.seconds, Seq.empty, Duration.Inf)
 
-    // Report the HealthStatus as Running with SQUID, status expiry remains same but we add SQUID
-    // and update the report.
+    // Report the HealthStatus as Running with SQUID. pod0 becomes tracked and is terminating at
+    // once, so it expires at 45s + 60s = 105s.
     harness.event(
       45.seconds,
       createSliceletStateFromSliceletEvent(pod0, SliceletState.Running),
       // pod0's computed status is ResourceTerminating (resource-scoped; stays terminating once
       // set). Not in healthy.
       createHealthReportOutput(Set.empty),
-      65.seconds
+      105.seconds
     )
   }
 
@@ -784,7 +789,7 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     // 91s).
     harness.event(
       31.seconds,
-      Event.PodTerminatingFromKubernetes(pod1.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod1.resourceUuid)),
       createHealthReportOutput(Set.empty),
       91.seconds
     )
@@ -939,7 +944,7 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     // at 91s.
     harness.event(
       32.seconds,
-      Event.PodTerminatingFromKubernetes(pod0.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
       createHealthReportOutput(Set.empty),
       91.seconds
     )
@@ -1742,9 +1747,9 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     // Tell the watcher about pod 0, which is terminating, but only by UUID.
     harness.event(
       5.seconds,
-      Event.PodTerminatingFromKubernetes(pod0.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
       Seq.empty,
-      30.seconds
+      Duration.Inf
     )
     // Verify that the watcher does not bootstrap the health of pod 0 when informed of an assignment
     // including pod0 and pod1.
@@ -2047,7 +2052,7 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     // pod2: Kubernetes reports Terminating at 32s (expires at 32s + 60s = 92s).
     harness.event(
       32.seconds,
-      Event.PodTerminatingFromKubernetes(pod2.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod2.resourceUuid)),
       createHealthReportOutput(Set(pod0, pod3, pod4)),
       35.seconds
     )
@@ -2055,7 +2060,7 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     // pod3: Kubernetes reports Terminating at 33s (expires at 33s + 60s = 93s).
     harness.event(
       33.seconds,
-      Event.PodTerminatingFromKubernetes(pod3.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod2.resourceUuid, pod3.resourceUuid)),
       createHealthReportOutput(Set(pod0, pod4)),
       35.seconds
     )
@@ -2091,7 +2096,9 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     // already terminating.
     harness.event(
       37.seconds,
-      Event.PodTerminatingFromKubernetes(pod4.resourceUuid),
+      Event.InformClusterManagerResources(
+        Set(pod2.resourceUuid, pod3.resourceUuid, pod4.resourceUuid)
+      ),
       createHealthReportOutput(Set.empty),
       91.seconds
     )
@@ -2397,20 +2404,20 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     // request us to callback after the initial report delay.
     harness.event(
       5.seconds,
-      Event.PodTerminatingFromKubernetes(pod0.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
       Seq.empty,
-      30.seconds
+      Duration.Inf
     )
 
-    // Advance to the initial report time.
-    harness.advance(30.seconds, createHealthReportOutput(Set.empty), 65.seconds)
+    // pod0 is not tracked yet, so there is nothing to report.
+    harness.advance(30.seconds, Seq.empty, Duration.Inf)
 
-    // The Running incarnation is tracked with its own expiry but excluded by the final mask.
+    // The Running incarnation is tracked, and is terminating at once. It expires at 45s + 60s.
     harness.event(
       45.seconds,
       createSliceletStateFromSliceletEvent(pod0, SliceletState.Running),
       createHealthReportOutput(Set.empty),
-      65.seconds
+      105.seconds
     )
   }
 
@@ -2428,22 +2435,101 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     // request us to callback after the initial report delay.
     harness.event(
       5.seconds,
-      Event.PodTerminatingFromKubernetes(pod0.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
+      Seq.empty,
+      Duration.Inf
+    )
+
+    // pod0's first heartbeat makes it tracked, and it is terminating at once. It expires at
+    // 6s + 60s = 66s.
+    harness.event(
+      6.seconds,
+      createSliceletStateFromSliceletEvent(pod0, SliceletState.Running),
       Seq.empty,
       30.seconds
     )
-
-    // pod0 does not show up in health report, since it does not have a SQUID.
-    harness.advance(30.seconds, createHealthReportOutput(Set.empty), 65.seconds)
+    harness.advance(30.seconds, createHealthReportOutput(Set.empty), 66.seconds)
 
     // The repeated notice does not make the watcher dirty.
     harness.event(
       35.seconds,
-      Event.PodTerminatingFromKubernetes(pod0.resourceUuid),
+      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
       Seq.empty,
-      65.seconds
+      66.seconds
     )
-    harness.advance(65.seconds, createHealthReportOutput(Set.empty), Duration.Inf)
+    harness.advance(66.seconds, createHealthReportOutput(Set.empty), Duration.Inf)
+  }
+
+  test("Resources stay unhealthy while in the Kubernetes terminating set, and after leaving it") {
+    // Test plan: Verify that the latest Kubernetes terminating set is level-triggered, and that
+    // leaving the set does not make a resource healthy. pod0 and pod1 report Running, and then one
+    // event reports both terminating. Kubernetes then removes pod0 from the set, and a Running
+    // heartbeat from pod0 does not make it healthy. After both expire, Running heartbeats make pod0
+    // healthy, but not pod1, because pod1 is still in the set.
+    val harness =
+      new TestHarness(
+        DefaultFactory.create(target, config, healthWatcherTargetConfig, ownerTeamName = "")
+      )
+    harness.advance(Duration.Zero, Seq.empty, Duration.Inf)
+    harness.event(
+      5.seconds,
+      createSliceletStateFromSliceletEvent(pod0, SliceletState.Running),
+      Seq.empty,
+      30.seconds
+    )
+    harness.event(
+      5.seconds,
+      createSliceletStateFromSliceletEvent(pod1, SliceletState.Running),
+      Seq.empty,
+      30.seconds
+    )
+    harness.advance(30.seconds, createHealthReportOutput(Set(pod0, pod1)), 35.seconds)
+
+    // One event marks both pods terminating, so neither is in the report. Both expire at
+    // 31s + 60s = 91s.
+    harness.event(
+      31.seconds,
+      Event.InformClusterManagerResources(Set(pod0.resourceUuid, pod1.resourceUuid)),
+      createHealthReportOutput(Set.empty),
+      91.seconds
+    )
+
+    // pod0 leaves the set, and its Running heartbeat does not make it healthy.
+    harness.event(
+      32.seconds,
+      Event.InformClusterManagerResources(Set(pod1.resourceUuid)),
+      Seq.empty,
+      91.seconds
+    )
+    harness.event(
+      33.seconds,
+      createSliceletStateFromSliceletEvent(pod0, SliceletState.Running),
+      Seq.empty,
+      91.seconds
+    )
+
+    // Both pods expire.
+    harness.advance(91.seconds, createHealthReportOutput(Set.empty), Duration.Inf)
+
+    // pod0 is no longer in the set, so its heartbeat makes it healthy. pod1 is still in the set, so
+    // it stays unhealthy and expires at 92s + 60s = 152s.
+    harness.event(
+      92.seconds,
+      createSliceletStateFromSliceletEvent(pod0, SliceletState.Running),
+      createHealthReportOutput(Set(pod0)),
+      122.seconds
+    )
+    harness.event(
+      92.seconds,
+      createSliceletStateFromSliceletEvent(pod1, SliceletState.Running),
+      createHealthReportOutput(Set(pod0)),
+      122.seconds
+    )
+    harness.advance(
+      122.seconds,
+      createHealthReportOutput(Set.empty, newlyCrashedCount = 1),
+      152.seconds
+    )
   }
 
   test("A heartbeat with a new address updates the address of an existing incarnation") {
