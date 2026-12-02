@@ -1,8 +1,7 @@
 use std::cmp::Ordering;
-use std::fmt::Formatter;
+use std::fmt::{Debug, Formatter};
 use std::hash::Hash;
 
-use derive_more::Debug;
 use smallvec::SmallVec;
 use thiserror::Error;
 

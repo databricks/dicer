@@ -187,6 +187,7 @@ private[dicer] class SliceletLoadAccumulator @throws[IllegalArgumentException]()
    * Returns a snapshot of all load attributed to assigned Slices and all unattributed load for the
    * current Slicelet.
    */
+  @throws[IllegalArgumentException]("if the clock is after SliceLoad.MAX_WINDOW_EPOCH_SECONDS")
   def readLoad(): (Vector[SliceletData.SliceLoad], SliceletData.SliceLoad) = {
     val now: Instant = clock.instant()
 

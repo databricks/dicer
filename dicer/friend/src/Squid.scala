@@ -96,9 +96,9 @@ object Squid {
   }
 
   /**
-   * Creates a `Squid` from the given proto if it is valid. Throws
-   * [[IllegalArgumentException]] otherwise.
+   * Creates a `Squid` from the given proto.
    */
+  @throws[IllegalArgumentException]("if the proto is invalid")
   def fromProto(proto: SquidP): Squid = {
     // Validate the proto by trying to create a URI.
     val resourceAddress = ResourceAddress(URI.create(proto.getResourceAddress))

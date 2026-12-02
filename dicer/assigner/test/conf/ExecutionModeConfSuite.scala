@@ -6,6 +6,7 @@ import com.databricks.conf.Configs
 import com.databricks.testing.DatabricksTest
 import com.databricks.dicer.assigner.conf.DicerAssignerConf.ExecutionMode
 
+/** Tests that [[DicerAssignerConf.executionMode]] is parsed from config. */
 class ExecutionModeConfSuite extends DatabricksTest {
   test("ExecutionMode is instantiated correctly from config") {
     // Test plan: create `DicerAssignerConf` with different configured store parameters and verify

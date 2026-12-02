@@ -40,7 +40,7 @@ pub fn configure_watch_server_builder(
     server_builder: DatabricksServerBuilder,
     config: WatchServerConfig,
 ) -> DatabricksServerBuilder {
-    let server_builder = server_builder
+    let server_builder: DatabricksServerBuilder = server_builder
         .set_port(config.port)
         .set_timeout(config.timeout);
 

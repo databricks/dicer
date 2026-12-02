@@ -1,6 +1,6 @@
 package com.databricks.dicer.common
 
-import com.databricks.dicer.external.ResourceAddress
+import com.databricks.dicer.external.{ResourceAddress, ResourceAddressConf}
 import com.databricks.caching.util.TestUtils.{
   assertThrow,
   checkComparisons,
@@ -16,6 +16,7 @@ import com.databricks.testing.DatabricksTest
 
 import java.net.URI
 
+/** Tests for [[ResourceAddress]] ordering, equality (including strict mode) and URI validation. */
 class ResourceAddressSuite extends DatabricksTest {
 
   /** Test data loaded from textproto. */
@@ -44,6 +45,33 @@ class ResourceAddressSuite extends DatabricksTest {
         resource(uri)
       })
     checkEquality(equalityGroups)
+  }
+
+  test("ResourceAddress compare with strict equality") {
+    // Test plan: verify that with strict equality enabled, ResourceAddress instances compare as the
+    // exact strings they were created from. Do this by checking comparisons over the strict
+    // equality test data, which is in increasing string order (e.g. with ports in lexicographic
+    // rather than numeric order) and includes URIs that are equal as URIs.
+    ResourceAddressConf.enableResourceAddressStrictEq.withTestOnlyOverride(true) {
+      val orderedResources: IndexedSeq[ResourceAddress] =
+        testData.strictEqDistinctUris.map { uri: String =>
+          resource(uri)
+        }.toIndexedSeq
+      checkComparisons(orderedResources)
+    }
+  }
+
+  test("ResourceAddress equality with strict equality") {
+    // Test plan: verify that with strict equality enabled, a ResourceAddress compares as the exact
+    // string it was created from. Do this by putting each URI from the strict equality test data,
+    // including ones that are equal as URIs, in its own group with two addresses created from it.
+    ResourceAddressConf.enableResourceAddressStrictEq.withTestOnlyOverride(true) {
+      val equalityGroups: Seq[Seq[ResourceAddress]] = testData.strictEqDistinctUris.map {
+        uri: String =>
+          Seq.fill(2)(resource(uri))
+      }
+      checkEquality(equalityGroups)
+    }
   }
 
   test("ResourceAddress unsupported URI") {

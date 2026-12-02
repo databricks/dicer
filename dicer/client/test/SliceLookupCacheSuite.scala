@@ -22,6 +22,7 @@ import com.databricks.rpc.tls.TLSOptions
 import com.databricks.testing.DatabricksTest
 import TestClientUtils.TEST_CLIENT_UUID
 
+/** Tests for [[SliceLookupCache]] keying, reuse and cache metrics. */
 class SliceLookupCacheSuite extends DatabricksTest with TestName {
 
   /** The Prometheus registry that the client metrics are recorded to. */

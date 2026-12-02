@@ -38,7 +38,6 @@ java_junit5_test(
     deps = [
         ":test_utils",
         "//caching/util/javaapi/test/proto:test_message_proto_java_lib",
-        "@com_google_protobuf_protobuf_java",
         "@contrib_rules_jvm_deps//:org_junit_jupiter_junit_jupiter_api",
         "@maven//:org_assertj_assertj_core",
     ],
@@ -47,4 +46,22 @@ java_junit5_test(
 filegroup(
     name = "test_data",
     srcs = glob(["test/data/*.textproto"]),
+)
+
+java_junit5_test(
+    name = "comparison_test_utils_suite",
+    srcs = ["test/ComparisonTestUtilsSuite.java"],
+    runtime_deps = [
+        "@contrib_rules_jvm_deps//:org_junit_jupiter_junit_jupiter_engine",
+        "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_launcher",
+        "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_reporting",
+    ],
+    size = "small",
+    test_class = "com.databricks.caching.util.javaapi.ComparisonTestUtilsSuite",
+    testonly = True,
+    deps = [
+        ":test_utils",
+        "@contrib_rules_jvm_deps//:org_junit_jupiter_junit_jupiter_api",
+        "@maven//:org_assertj_assertj_core",
+    ],
 )

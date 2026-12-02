@@ -39,29 +39,32 @@ import com.databricks.caching.util.{
 import com.databricks.testing.DatabricksTest
 import com.databricks.caching.util.TestUtils
 
+/**
+ * Tests for [[EtcdPreferredAssignerStore]] against a dockerized etcd, including OCC writes, watches
+ * and recovery.
+ */
 class EtcdPreferredAssignerStoreSuite extends DatabricksTest with TestName {
+
+  /** Store incarnation for the stores created in this suite. */
   private val STORE_INCARNATION = Incarnation(36)
+
+  /** etcd key namespace shared by the stores under test. */
   private val NAMESPACE = EtcdClient.KeyNamespace("test-namespace")
 
+  /** Pool from which the execution contexts of the stores under test are created. */
   protected val pool: SequentialExecutionContextPool =
     SequentialExecutionContextPool.create(
       poolName = "test-pool",
       numThreads = 2,
       alertOwnerTeam = AlertOwnerTeam.CACHING_TEAM_NAME
     )
+
+  /** Dockerized etcd shared by all tests in this suite; cleared before each test. */
   private val etcd = EtcdTestEnvironment.create()
 
-  override def afterAll(): Unit = {
-    etcd.close()
-  }
-
-  override def beforeEach(): Unit = {
-    etcd.deleteAll()
-  }
-
   // Random used for the store, just so we have no jitter in delays.
-  private val testRandom = new Random {
-    override def nextDouble = 0.5
+  private val testRandom: Random = new Random {
+    override def nextDouble(): Double = 0.5
   }
 
   // A config with short retry intervals so that tests that uses real clocks will run quickly.
@@ -87,6 +90,14 @@ class EtcdPreferredAssignerStoreSuite extends DatabricksTest with TestName {
   )
   private val ASSIGNERS = Seq(ASSIGNER0, ASSIGNER1, ASSIGNER2, ASSIGNER3)
 
+  override def afterAll(): Unit = {
+    etcd.close()
+  }
+
+  override def beforeEach(): Unit = {
+    etcd.deleteAll()
+  }
+
   /** Creates an etcd client for `etcd` after initializing its store metadata. */
   private def createClientWithInitializedStoreMetadata(): EtcdClient = {
     val client = etcd.createEtcdClient(EtcdClient.Config(NAMESPACE))
@@ -100,7 +111,7 @@ class EtcdPreferredAssignerStoreSuite extends DatabricksTest with TestName {
    */
   private def createErrorInjectionClientWithInitializedStoreMetadata(
       clock: TypedClock): (EtcdClient, InterposingJetcdWrapper) = {
-    val (client, errorInjector) =
+    val (client, errorInjector): (EtcdClient, InterposingJetcdWrapper) =
       etcd.createEtcdClientWithInterposingJetcdWrapper(clock, EtcdClient.Config(NAMESPACE))
     ensureStoreMetadataInitialized(client)
     (client, errorInjector)
@@ -215,7 +226,7 @@ class EtcdPreferredAssignerStoreSuite extends DatabricksTest with TestName {
     // gets updated.
     clock.advanceBy(2.seconds)
 
-    var commitTime = clock.instant().toEpochMilli
+    var commitTime: Long = clock.instant().toEpochMilli
     val proposal2 = PreferredAssignerProposal(predecessorGenerationOpt = None, Some(ASSIGNER2))
     var previousPreferredAssigner: PreferredAssignerValue =
       writePreferredAssignerWithExpectedPredecessor(store, proposal2)

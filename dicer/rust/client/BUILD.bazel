@@ -1,0 +1,295 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_binary", "rust_library", "rust_test")
+
+package(
+    default_visibility = ["//dicer:internal"],
+)
+
+rust_library(
+    name = "client_lib",
+    srcs = [
+        "src/assignment_sync_state_machine.rs",
+        "src/clerk_impl.rs",
+        "src/clerk_metrics.rs",
+        "src/client_dpage.rs",
+        "src/client_metrics.rs",
+        "src/client_slicez.rs",
+        "src/internal_client_config.rs",
+        "src/lib.rs",
+        "src/ports.rs",
+        "src/resource_router.rs",
+        "src/slice_lookup.rs",
+        "src/slice_lookup_cache.rs",
+        "src/slice_lookup_config.rs",
+        "src/slicelet_impl.rs",
+        "src/slicelet_internal.rs",
+        "src/slicelet_key_cardinality_estimator.rs",
+        "src/slicelet_load_accumulator.rs",
+        "src/watch_address.rs",
+        "src/watch_address_helper.rs",
+        "src/watch_stub_manager.rs",
+        "src/watch_stub_manager_config.rs",
+    ],
+    crate_name = "dicer_rust_client",
+    proc_macro_deps = ["@crates//:async-trait"],
+    deps = [
+        "//caching/rust/util/state_machine:state_machine_lib",
+        "//caching/rust/util:util_lib",
+        "//dicer/client/proto:client_dpage_proto_library_prost_lib",
+        "//dicer/client/proto:client_proto_library_prost_lib",
+        "//dicer/common/proto:common_proto_prost_lib",
+        "//dicer/common/proto:dpage_proto_library_prost_lib",
+        "//dicer/rust/client/feature-rollouts:feature-rollouts_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//dicer/rust/friend:friend_lib",
+        "//wrappers/rust/client",
+        "//wrappers/rust/draining",
+        "//wrappers/rust/info_service/tracker",
+        "//wrappers/rust/metrics",
+        "//wrappers/rust/server",
+        "//wrappers/rust/static_flag",
+        "//wrappers/rust/tls",
+        "//wrappers/rust/whereami",
+        "@crates//:anyhow",
+        "@crates//:async-stream",
+        "@crates//:backoff",
+        "@crates//:base64",
+        "@crates//:chrono",
+        "@crates//:convert_case",
+        "@crates//:derive_more",
+        "@crates//:futures",
+        "@crates//:http",
+        "@crates//:moka",
+        "@crates//:prometheus-client",
+        "@crates//:prost",
+        "@crates//:rand",
+        "@crates//:serde_json",
+        "@crates//:static_assertions",
+        "@crates//:tokio",
+        "@crates//:tonic",
+        "@crates//:uuid",
+    ],
+)
+
+rust_test(
+    name = "slicelet_internal_test",
+    srcs = ["tests/slicelet_internal_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":client_lib",
+        "//wrappers/rust/whereami",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "slicelet_impl_test",
+    srcs = ["tests/slicelet_impl_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":client_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//dicer/rust/testing:testing_lib",
+        "//wrappers/rust/tls",
+        "//wrappers/rust/tls/testing/test_tls_options",
+        "//wrappers/rust/whereami",
+        "@crates//:serial_test",
+    ],
+)
+
+rust_test(
+    name = "client_slicez_test",
+    srcs = ["tests/client_slicez_test.rs"],
+    crate_features = ["test"],
+    proc_macro_deps = ["@crates//:async-trait"],
+    deps = [
+        ":client_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "@crates//:serde_json",
+        "@crates//:tokio",
+    ],
+)
+
+rust_test(
+    name = "slicelet_load_accumulator_test",
+    srcs = ["tests/slicelet_load_accumulator_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":client_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//caching/rust/util:util_lib",
+        "//dicer/common/test/proto:test_data_proto_prost_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//dicer/rust/friend:friend_lib",
+        "//dicer/rust/testing:testing_lib",
+        "//wrappers/rust/metrics/testing",
+        "@crates//:anyhow",
+        "@crates//:rand",
+        "@crates//:tokio",
+        "@crates//:tonic",
+    ],
+)
+
+rust_binary(
+    name = "slicelet_load_accumulator_benchmark",
+    srcs = ["tests/slicelet_load_accumulator_benchmark.rs"],
+    testonly = True,
+    deps = [
+        ":client_lib",
+        "//caching/rust/util:util_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//dicer/rust/friend:friend_lib",
+        "//dicer/rust/testing:testing_lib",
+        "@crates//:criterion",
+        "@crates//:rand",
+    ],
+)
+
+rust_test(
+    name = "assignment_sync_state_machine_test",
+    srcs = ["tests/assignment_sync_state_machine_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":client_lib",
+        "//caching/rust/util/state_machine:state_machine_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//caching/rust/util:util_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//dicer/rust/friend:friend_lib",
+        "//dicer/rust/testing:testing_lib",
+        "//wrappers/rust/metrics/testing",
+        "@crates//:tokio",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "internal_client_config_test",
+    srcs = ["tests/internal_client_config_test.rs"],
+    crate_features = ["test"],
+    testonly = True,
+    deps = [
+        ":client_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "slice_lookup_test",
+    srcs = ["tests/slice_lookup_test.rs"],
+    crate_features = ["test"],
+    testonly = True,
+    deps = [
+        ":client_lib",
+        "//dicer/common/proto:common_proto_prost_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//dicer/rust/testing:testing_lib",
+        "//wrappers/rust/metrics/testing",
+        "@crates//:chrono",
+        "@crates//:rstest",
+        "@crates//:tokio",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "resource_router_test",
+    srcs = ["tests/resource_router_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":client_lib",
+        "//caching/rust/util:util_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//dicer/rust/friend:friend_lib",
+        "//dicer/rust/testing:testing_lib",
+        "//wrappers/rust/metrics/testing",
+        "@crates//:anyhow",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "slice_lookup_config_test",
+    srcs = ["tests/slice_lookup_config_test.rs"],
+    crate_features = ["test"],
+    testonly = True,
+    deps = [
+        ":client_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "@crates//:uuid",
+    ],
+)
+
+rust_test(
+    name = "clerk_metrics_test",
+    srcs = ["tests/clerk_metrics_test.rs"],
+    crate_features = ["test"],
+    testonly = True,
+    deps = [
+        ":client_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//wrappers/rust/metrics/testing",
+    ],
+)
+
+rust_test(
+    name = "client_lib_test",
+    crate = ":client_lib",
+)
+
+rust_test(
+    name = "watch_stub_manager_config_test",
+    srcs = ["tests/watch_stub_manager_config_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":client_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//dicer/rust/common:common_lib",
+        "//wrappers/rust/tls",
+        "//wrappers/rust/tls/testing/test_tls_options",
+    ],
+)
+
+rust_test(
+    name = "slice_lookup_config_capture_test",
+    srcs = ["tests/slice_lookup_config_capture_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":client_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//caching/rust/util:util_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+    ],
+)
+
+rust_test(
+    name = "slicelet_key_cardinality_estimator_test",
+    srcs = ["tests/slicelet_key_cardinality_estimator_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":client_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//caching/rust/util:util_lib",
+        "//dicer/rust/external/types:types_lib",
+    ],
+)
+
+rust_test(
+    name = "watch_address_test",
+    srcs = ["tests/watch_address_test.rs"],
+    crate_features = ["test"],
+    testonly = True,
+    deps = [":client_lib"],
+)

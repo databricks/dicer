@@ -11,6 +11,7 @@ import com.databricks.testing.DatabricksTest
 import scalatags.Text.all._
 import com.databricks.dicer.external.{SliceKey, Target}
 
+/** Tests for [[SlicezKeyTracker]] actions and HTML rendering. */
 class SlicezKeyTrackerSuite extends DatabricksTest {
 
   /** The sequential execution context the `slicezKeyTracker` runs on. */
@@ -19,9 +20,13 @@ class SlicezKeyTrackerSuite extends DatabricksTest {
     alertOwnerTeam = AlertOwnerTeam.CACHING_TEAM_NAME
   )
 
+  /** The tracker under test, reset before each test. */
   private val slicezKeyTracker = new SlicezKeyTracker("Test", sec)
 
+  /** A sample target tracked by the tests. */
   private val TARGET1 = Target("target1")
+
+  /** A second sample target, distinct from [[TARGET1]]. */
   private val TARGET2 = Target("target2")
 
   /**

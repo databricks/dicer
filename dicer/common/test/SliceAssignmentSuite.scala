@@ -25,8 +25,10 @@ import com.databricks.dicer.common.test.SliceAssignmentTestDataP.{
   ProtoValidityTestCaseP
 }
 
+/** Tests for [[SliceAssignment]] invariants, generation checks and proto round-tripping. */
 class SliceAssignmentSuite extends DatabricksTest {
 
+  /** Shared, language-neutral test data for [[SliceAssignment]]. */
   private val TEST_DATA: SliceAssignmentTestDataP =
     loadTestData[SliceAssignmentTestDataP](
       "dicer/common/test/data/slice_assignment_test_data.textproto"

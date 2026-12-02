@@ -57,8 +57,13 @@ import com.databricks.dicer.common.test.SliceletLoadAccumulatorTestDataP.{
 import com.databricks.testing.DatabricksTest
 import org.scalatest.TestData
 
+/**
+ * Tests for [[SliceletLoadAccumulator]], driven largely by test cases from .textproto files shared
+ * with the Rust implementation.
+ */
 class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
 
+  /** The basic (non-distribution) test data from .textproto. */
   private val TEST_DATA: SliceletLoadAccumulatorTestDataP =
     loadTestData[SliceletLoadAccumulatorTestDataP](
       "dicer/common/test/data/slicelet_load_accumulator_test_data.textproto"
@@ -70,17 +75,19 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
       "dicer/common/test/data/slicelet_load_accumulator_distribution_test_data.textproto"
     )
 
-  /** The sequence number and the helper method to get the next unique target name. */
+  /** The sequence number used by [[getNextUniqueTargetName]]. */
   private var sequenceNumber: Int = 0
-  private def getNextUniqueTargetName: String = {
-    sequenceNumber += 1
-    s"target-$sequenceNumber"
-  }
 
   override def beforeEach(testData: TestData): Unit = {
     super.beforeEach(testData)
     SliceletMetrics.forTest.clearAttributedLoadMetric()
     SliceletMetrics.forTest.clearUnattributedLoadMetric()
+  }
+
+  /** Returns a target name that no earlier call returned. */
+  private def getNextUniqueTargetName: String = {
+    sequenceNumber += 1
+    s"target-$sequenceNumber"
   }
 
   /** Performs actions for the accumulator based on the proto. */

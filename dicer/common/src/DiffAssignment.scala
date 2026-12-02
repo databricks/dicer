@@ -37,8 +37,15 @@ import scala.util.control.NonFatal
  *                               this diff is based on. It should be populated by the generating
  *                               assigner, but may be absent if the Assigner cannot determine the
  *                               service info or if an outdated Assigner binary is deployed.
+ *
+ * @throws IllegalArgumentException If `generation` is empty.
+ * @throws IllegalArgumentException If `sliceMap` is partial and its diff generation is in the
+ *                                  loose incarnation, in a different incarnation than
+ *                                  `generation`, or greater than `generation`.
+ * @throws IllegalArgumentException If a Slice assignment generation is in a different incarnation
+ *                                  than `generation` or is greater than `generation`.
  */
-case class DiffAssignment(
+case class DiffAssignment @throws[IllegalArgumentException]()(
     isFrozen: Boolean,
     generation: Generation,
     sliceMap: DiffAssignmentSliceMap,
@@ -79,6 +86,7 @@ case class DiffAssignment(
       }
   }
 
+  /** Returns the [[DiffAssignmentP]] form of this diff assignment. */
   def toProto: DiffAssignmentP = {
     DiffAssignment.toProto(isFrozen, generation, sliceMap, assignerServiceInfoOpt)
   }
@@ -165,6 +173,12 @@ object DiffAssignment {
     )
     .register()
 
+  /**
+   * Parses `proto` into a [[DiffAssignment]].
+   *
+   * @throws IllegalArgumentException if `proto` is not a valid diff assignment.
+   */
+  @throws[IllegalArgumentException]
   def fromProto(proto: DiffAssignmentP): DiffAssignment = {
     try {
       fromProtoInternal(proto)

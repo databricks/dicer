@@ -88,13 +88,13 @@ object EtcdBootstrapper {
 
   /**
    * Attempts to initialize etcd metadata for each request in `requests`, recording the outcome of
-   * each into [[resultGauge]].
+   * each into [[knownWatermarkIncarnationGauge]] and [[knownWatermarkNumberGauge]].
    *
    * If any request fails, the first failed exit code is returned.
    *
    * After all requests complete, this blocks for `lingerAfterFinish` before returning so that
-   * [[resultGauge]] survives at least one Prometheus scrape when running as a short-lived
-   * Kubernetes job. Callers that do not need the linger (e.g. tests) should pass [[Duration.Zero]].
+   * the gauges survive at least one Prometheus scrape when running as a short-lived Kubernetes
+   * job. Callers that do not need the linger (e.g. tests) should pass [[Duration.Zero]].
    */
   @SuppressWarnings(
     Array(

@@ -197,7 +197,7 @@ class AssignerMainSuite extends DatabricksTest with TestName {
           Some(AssignerServiceInfo(name = "test-assigner", instanceId = "test-instance")),
         expectedServiceInfoStatus = "valid"
       ),
-      // Uppercase and '_' are rejected by AppIdentifier constraints, so the Assigner starts with
+      // Uppercase and '_' are rejected by App Identifier constraints, so the Assigner starts with
       // no service info and generated assignments carry no service info.
       "invalid app identifier" -> AppIdentifierServiceInfoCase(
         name = "Invalid_Name",

@@ -28,8 +28,10 @@ import com.databricks.dicer.common.test.DiffAssignmentTestDataP.{
 }
 import com.databricks.dicer.common.SliceMapHelper.SLICE_ASSIGNMENT_ACCESSOR
 
+/** Tests for [[DiffAssignment]]. */
 class DiffAssignmentSuite extends DatabricksTest {
 
+  /** Shared, language-neutral test data, from diff_assignment_test_data.textproto. */
   private val TEST_DATA: DiffAssignmentTestDataP =
     loadTestData[DiffAssignmentTestDataP](
       "dicer/common/test/data/diff_assignment_test_data.textproto"

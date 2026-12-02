@@ -71,6 +71,11 @@ class KeyOfDeathDetectorSuite extends DatabricksTest with TestName {
     }
   }
 
+  /**
+   * Asserts that `target`'s key-of-death heuristic, crashed-resource gauge and counter, and
+   * estimated resource workload size equal the expected values, and that the state-transition
+   * counter for each transition type in `expectedTransitions` equals its expected count.
+   */
   private def verifyKodTargetMetrics(
       target: Target,
       expectedHeuristicValue: Double,

@@ -51,6 +51,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
   /** The [[CollectorRegistry]] for which to fetch metric samples for. */
   private val registry: CollectorRegistry = CollectorRegistry.defaultRegistry
 
+  /**
+   * Returns the value of the `dicer_assigner_churn_addition_counter` metric for `target`, or 0.0
+   * if it has not been recorded.
+   */
   private def getChurnAdditionRatioCounter(target: Target): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -63,6 +67,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_churn_addition_gauge` metric for `target`, or 0.0 if
+   * it has not been recorded.
+   */
   private def getChurnAdditionRatioGauge(target: Target): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -75,6 +83,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_churn_removal_counter` metric for `target`, or 0.0
+   * if it has not been recorded.
+   */
   private def getChurnRemovalRatioCounter(target: Target): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -87,6 +99,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_churn_removal_gauge` metric for `target`, or 0.0 if
+   * it has not been recorded.
+   */
   private def getChurnRemovalRatioGauge(target: Target): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -99,6 +115,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_churn_load_balancing_counter` metric for `target`,
+   * or 0.0 if it has not been recorded.
+   */
   private def getChurnLoadBalancingRatioCounter(target: Target): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -111,6 +131,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_churn_load_balancing_gauge` metric for `target`, or
+   * 0.0 if it has not been recorded.
+   */
   private def getChurnLoadBalancingRatioGauge(target: Target): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -123,6 +147,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_num_assigned_slices_per_resource` metric for
+   * `target` and the resource identified by `resourceHash`, or 0.0 if it has not been recorded.
+   */
   private def getNumAssignedSlicesPerResourceGauge(target: Target, resourceHash: Int): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -136,6 +164,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_min_desired_load_at_generation` metric for `target`,
+   * or 0.0 if it has not been recorded.
+   */
   private def getMinDesiredLoadAtGenerationGauge(target: Target): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -148,6 +180,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_max_desired_load_at_generation` metric for `target`,
+   * or 0.0 if it has not been recorded.
+   */
   private def getMaxDesiredLoadAtGenerationGauge(target: Target): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -160,6 +196,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_size_limit_relaxation_ratio_at_generation` metric for
+   * `target`, or 0.0 if it has not been recorded.
+   */
   private def getSizeLimitRelaxationRatioAtGenerationGauge(target: Target): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -172,6 +212,26 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_replication_threshold_at_generation` metric for
+   * `target`, or 0.0 if it has not been recorded.
+   */
+  private def getReplicateThresholdAtGenerationGauge(target: Target): Double = {
+    MetricUtils.getMetricValue(
+      registry,
+      "dicer_assigner_replication_threshold_at_generation",
+      Map(
+        "targetCluster" -> target.getTargetClusterLabel,
+        "targetName" -> target.getTargetNameLabel,
+        "targetInstanceId" -> target.getTargetInstanceIdLabel
+      )
+    )
+  }
+
+  /**
+   * Returns the value of the `dicer_assigner_per_resource_load_after_generation` metric for
+   * `target` and the resource identified by `resourceHash`, or 0.0 if it has not been recorded.
+   */
   private def getPerResourceLoadAfterGenerationGauge(target: Target, resourceHash: Int): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -185,6 +245,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_static_per_resource_load_at_generation` metric for
+   * `target` and the resource identified by `resourceHash`, or 0.0 if it has not been recorded.
+   */
   private def getStaticPerResourceLoadAtGenerationGauge(
       target: Target,
       resourceHash: Int): Double = {
@@ -200,6 +264,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_real_time_load_per_resource` metric for `target`, the
+   * resource identified by `resourceHash` and `loadType`, or 0.0 if it has not been recorded.
+   */
   private def getRealTimePerResourceLoadGauge(
       target: Target,
       resourceHash: Int,
@@ -221,6 +289,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     )
   }
 
+  /**
+   * Returns the value of the `dicer_assigner_num_top_keys` metric for `target`, or 0.0 if it has
+   * not been recorded.
+   */
   private def getNumTopKeysGauge(target: Target): Double = {
     MetricUtils.getMetricValue(
       registry,
@@ -403,6 +475,63 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
     assertResult(2.0 / 3.0)(getChurnLoadBalancingRatioGauge(defaultTarget))
   }
 
+  test("reportReassignmentStats updates key locality and clears it on generator termination") {
+    // Test plan: Report assignments with different key locality and verify that the gauge uses
+    // the new assignment's value. Verify that generator termination removes the sample.
+    val target: Target = defaultTarget
+    val labelNames: Array[String] = Array("targetCluster", "targetName", "targetInstanceId")
+    val labelValues: Array[String] = Array(
+      target.getTargetClusterLabel,
+      target.getTargetNameLabel,
+      target.getTargetInstanceIdLabel
+    )
+    def getKeyLocality: Option[Double] =
+      Option(
+        registry.getSampleValue(
+          "dicer_assigner_max_resources_per_8_byte_prefix",
+          labelNames,
+          labelValues
+        )
+      ).map(_.doubleValue())
+
+    val unsplitAssignment: Assignment = createAssignment(
+      12 ## 42,
+      assignerServiceInfoOpt = None,
+      Slice.FULL @@ (12 ## 42) -> Seq("pod0")
+    )
+    val splitAssignment: Assignment = createAssignment(
+      12 ## 43,
+      assignerServiceInfoOpt = None,
+      ("" -- "prefix00a") @@ (12 ## 43) -> Seq("pod0"),
+      ("prefix00a" -- ∞) @@ (12 ## 43) -> Seq("pod1")
+    )
+    assertResult(None)(getKeyLocality)
+    TargetMetrics.reportReassignmentStats(
+      target,
+      ReassignmentChurnAndLoadStats.calculate(
+        unsplitAssignment,
+        splitAssignment,
+        LoadMap.UNIFORM_LOAD_MAP
+      ),
+      desiredLoadOpt = None
+    )
+    assertResult(Some(2.0))(getKeyLocality)
+
+    TargetMetrics.reportReassignmentStats(
+      target,
+      ReassignmentChurnAndLoadStats.calculate(
+        splitAssignment,
+        unsplitAssignment,
+        LoadMap.UNIFORM_LOAD_MAP
+      ),
+      desiredLoadOpt = None
+    )
+    assertResult(Some(1.0))(getKeyLocality)
+
+    TargetMetrics.clearTerminatedGeneratorFromMetrics(target, Resources.empty, ownerTeamName = "")
+    assertResult(None)(getKeyLocality)
+  }
+
   test("reportReassignmentStats exports load metrics correctly") {
     // Test plan: Call reportReassignmentStats with test data and verify that the desired
     // load metrics are set correctly in Prometheus. We report the load metrics for two
@@ -545,6 +674,9 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
       assertResult(expected = desiredLoad.maxDesiredLoad)(
         getMaxDesiredLoadAtGenerationGauge(defaultTarget)
       )
+      assertResult(expected = desiredLoad.replicateThreshold)(
+        getReplicateThresholdAtGenerationGauge(defaultTarget)
+      )
     }
 
     // Case 2: Changing from a three-resource assignment to a two-resource assignment.
@@ -616,6 +748,10 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
       assertResult(expected = desiredLoad.maxDesiredLoad)(
         getMaxDesiredLoadAtGenerationGauge(defaultTarget)
       )
+      assertResult(expected = desiredLoad.replicateThreshold)(
+        getReplicateThresholdAtGenerationGauge(defaultTarget)
+      )
+
       // Since pod2 was removed, all of its load metrics (except per-resource load
       // before generation) should be set to 0.0.
       val pod2Hash: Int = allResourceHashes(allResources(2))

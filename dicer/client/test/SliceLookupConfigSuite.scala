@@ -11,6 +11,7 @@ import com.databricks.dicer.common.ClientType
 import com.databricks.dicer.external.{AppTarget, Target}
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[SliceLookupConfig]] construction, equality, hashing and rendering. */
 class SliceLookupConfigSuite extends DatabricksTest {
 
   /** A cluster and region URI pair present in the embedded InfraDataModel. */

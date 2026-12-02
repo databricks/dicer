@@ -19,8 +19,8 @@ import com.databricks.dicer.external.Target
 /**
  * Manages the creation of watch stubs for watching assignments.
  *
- * @note The config's `watchFromDataPlane` and `sourceIpOpt` are unused but match the internal
- * implementation signature for compatibility.
+ * @note The config's `watchFromDataPlane`, `sourceIpOpt` and `disableMaxNumConcurrentRequests` are
+ * unused but match the internal implementation signature for compatibility.
  */
 class WatchStubManager private[dicer] (config: WatchStubManagerConfig) {
 

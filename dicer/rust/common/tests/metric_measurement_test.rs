@@ -1,3 +1,4 @@
+use tonic::Status;
 use dicer_rust_common::{
     validate_measurement,
     validate_reported_measurement,
@@ -10,13 +11,13 @@ fn test_validate_measurement() {
     assert!(validate_measurement(0.0).is_ok());
     assert!(validate_measurement(1.0).is_ok());
 
-    let err = validate_measurement(f64::INFINITY).unwrap_err();
+    let err: Status = validate_measurement(f64::INFINITY).unwrap_err();
     assert!(err.message().contains("must be finite"));
 
-    let err = validate_measurement(f64::NAN).unwrap_err();
+    let err: Status = validate_measurement(f64::NAN).unwrap_err();
     assert!(err.message().contains("must be a number"));
 
-    let err = validate_measurement(-1.0).unwrap_err();
+    let err: Status = validate_measurement(-1.0).unwrap_err();
     assert!(err.message().contains("must be non-negative"));
 }
 
@@ -27,9 +28,9 @@ fn test_validate_reported_measurement() {
     assert!(validate_reported_measurement(0.0).is_ok());
     assert!(validate_reported_measurement(MAX_REPORTED_MEASUREMENT).is_ok());
 
-    let err = validate_reported_measurement(MAX_REPORTED_MEASUREMENT * 1.1).unwrap_err();
+    let err: Status = validate_reported_measurement(MAX_REPORTED_MEASUREMENT * 1.1).unwrap_err();
     assert!(err.message().contains("must be at most"));
 
-    let err = validate_reported_measurement(f64::NAN).unwrap_err();
+    let err: Status = validate_reported_measurement(f64::NAN).unwrap_err();
     assert!(err.message().contains("must be a number"));
 }

@@ -1,0 +1,9 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_library")
+
+rust_library(
+    name = "slice_key_segmented_fingerprint_builder_lib",
+    srcs = ["src/lib.rs"],
+    crate_name = "dicer_rust_friend_external_slice_key_segmented_fingerprint_builder",
+    visibility = ["//dicer:internal"],
+    deps = ["//dicer/rust/external/types:types_lib"],
+)

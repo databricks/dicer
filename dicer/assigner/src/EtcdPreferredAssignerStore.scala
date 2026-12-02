@@ -59,6 +59,10 @@ import io.grpc.Status
  */
 trait EtcdPreferredAssignerStore {
 
+  /**
+   * The store incarnation of this store. Every preferred assigner generation that the store
+   * writes or reports belongs to this incarnation.
+   */
   def storeIncarnation: Incarnation
 
   /** Gets the watch cell for the [[PreferredAssignerValue]]. */
@@ -156,6 +160,16 @@ object EtcdPreferredAssignerStore {
     require(maxWatchRetryDelay < 5.minutes)
   }
 
+  /**
+   * Returns a new, already started [[EtcdPreferredAssignerStore]] backed by `client`.
+   *
+   * @param storeIncarnation the store incarnation to which every preferred assigner generation
+   *                         the store writes or reports belongs.
+   * @param client           the etcd client used to read, watch and write the preferred assigner.
+   * @param random           the random number generator for the backoff of etcd watch retries.
+   * @param config           the configuration of the store.
+   * @param sec              the execution context that guards the store's state.
+   */
   def create(
       storeIncarnation: Incarnation,
       client: EtcdClient,
@@ -301,6 +315,11 @@ object EtcdPreferredAssignerStore {
     }
   }
   object Impl {
+
+    /**
+     * Returns a new, already started [[Impl]]. See [[EtcdPreferredAssignerStore.create]] for
+     * documentation on the parameters.
+     */
     def create(
         sec: SequentialExecutionContext,
         storeIncarnation: Incarnation,

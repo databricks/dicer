@@ -65,6 +65,7 @@ object SubsliceAnnotation {
    * @throws IllegalArgumentException if `subsliceAnnotationP` is not valid.
    * @throws IllegalArgumentException if `subsliceAnnotationP` contains any resourceId not presented
    *                                  in `resourceMap`.
+   * @throws IllegalArgumentException if `subsliceAnnotationP` has a negative generation number.
    */
   @throws[IllegalArgumentException]
   def fromProto(

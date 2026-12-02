@@ -21,9 +21,28 @@ trait Authorizer {
    *                                      request's target identity
    */
   @throws[UnauthorizedException]("if the request is not authorized")
-  def checkAuthorized(
+  def checkWatchAuthorization(
       target: Target,
       rpcContext: RPCContext,
       clientType: ClientType,
+      trustedWatchAnyTargetServices: Set[String]): Unit
+
+  /**
+   * Checks whether `target` is authorized for the given certified App identity.
+   *
+   * Unlike [[checkWatchAuthorization]], this method does not enforce client-type-specific
+   * restrictions.
+   *
+   * @param target the target the request wants to watch
+   * @param authenticatedAppName the certified app name, if present
+   * @param authenticatedAppInstanceId the certified app instance ID, if present
+   * @param trustedWatchAnyTargetServices services allowed to watch any target regardless of the
+   *                                      request's target identity
+   */
+  @throws[UnauthorizedException]("if the target identity is unauthorized")
+  def checkTargetAuthorization(
+      target: Target,
+      authenticatedAppName: Option[String],
+      authenticatedAppInstanceId: Option[String],
       trustedWatchAnyTargetServices: Set[String]): Unit
 }

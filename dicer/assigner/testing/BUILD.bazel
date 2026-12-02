@@ -65,9 +65,9 @@ scala_library(
         "@io_bazel_rules_scala_scalactic",
         "@maven//:com_typesafe_config",
         "@maven//:com_typesafe_scala_logging_scala_logging_2_12",
-        "@maven//:io_grpc_grpc_api",
         "@maven//:io_prometheus_simpleclient",
         "@maven//:org_scala_lang_scala_reflect",
+        "@scala_proto_rules_grpc_api",
     ],
 )
 
@@ -79,7 +79,7 @@ scala_library(
         "//caching/util:sequential_execution_context",
         "//caching/util:watch_cell",
         "@maven//:com_google_code_findbugs_jsr305",
-        "@maven//:io_grpc_grpc_api",
+        "@scala_proto_rules_grpc_api",
         "@maven//:io_kubernetes_client_java_api",
     ],
     visibility = ["//dicer:internal"],

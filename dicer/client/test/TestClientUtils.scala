@@ -46,6 +46,14 @@ object TestClientUtils {
       override def isEnabled(flagName: String, target: Target): Boolean = false
     }
 
+  /** Default branch name for test clerks. */
+  private[dicer] val DEFAULT_TEST_CLERK_BRANCH: String =
+    "dicer_customer_clerk_2024-09-04_14.57.01Z_master_164f18b3_1957847387"
+
+  /** Default branch name for test slicelets. */
+  private[dicer] val DEFAULT_TEST_SLICELET_BRANCH: String =
+    "dicer_customer_slicelet_2024-09-04_14.57.01Z_master_164f18b3_1957847387"
+
   /**
    * Creates an evaluator that enables only `enabledFeatures` for every target and disables all
    * other features.
@@ -64,6 +72,7 @@ object TestClientUtils {
     }
   }
 
+  /** Waits until `key` is no longer in the set of Slices assigned to `slicelet`. */
   def waitForUnassigned(slicelet: Slicelet, key: SliceKey): Unit = {
     AssertionWaiter(s"Waiting for key $key being unassigned on ${slicelet.impl.squid}").await {
       iassert(!slicelet.impl.assignedSlicesSet.contains(key))
@@ -83,11 +92,40 @@ object TestClientUtils {
   }
 
   /**
+   * Returns the DB_CONF flags, read by both the Scala and the Rust Slicelet, that point a Slicelet
+   * at the Assigner listening on `localhost:$assignerPort` and have it serve Clerks on
+   * `sliceletRpcPort` (any free port if 0). Scala tests build a per-Slicelet [[Config]] from them
+   * (see [[createSliceletConfig]]). Rust tests pass them to the Rust Slicelet test harness
+   * subprocess, where every Slicelet in the process shares them because the Rust client reads
+   * its flags once per process; per-Slicelet settings such as the hostname go to the Rust
+   * Slicelet builder instead. See [[SliceletConf.watchFromDataPlane]] for `watchFromDataPlane`
+   * and [[createEnableRateLimitingOverrideConfig]] for `enableRateLimitingOverrideOpt`.
+   */
+  def createSliceletDbConfFlags(
+      assignerPort: Int,
+      sliceletRpcPort: Int,
+      watchFromDataPlane: Boolean,
+      watchRpcTimeoutOpt: Option[FiniteDuration],
+      enableRateLimitingOverrideOpt: Option[Boolean]): Map[String, Any] = {
+    Map[String, Any](
+      "databricks.dicer.assigner.host" -> "localhost",
+      "databricks.dicer.assigner.rpc.port" -> assignerPort,
+      "databricks.dicer.slicelet.rpc.port" -> sliceletRpcPort,
+      "databricks.dicer.client.watchFromDataPlane" -> watchFromDataPlane
+    ) ++ watchRpcTimeoutOpt.map { timeout: FiniteDuration =>
+      "databricks.dicer.internal.cachingteamonly.watchRpcTimeoutMillis" -> timeout.toMillis
+    } ++ enableRateLimitingOverrideOpt.map { enableRateLimitingOverride: Boolean =>
+      "databricks.dicer.internal.cachingteamonly.enableRateLimitingOverride" ->
+      enableRateLimitingOverride
+    }
+  }
+
+  /**
    * Creates the configuration for a Slicelet that communicates with an Assigner listening on
-   * `localhost:$assignerPort`. Configured to use port 0 for the Slicelet RPC service so that Jetty
-   * will choose an unused port when the Slicelet is started. Advertises to the Assigner that the
-   * Slicelet's address is `$sliceletHost:$selfPort`, where `selfPort` is given when the Slicelet is
-   * started. See [[SliceletConf.watchFromDataPlane]] for `watchFromDataPlane` parameter.
+   * `localhost:$assignerPort`. By default, configured to use port 0 for the Slicelet RPC service
+   * so that Jetty will choose an unused port when the Slicelet is started. Advertises to the
+   * Assigner that the Slicelet's address is `$sliceletHost:$selfPort`, where `selfPort` is given
+   * when the Slicelet is started. See [[createSliceletDbConfFlags]] for the other parameters.
    */
   def createSliceletConfig(
       assignerPort: Int,
@@ -96,32 +134,30 @@ object TestClientUtils {
       serverTlsFilePathsOpt: Option[TlsFilePaths],
       watchFromDataPlane: Boolean,
       watchRpcTimeoutOpt: Option[FiniteDuration],
-      enableRateLimitingOverrideOpt: Option[Boolean]): Config = {
-    val sliceletConfig = {
-      Configs.parseMap(
-        "databricks.dicer.slicelet.rpc.port" -> 0,
-        "databricks.dicer.slicelet.hostname" -> sliceletHost,
-        "databricks.dicer.slicelet.uuid" -> UUID.randomUUID().toString,
-        "databricks.dicer.slicelet.kubernetesNamespace" -> "localhostNamespace",
-        "databricks.dicer.assigner.rpc.port" -> assignerPort,
-        "databricks.dicer.assigner.host" -> "localhost",
-        "databricks.dicer.slicelet.statetransfer.port" -> 0,
-        "databricks.dicer.client.watchFromDataPlane" -> watchFromDataPlane,
-        "databricks.dicer.internal.cachingteamonly.clientUuid" -> UUID.randomUUID().toString
+      enableRateLimitingOverrideOpt: Option[Boolean],
+      sliceletRpcPort: Int = 0): Config = {
+    val sliceletConfig: Config = Configs.parseMap(
+      "databricks.dicer.slicelet.hostname" -> sliceletHost,
+      "databricks.dicer.slicelet.uuid" -> UUID.randomUUID().toString,
+      "databricks.dicer.slicelet.kubernetesNamespace" -> "localhostNamespace",
+      "databricks.dicer.slicelet.statetransfer.port" -> 0,
+      "databricks.dicer.internal.cachingteamonly.clientUuid" -> UUID.randomUUID().toString
+    )
+    val sharedConfig: Config = Configs.parseMap(
+      createSliceletDbConfFlags(
+        assignerPort,
+        sliceletRpcPort,
+        watchFromDataPlane,
+        watchRpcTimeoutOpt,
+        enableRateLimitingOverrideOpt
       )
-    }
-    val watchRpcTimeoutConfig: Config = Configs.parseMap(
-      watchRpcTimeoutOpt.toSeq.map { timeout: FiniteDuration =>
-        "databricks.dicer.internal.cachingteamonly.watchRpcTimeoutMillis" -> timeout.toMillis
-      }: _*
     )
     sliceletConfig
+      .merge(sharedConfig)
       .merge(
         getSslConfig(clientTlsFilePathsOpt, serverTlsFilePathsOpt)
       )
       .merge(createAllowMultipleClientsConfig())
-      .merge(watchRpcTimeoutConfig)
-      .merge(createEnableRateLimitingOverrideConfig(enableRateLimitingOverrideOpt))
   }
 
   /**
@@ -311,14 +347,6 @@ object TestClientUtils {
     )
   }
 
-  /** Default branch name for test clerks. */
-  private[dicer] val DEFAULT_TEST_CLERK_BRANCH: String =
-    "dicer_customer_clerk_2024-09-04_14.57.01Z_master_164f18b3_1957847387"
-
-  /** Default branch name for test slicelets. */
-  private[dicer] val DEFAULT_TEST_SLICELET_BRANCH: String =
-    "dicer_customer_slicelet_2024-09-04_14.57.01Z_master_164f18b3_1957847387"
-
   /** Reads the value of the dicer_slicelet_slicekeyhandles_created_total metric for `target`. */
   def getSliceKeyHandlesCreatedMetric(target: Target): Double = {
     MetricUtils.getMetricValue(
@@ -369,6 +397,49 @@ object TestClientUtils {
         "targetInstanceId" -> target.getTargetInstanceIdLabel
       )
     )
+  }
+
+  /** Returns a [[Config]] with SSL conf keys set for test. */
+  private[client] def getSslConfig(
+      clientTlsFilePathsOpt: Option[TlsFilePaths],
+      serverTlsFilePathsOpt: Option[TlsFilePaths]): Config = {
+    val (clientKeystorePath, clientTruststorePath): (String, String) =
+      clientTlsFilePathsOpt match {
+        case Some(TlsFilePaths(keystorePath, truststorePath)) =>
+          (keystorePath, truststorePath)
+        case None =>
+          (TestTLSOptions.clientKeystorePath, TestTLSOptions.clientTruststorePath)
+      }
+    val (serverKeystorePath, serverTruststorePath): (String, String) =
+      serverTlsFilePathsOpt match {
+        case Some(TlsFilePaths(keystorePath, truststorePath)) =>
+          (keystorePath, truststorePath)
+        case None =>
+          (TestTLSOptions.serverKeystorePath, TestTLSOptions.serverTruststorePath)
+      }
+    Configs.parseMap(
+      "databricks.dicer.library.client.keystore" -> clientKeystorePath,
+      "databricks.dicer.library.client.truststore" -> clientTruststorePath,
+      "databricks.dicer.library.server.keystore" -> serverKeystorePath,
+      "databricks.dicer.library.server.truststore" -> serverTruststorePath
+    )
+  }
+
+  /**
+   * Returns TLS options that use the keystore and truststore at `tlsFilePathsOpt`, or None when no
+   * paths are given.
+   */
+  private[client] def buildTlsOptions(tlsFilePathsOpt: Option[TlsFilePaths]): Option[TLSOptions] = {
+    (tlsFilePathsOpt) match {
+      case (Some(TlsFilePaths(keystorePath, truststorePath))) =>
+        Some(
+          TLSOptions.builder
+            .addKeyManager(new File(keystorePath), new File(keystorePath))
+            .addTrustManager(new File(truststorePath))
+            .build()
+        )
+      case _ => None
+    }
   }
 
   /**
@@ -461,53 +532,19 @@ object TestClientUtils {
     }
   }
 
-  /** Returns a [[Config]] with SSL conf keys set for test. */
-  private[client] def getSslConfig(
-      clientTlsFilePathsOpt: Option[TlsFilePaths],
-      serverTlsFilePathsOpt: Option[TlsFilePaths]): Config = {
-    val (clientKeystorePath, clientTruststorePath) =
-      clientTlsFilePathsOpt match {
-        case Some(TlsFilePaths(keystorePath, truststorePath)) =>
-          (keystorePath, truststorePath)
-        case None =>
-          (TestTLSOptions.clientKeystorePath, TestTLSOptions.clientTruststorePath)
-      }
-    val (serverKeystorePath, serverTruststorePath) =
-      serverTlsFilePathsOpt match {
-        case Some(TlsFilePaths(keystorePath, truststorePath)) =>
-          (keystorePath, truststorePath)
-        case None =>
-          (TestTLSOptions.serverKeystorePath, TestTLSOptions.serverTruststorePath)
-      }
-    Configs.parseMap(
-      "databricks.dicer.library.client.keystore" -> clientKeystorePath,
-      "databricks.dicer.library.client.truststore" -> clientTruststorePath,
-      "databricks.dicer.library.server.keystore" -> serverKeystorePath,
-      "databricks.dicer.library.server.truststore" -> serverTruststorePath
-    )
-  }
-
-  private[client] def buildTlsOptions(tlsFilePathsOpt: Option[TlsFilePaths]): Option[TLSOptions] = {
-    (tlsFilePathsOpt) match {
-      case (Some(TlsFilePaths(keystorePath, truststorePath))) =>
-        Some(
-          TLSOptions.builder
-            .addKeyManager(new File(keystorePath), new File(keystorePath))
-            .addTrustManager(new File(truststorePath))
-            .build()
-        )
-      case _ => None
-    }
-  }
-
   /**
    * A fake [[BlockingReadinessProvider]] for testing that allows dynamically changing the readiness
    * status and optionally blocking the [[isReady]] call.
    */
   final class FakeBlockingReadinessProvider extends BlockingReadinessProvider {
+
+    /** Guards [[isPodReady]] and [[blockingPromiseOpt]]. */
     private val lock = new NonReentrantLock()
 
+    /** The readiness status returned by [[isReady]]. Initially false. */
     private var isPodReady: Boolean = false
+
+    /** When defined, [[isReady]] blocks until this promise completes. */
     private var blockingPromiseOpt: Option[Promise[Unit]] = None
 
     /** Used to block the [[isReady]] call until [[unblock]] is called. */
@@ -530,8 +567,10 @@ object TestClientUtils {
 
     /** Returns the current readiness status. The call will block until the source is unblocked. */
     override def isReady: Boolean = {
-      val promiseOpt = withLock(lock) { blockingPromiseOpt }
+      val promiseOpt: Option[Promise[Unit]] = withLock(lock) { blockingPromiseOpt }
 
+      // Release the lock while blocking so that `unblock()` can acquire it and complete the
+      // promise; holding it across the wait would deadlock.
       for (promise <- promiseOpt) {
         Await.result(promise.future, Duration.Inf)
       }

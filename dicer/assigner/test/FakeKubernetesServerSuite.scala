@@ -43,17 +43,27 @@ class FakeKubernetesServerSuite extends DatabricksTest with TestName {
       sec: SequentialExecutionContext,
       namespace: String,
       appName: String) {
+
+    /** Factory that creates [[informer]] against the fake server's API client. */
     private val informerFactory: SharedInformerFactory =
       new SharedInformerFactory(coreV1Api.getApiClient)
 
+    /** Pods reported through `onAdd`, in order. Guarded by `sec`. */
     private val added: mutable.ArrayBuffer[V1Pod] = mutable.ArrayBuffer.empty
 
+    /** New states of pods reported through `onUpdate`, in order. Guarded by `sec`. */
     private val modified: mutable.ArrayBuffer[V1Pod] = mutable.ArrayBuffer.empty
 
+    /** Pods reported through `onDelete`, in order. Guarded by `sec`. */
     private val deleted: mutable.ArrayBuffer[V1Pod] = mutable.ArrayBuffer.empty
 
+    /** Errors reported through the informer's exception handler, in order. Guarded by `sec`. */
     private val errors: mutable.ArrayBuffer[Throwable] = mutable.ArrayBuffer.empty
 
+    /**
+     * Informer watching the pods labeled `app=<appName>` in `namespace`. Does not report events
+     * until [[start]] is called.
+     */
     private val informer: SharedIndexInformer[V1Pod] = informerFactory.sharedIndexInformerFor(
       (params: CallGeneratorParams) => {
         coreV1Api.listNamespacedPodCall(

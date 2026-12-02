@@ -1,0 +1,10 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_library")
+
+rust_library(
+    name = "crypto",
+    testonly = True,
+    srcs = ["src/lib.rs"],
+    crate_name = "raf_testing_crypto",
+    visibility = ["//visibility:public"],
+    deps = ["@crates//:rustls"],
+)

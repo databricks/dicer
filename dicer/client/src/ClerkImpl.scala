@@ -23,6 +23,7 @@ import com.databricks.caching.util.{
   WhereAmIHelper
 }
 import com.google.protobuf.ByteString
+import com.databricks.conf.trusted.LocationConf
 import com.databricks.dicer.client.ClerkMetrics.ClerkFactoryContext
 import com.databricks.dicer.client.featurerollouts.DicerClientFeatureRolloutFlag
 import com.databricks.dicer.common.{
@@ -111,6 +112,7 @@ private[dicer] class ClerkImpl[Stub <: AnyRef] private (
   /** Callback methods for the Clerk. */
   private object ClerkWatchCallback extends ValueStreamCallback[Assignment](sec) {
 
+    @GuardedBy("sec")
     protected override def onSuccess(assignment: Assignment): Unit = {
       val previousAssignmentOpt: Option[Assignment] = clerkAssignmentCell.getLatestValueOpt.map(
         (clerkAssignment: ClerkAssignment) => clerkAssignment.assignment
@@ -293,6 +295,16 @@ private[dicer] object ClerkImpl {
    */
   private val lookupCache: SliceLookupCache = new SliceLookupCache()
 
+  /** Lock protecting [[nextClerkIndex]]. */
+  private val nextClerkIndexLock: ReentrantLock = new ReentrantLock()
+
+  /**
+   * Variable that keeps track of the index number of the next Clerk to be created. Primarily,
+   * for debugging purposes - can be used in subscriber name.
+   */
+  @GuardedBy("nextClerkIndexLock")
+  private var nextClerkIndex: Int = 0
+
   /**
    * Creates the internal implementation of a [[Clerk]]. See [[Clerk.create()]] for details on the
    * external-facing parameters.
@@ -372,9 +384,11 @@ private[dicer] object ClerkImpl {
       clerkIndex,
       factoryContext = "clerk",
       stubFactory,
-      reuseLookups = clerkConf.isFeatureRolloutFlagEnabled(
-        DicerClientFeatureRolloutFlag.CLERK_CACHING_FLAG_NAME,
-        targetBestEffortFullyQualified
+      lookupSource = LookupSource.ownConnection(
+        reuseLookups = clerkConf.isFeatureRolloutFlagEnabled(
+          DicerClientFeatureRolloutFlag.CLERK_CACHING_FLAG_NAME,
+          targetBestEffortFullyQualified
+        )
       )
     )
   }
@@ -408,9 +422,11 @@ private[dicer] object ClerkImpl {
       target,
       assignerAddress,
       factoryContext = "dataPlaneDirectClerk",
-      reuseLookups = clerkConf.isFeatureRolloutFlagEnabled(
-        DicerClientFeatureRolloutFlag.CLERK_CACHING_FLAG_NAME,
-        target
+      lookupSource = LookupSource.ownConnection(
+        reuseLookups = clerkConf.isFeatureRolloutFlagEnabled(
+          DicerClientFeatureRolloutFlag.CLERK_CACHING_FLAG_NAME,
+          target
+        )
       ),
       watchFromDataPlane = watchFromDataPlane,
       alternativeTargetOpt = alternativeTargetOpt,
@@ -427,6 +443,9 @@ private[dicer] object ClerkImpl {
    * @param secPoolOpt  If provided, the SEC pool to use for the clerk's async operations.
    *                    If None, a dedicated pool is created for this clerk.
    * @param protoLogger The shared proto logger.
+   * @param watchStubManager The manager the Clerk's [[SliceLookup]] watches through. A MultiClerk
+   *                         passes the same manager to every Clerk it creates, so all of them share
+   *                         its connections to the Assigner.
    */
   // TODO(<internal bug>): Remove once all internal-system and internal-system Clerks watch Slicelets.
   def createForMultiClerk[Stub <: AnyRef](
@@ -434,17 +453,17 @@ private[dicer] object ClerkImpl {
       protoLogger: DicerClientProtoLogger,
       clerkConf: ClerkConf,
       target: Target,
-      assignerAddress: WatchAddress,
-      stubFactory: ResourceAddress => Stub): ClerkImpl[Stub] = {
+      stubFactory: ResourceAddress => Stub,
+      watchStubManager: WatchStubManager): ClerkImpl[Stub] = {
     createDirectClerkInternal(
       secPoolOpt,
       sharedProtoLoggerOpt = Some(protoLogger),
       clerkConf,
       target,
-      assignerAddress,
+      assignerAddress = watchStubManager.watchAddress,
       factoryContext = "multiClerk",
       // MultiClerk doesn't support lookup reuse, as it can arbitrarily stop Clerks.
-      reuseLookups = false,
+      lookupSource = LookupSource.Shared(watchStubManager),
       watchFromDataPlane = true,
       alternativeTargetOpt = None,
       stubFactory
@@ -481,6 +500,15 @@ private[dicer] object ClerkImpl {
     val clerkIndex: Int = assignNextClerkIndex()
     val clerkDebugNamePrefix = s"C$clerkIndex-$targetBestEffortFullyQualified"
     val clerkDebugName = s"$clerkDebugNamePrefix-$podName-sharded-stub"
+
+    // This entry point is handed no ClerkConf, so read the branch from the process-wide
+    // LocationConf singleton, the same key the other entry points read through their ClerkConf.
+    // Every Clerk factory records build info.
+    Version.recordClientVersion(
+      targetBestEffortFullyQualified,
+      AssignmentMetricsSource.Clerk,
+      LocationConf.singleton.branch
+    )
 
     val config = InternalClientConfig(
       SliceLookupConfig(
@@ -523,9 +551,11 @@ private[dicer] object ClerkImpl {
       clerkIndex,
       factoryContext = "shardedStub",
       stubFactory = (resourceAddress: ResourceAddress) => resourceAddress,
-      reuseLookups = featureRolloutFlag.isEnabled(
-        DicerClientFeatureRolloutFlag.CLERK_CACHING_FLAG_NAME,
-        targetBestEffortFullyQualified
+      lookupSource = LookupSource.ownConnection(
+        reuseLookups = featureRolloutFlag.isEnabled(
+          DicerClientFeatureRolloutFlag.CLERK_CACHING_FLAG_NAME,
+          targetBestEffortFullyQualified
+        )
       )
     )
   }
@@ -549,6 +579,31 @@ private[dicer] object ClerkImpl {
     }
   }
 
+  /** Where a Clerk's [[SliceLookup]] comes from. */
+  private sealed trait LookupSource
+
+  private object LookupSource {
+
+    /** A new lookup that opens its own connection. */
+    case object Own extends LookupSource
+
+    /**
+     * A cached lookup with an equal configuration, or else a new one that opens its own connection
+     * and is then cached.
+     */
+    case object Cached extends LookupSource
+
+    /**
+     * A new lookup that watches through `watchStubManager`, which other Clerks share, so it opens
+     * no connection of its own. It is never cached, because the lookup cache key describes a
+     * lookup's own connection.
+     */
+    case class Shared(watchStubManager: WatchStubManager) extends LookupSource
+
+    /** Returns [[Cached]] if `reuseLookups`, else [[Own]]. */
+    def ownConnection(reuseLookups: Boolean): LookupSource = if (reuseLookups) Cached else Own
+  }
+
   /**
    * See specs for the external `Clerk.create` for details.
    *
@@ -559,9 +614,7 @@ private[dicer] object ClerkImpl {
    * @param secPoolOpt   If provided, the SEC pool to use for the clerk's async operations.
    *                     If None, a dedicated pool is created for this clerk.
    * @param protoLogger  The Clerk's proto logger.
-   * @param reuseLookups If true, the [[SliceLookup]] instance for the given config is
-   *                     reused from the cache. If false, a new [[SliceLookup]] instance
-   *                     is created.
+   * @param lookupSource Where the Clerk's [[SliceLookup]] comes from.
    */
   private def createInternal[Stub <: AnyRef](
       secPoolOpt: Option[SequentialExecutionContextPool],
@@ -570,7 +623,7 @@ private[dicer] object ClerkImpl {
       clerkIndex: Int,
       factoryContext: ClerkFactoryContext,
       stubFactory: ResourceAddress => Stub,
-      reuseLookups: Boolean): ClerkImpl[Stub] = {
+      lookupSource: LookupSource): ClerkImpl[Stub] = {
 
     val sliceLookupConfig: SliceLookupConfig = config.sliceLookupConfig
     val subscriberDebugName: String = config.subscriberDebugName
@@ -584,22 +637,33 @@ private[dicer] object ClerkImpl {
     // TODO(<internal bug>): Once lookup reuse is rolled out everywhere, we should be able to retire the
     // reuseLookups flag usage in tests and instead use different clientIds to instantiate distinct
     // Clerks/SliceLookups.
-    val lookup: SliceLookup = if (reuseLookups) {
-      // Important things to note when we get a "cache hit".
-      // 1. A hit generally indicates an error by the caller, as they should be creating Clerks
-      //    once per target and reusing them.
-      // 2. The lookup may already be started; calling `lookup.start()` later is a no-op in that
-      //    case.
-      // 3. The `subscriberDebugName` used by the lookup will not be the same as the one used for
-      //    this ClerkImpl, creating some mismatches in the logs and z-pages.
-      // 4. The SEC used by the lookup will not be the same as the one used for this ClerkImpl, so
-      //    ClerkImpl code must not depend on running in the same concurrency domain as the lookup.
-      lookupCache.getOrElseCreate(
-        config,
+    val lookup: SliceLookup = lookupSource match {
+      case LookupSource.Shared(watchStubManager: WatchStubManager) =>
+        SliceLookup.createUnstartedWithWatchStubManager(
+          sec,
+          sliceLookupConfig,
+          subscriberDebugName,
+          protoLogger,
+          serviceBuilderOpt = None,
+          watchStubManager
+        )
+      case LookupSource.Cached =>
+        // Important things to note when we get a "cache hit".
+        // 1. A hit generally indicates an error by the caller, as they should be creating Clerks
+        //    once per target and reusing them.
+        // 2. The lookup may already be started; calling `lookup.start()` later is a no-op in that
+        //    case.
+        // 3. The `subscriberDebugName` used by the lookup will not be the same as the one used
+        //    for this ClerkImpl, creating some mismatches in the logs and z-pages.
+        // 4. The SEC used by the lookup will not be the same as the one used for this ClerkImpl,
+        //    so ClerkImpl code must not depend on running in the same concurrency domain as the
+        //    lookup.
+        lookupCache.getOrElseCreate(
+          config,
+          createLookup(sec, config, protoLogger)
+        )
+      case LookupSource.Own =>
         createLookup(sec, config, protoLogger)
-      )
-    } else {
-      createLookup(sec, config, protoLogger)
     }
 
     val clerk = new ClerkImpl[Stub](
@@ -685,9 +749,7 @@ private[dicer] object ClerkImpl {
    * @param assignerAddress The address of the assigner to create the Clerk for.
    * @param factoryContext Identifies the entry point used to create this Clerk, surfaced as a
    *                        label on Clerk metrics.
-   * @param reuseLookups    If true, the [[SliceLookup]] instance for the given config is
-   *                        reused from the cache. If false, a new [[SliceLookup]] instance
-   *                        is created.
+   * @param lookupSource    Where the Clerk's [[SliceLookup]] comes from.
    * @param watchFromDataPlane Whether the watch is coming from a data-plane client. When false,
    *                           redirected watch addresses are contacted directly.
    * @param alternativeTargetOpt An optional AppTarget identity for `target`, used while migrating
@@ -704,7 +766,7 @@ private[dicer] object ClerkImpl {
       target: Target,
       assignerAddress: WatchAddress,
       factoryContext: ClerkFactoryContext,
-      reuseLookups: Boolean,
+      lookupSource: LookupSource,
       watchFromDataPlane: Boolean,
       alternativeTargetOpt: Option[AppTarget],
       stubFactory: ResourceAddress => Stub): ClerkImpl[Stub] = {
@@ -760,7 +822,7 @@ private[dicer] object ClerkImpl {
       clerkIndex,
       factoryContext,
       stubFactory,
-      reuseLookups
+      lookupSource
     )
   }
 
@@ -818,17 +880,6 @@ private[dicer] object ClerkImpl {
       clerkIndex
     }
   }
-
-  /** Lock protecting [[nextClerkIndex]]. */
-  private val nextClerkIndexLock: ReentrantLock = new ReentrantLock()
-
-  /**
-   * Variable that keeps track of the index number of the next Clerk to be created. Primarily,
-   * for debugging purposes - can be used in subscriber name.
-   */
-  @GuardedBy("nextClerkIndexLock")
-  private var nextClerkIndex: Int = 0
-
 }
 
 /**

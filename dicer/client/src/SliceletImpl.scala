@@ -20,12 +20,14 @@ import com.databricks.caching.util.InstantiationTracker.{
 import com.databricks.caching.util.Lock.withLock
 import com.databricks.caching.util.{
   AlertOwnerTeam,
+  CachingErrorCode,
   Cancellable,
   GenericRpcServiceBuilder,
   InstantiationTracker,
   PrefixLogger,
   RealtimeTypedClock,
   SequentialExecutionContext,
+  Severity,
   UnixTimeVersion,
   ValueStreamCallback,
   WatchValueCell,
@@ -37,10 +39,10 @@ import com.databricks.common.util.ShutdownHookManager
 import com.databricks.dicer.client.featurerollouts.DicerClientFeatureRolloutFlag
 import com.databricks.dicer.common.WatchServerHelper.WATCH_RPC_TIMEOUT
 import com.databricks.dicer.common.{
-  AppIdentifier,
   Assignment,
   AssignmentMetricsSource,
   ClientType,
+  DicerAppIdentifier,
   Generation,
   SliceSetImpl,
   SliceletData,
@@ -218,7 +220,7 @@ private[dicer] class SliceletImpl private (
     val latestSliceletAssignment: SliceletAssignment = lookup.latestSliceletAssignment
     latestSliceletAssignment.assignmentOpt match {
       case Some(latestAssignment: Assignment) =>
-        val generationNumberOpt =
+        val generationNumberOpt: Option[UnixTimeVersion] =
           latestSliceletAssignment.subsliceAnnotationsMap.continuouslyAssignedGeneration(key)
         generationNumberOpt match {
           case Some(generationNumber: UnixTimeVersion) =>
@@ -313,6 +315,19 @@ private[dicer] object SliceletImpl {
   private val logger = PrefixLogger.create(this.getClass, "")
 
   /**
+   * Maximum number of CDF points a Slicelet reports across all its assigned Slices per load report,
+   * split across Slices. Only relevant when distribution reporting is enabled. See
+   * <internal link>.
+   */
+  private val LOAD_DISTRIBUTION_CDF_POINT_BUDGET_PER_SLICELET: Int = 100
+
+  /**
+   * Maximum key length in bytes recorded in load distributions and top keys. Longer keys are
+   * omitted from both, but still count toward their Slice's total load.
+   */
+  private val SLICELET_LOAD_DISTRIBUTION_MAX_KEY_LENGTH_BYTES: Int = 64
+
+  /**
    * Used to enforce that only a single `SliceletImpl` instance is created per process, except in
    * unit tests.
    */
@@ -391,8 +406,8 @@ private[dicer] object SliceletImpl {
     // TODO(<internal bug>): Remove the alternative target once all client-side callsites use AppTarget.
     val alternativeTargetOpt: Option[AppTarget] =
       try {
-        AppIdentifier.getFromEnv match {
-          case Some(appIdentifier: AppIdentifier) =>
+        DicerAppIdentifier.getFromEnv match {
+          case Some(appIdentifier: DicerAppIdentifier) =>
             Target.createAppTarget(target.name, appIdentifier.instanceId) match {
               case appTarget: AppTarget => Some(appTarget)
               // $COVERAGE-OFF$: createAppTarget always returns an AppTarget, so this is
@@ -476,12 +491,26 @@ private[dicer] object SliceletImpl {
 
     // Accumulates load observed by this Slicelet.
     val metrics = new SliceletMetrics(target)
+    val loadDistributionReportingEnabled: Boolean = sliceletConf.isFeatureRolloutFlagEnabled(
+      DicerClientFeatureRolloutFlag.SLICELET_LOAD_DISTRIBUTION_REPORT_FLAG_NAME,
+      target
+    )
+    val (loadDistributionCdfPointBudget, maxKeyLengthBytes): (Int, Int) =
+      if (loadDistributionReportingEnabled) {
+        (
+          LOAD_DISTRIBUTION_CDF_POINT_BUDGET_PER_SLICELET,
+          SLICELET_LOAD_DISTRIBUTION_MAX_KEY_LENGTH_BYTES
+        )
+      } else {
+        // Preserve existing top-key reporting until the distribution rollout is enabled.
+        (0, Int.MaxValue)
+      }
     val loadAccumulator = new SliceletLoadAccumulator(
       sec.getClock,
       target,
       metrics,
-      cdfPointBudget = 0,
-      maxKeyLengthBytes = Int.MaxValue
+      loadDistributionCdfPointBudget,
+      maxKeyLengthBytes = maxKeyLengthBytes
     )
     val keyCardinalityEstimator = new SliceletKeyCardinalityEstimator(sec.getClock)
     val lookup =
@@ -499,7 +528,7 @@ private[dicer] object SliceletImpl {
       )
 
     // Create the server, which will be started in start().
-    val server = WatchServerHelper.createWatchServer(
+    val server: DatabricksServerWrapper = WatchServerHelper.createWatchServer(
       sliceletConf,
       sliceletConf.dicerSliceletRpcPort,
       // Never enable <internal link> for the Slicelet's watch server, as it is not the primary
@@ -648,7 +677,7 @@ private[dicer] object SliceletImpl {
     // 123.foo.xyz, we will use the full hostname - that is ok since such names are not seen
     // typically in production and this is for debugging only).
     val dottedHostPattern: Regex = raw"([A-Za-z][^.]*)[.].*".r
-    val resourceName = hostName match {
+    val resourceName: String = hostName match {
       case dottedHostPattern(firstPart) => firstPart
       case _ => hostName
     }
@@ -665,7 +694,7 @@ private[dicer] trait BlockingReadinessProvider {
   def isReady: Boolean
 }
 
-/** Uses PSM's cached readiness, including its startup gate. */
+/** Uses ProbeStatusManager's cached readiness, including its startup gate. */
 private[dicer] object RealBlockingReadinessProvider extends BlockingReadinessProvider {
   override def isReady: Boolean = ProbeStatusManager.isReady
 }
@@ -895,13 +924,14 @@ private[client] final class SliceletSliceLookup(
    * the load it is handling. The Slicelet's current state is selected and included in the
    * [[SliceletData]].
    */
+  @GuardedBy("sec")
   private def createSliceletData(): SliceletData = {
     sec.assertCurrentContext()
 
     val squid: Squid = squidOrThrowIfUnstarted()
-    val (attributedLoads, unattributedLoad): (
+    val (attributedLoads, unattributedLoadOpt): (
         Vector[SliceletData.SliceLoad],
-        SliceletData.SliceLoad) = loadAccumulator.readLoad()
+        Option[SliceletData.SliceLoad]) = readLoad()
 
     val stateP: SliceletDataP.State = StateEnum.toProto(state)
     metrics.onHeartbeat(stateP)
@@ -911,9 +941,34 @@ private[client] final class SliceletSliceLookup(
       SliceletState.fromProto(stateP, sliceLookupConfig.target),
       kubernetesNamespace,
       attributedLoads,
-      Some(unattributedLoad),
+      unattributedLoadOpt,
       Some(keyCardinalityEstimator.recent())
     )
+  }
+
+  /**
+   * Returns the attributed and unattributed load from [[loadAccumulator]], or no load if reading it
+   * fails.
+   */
+  private def readLoad(): (Vector[SliceletData.SliceLoad], Option[SliceletData.SliceLoad]) = {
+    sec.assertCurrentContext()
+    try {
+      val (attributedLoads, unattributedLoad): (
+          Vector[SliceletData.SliceLoad],
+          SliceletData.SliceLoad) = loadAccumulator.readLoad()
+      (attributedLoads, Some(unattributedLoad))
+    } catch {
+      case NonFatal(e: Throwable) =>
+        // The caller runs inside the watch loop, so an exception here would stop all future
+        // heartbeats. Missing load only degrades load balancing, so send the heartbeat without it.
+        logger.alert(
+          Severity.DEGRADED,
+          CachingErrorCode.SLICELET_LOAD_ACCUMULATOR_UNEXPECTED_ERROR,
+          s"Failed to read load: $e",
+          every = 30.seconds
+        )
+        (Vector.empty, None)
+    }
   }
 
   object forTest {
@@ -1033,7 +1088,7 @@ private[dicer] final class SliceKeyHandleImpl private[client] (
    *    restarts. For more details see the comment for LOOSE_INCARNATION in Generation.scala.
    */
   def isAssignedContinuously: Boolean = {
-    val assignedSince = slicelet.getContinuouslyAssignedGeneration(key)
+    val assignedSince: Generation = slicelet.getContinuouslyAssignedGeneration(key)
     if (assignedSince == Generation.EMPTY) {
       return false
     }

@@ -1,16 +1,19 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use derive_more::Display;
 use prometheus_client::encoding::{EncodeLabelSet, EncodeLabelValue, LabelValueEncoder};
 use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::Histogram;
 use prost::Message;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use tonic::{Request, Response, Status};
+use tonic::Status;
 use caching_rust_util::prefix_logger::PrefixLogger;
 use caching_rust_util::sequential_executor::SequentialExecutor;
 use caching_rust_util::watch_cell::{self, WatchCell};
@@ -21,12 +24,7 @@ use caching_rust_util::{
     prefix_info,
     Clock,
 };
-use dicer_common_proto_common_proto::dicer::assignment_service_server::AssignmentService;
-use dicer_common_proto_common_proto::dicer::{
-    ClientRequestP,
-    ClientResponseP,
-    SyncAssignmentStateP,
-};
+use dicer_common_proto_common_proto::dicer::{ClientResponseP, SyncAssignmentStateP};
 use dicer_rust_external_types::target::{
     get_target_cluster,
     target_variant,
@@ -48,6 +46,7 @@ use crate::{
     ClientRequest,
     ClientResponse,
     ClientType,
+    DiffAssignment,
     Generation,
     MetricsKey,
     RecentSubscribersTracker,
@@ -58,6 +57,8 @@ use crate::{
     TargetMetricLabels,
 };
 
+// The Scala and Rust subscriber handlers implement the same logic, including metric label values
+// such as `UNKNOWN_SENDER_CLUSTER_URI`. The pairing therefore covers the whole handler.
 /// Minimum time after a subscriber last watched that it remains in the active Clerks or Slicelets
 /// collection. We expect subscriber entries to be cleared up within twice this interval in the
 /// general case.
@@ -121,6 +122,12 @@ histogram!(
     SerializedAssignmentSizeMetricLabels
 );
 
+gauge!(
+    DICER_LAST_SERIALIZED_ASSIGNMENT_SIZE_BYTES,
+    "Size in bytes of the last serialized assignment state proto distributed by SubscriberHandler",
+    SerializedAssignmentSizeMetricLabels
+);
+
 histogram!(
     DICER_CLIENT_RESPONSE_SIZE_BYTES_HISTOGRAM,
     "Size of ClientResponseP protos distributed by SubscriberHandler in bytes",
@@ -170,6 +177,9 @@ pub struct SubscriberHandler {
     /// Cached metric child for serialized assignment size histogram.
     serialized_assignment_size_histogram: Histogram,
 
+    /// Cached metric child for the last serialized assignment size gauge.
+    last_serialized_assignment_size_gauge: Gauge,
+
     /// The target this handler serves.
     target: Target,
 
@@ -215,6 +225,8 @@ impl SubscriberHandler {
             DICER_CLIENT_RESPONSE_SIZE_BYTES_HISTOGRAM.get_or_create_owned(&size_labels);
         let serialized_assignment_size_histogram: Histogram =
             DICER_SERIALIZED_ASSIGNMENT_SIZE_BYTES_HISTOGRAM.get_or_create_owned(&size_labels);
+        let last_serialized_assignment_size_gauge: Gauge =
+            DICER_LAST_SERIALIZED_ASSIGNMENT_SIZE_BYTES.get_or_create_owned(&size_labels);
 
         let logger = PrefixLogger::new("SubscriberHandler", format!("{target:?}"));
         let inner = Inner {
@@ -237,6 +249,7 @@ impl SubscriberHandler {
             load_shed_counter,
             client_response_size_histogram,
             serialized_assignment_size_histogram,
+            last_serialized_assignment_size_gauge,
             target,
             logger,
         }
@@ -268,7 +281,7 @@ impl SubscriberHandler {
     ///  - the current known generation, if timeout occurs first.
     pub async fn handle_watch<A: AssignmentCellValue>(
         &self,
-        request: ClientRequest,
+        request: Arc<ClientRequest>,
         assignment_cell: WatchCell<A>,
     ) -> Result<ClientResponseP, Status> {
         // Explicitly capture start time before calling into the sequential executor, because the
@@ -276,7 +289,7 @@ impl SubscriberHandler {
         let start_time: Instant = self.executor.clock().instant();
 
         // Track this client in recent-subscribers collection and update metrics.
-        let (request, processing_timeout): (ClientRequest, Duration) = self
+        let (request, processing_timeout): (Arc<ClientRequest>, Duration) = self
             .executor
             .call(|_executor, inner| {
                 inner.update_watch_metrics(&request);
@@ -301,7 +314,7 @@ impl SubscriberHandler {
                 Ok((request, processing_timeout))
             })
             .await?;
-        let response_proto = self
+        let response_proto: ClientResponseP = self
             .reply_from_cell(start_time, request, assignment_cell, processing_timeout)
             .await?;
 
@@ -339,6 +352,17 @@ impl SubscriberHandler {
                 (slicelet_data, clerk_data)
             })
             .await
+    }
+
+    /// TEST-ONLY: Schedules a task on the executor that blocks until explicitly unblocked.
+    pub fn block_executor_for_test(&self) -> ExecutorBlockerForTest {
+        let (unblock_tx, unblock_rx) = std::sync::mpsc::sync_channel::<()>(0);
+
+        self.executor.execute(move |_executor, _inner| {
+            let _ = unblock_rx.recv();
+        });
+
+        ExecutorBlockerForTest { unblock_tx }
     }
 
     /// The timeout on the server side so that the Watch RPC is "returned" rather than timed out. We
@@ -401,11 +425,11 @@ impl SubscriberHandler {
     async fn reply_from_cell<A: AssignmentCellValue>(
         &self,
         start_time: Instant,
-        request: ClientRequest,
+        request: Arc<ClientRequest>,
         assignment_cell: WatchCell<A>,
         processing_timeout: Duration,
     ) -> Result<ClientResponseP, Status> {
-        let clock = self.executor.clock().clone();
+        let clock: Clock = self.executor.clock().clone();
 
         // Schedule a timeout to race against the assignment's change. Ensure we apply the timeout
         // from `start_time` rather than the current time, since the sequential executor may have a
@@ -413,24 +437,29 @@ impl SubscriberHandler {
         // respond to the client in time.
         let elapsed: Duration = clock.instant().saturating_duration_since(start_time);
         let remaining_timeout: Duration = processing_timeout.saturating_sub(elapsed);
-        let remaining_processing_timeout_future = clock.sleep_with_reason(
-            remaining_timeout,
-            format!("subscriber_handler_processing_timeout_{:?}", request.target()),
-        );
+        let remaining_processing_timeout_future: Pin<Box<dyn Future<Output = ()> + Send>> = clock
+            .sleep_with_reason(
+                remaining_timeout,
+                format!("subscriber_handler_processing_timeout_{:?}", request.target()),
+            );
 
         let remote_server_known_generation: Generation =
             request.sync_assignment_state().known_generation();
         let supports_serialized_assignment: bool = request.supports_serialized_assignment();
-        let load_shed_counter = self.load_shed_counter.clone();
-        let serialized_assignment_size_histogram =
+        let load_shed_counter: Counter = self.load_shed_counter.clone();
+        let serialized_assignment_size_histogram: Histogram =
             self.serialized_assignment_size_histogram.clone();
+        let last_serialized_assignment_size_gauge: Gauge =
+            self.last_serialized_assignment_size_gauge.clone();
 
         tokio::select! {
             biased; // Prefer the completed future over the sleep.
 
             _ = assignment_cell.changed_since(remote_server_known_generation) => {
                 // Assignment changed within timeout. Return the updated assignment.
-                let assignment_value: watch_cell::Ref<A> = assignment_cell.get();
+                // Convert to an owned `Arc`. The value is moved into a task that runs on the
+                // executor and is awaited below, so a `Ref` would be held that long.
+                let assignment_value: Arc<A> = assignment_cell.get().into_arc();
 
                 let sync_state_p: SyncAssignmentStateP = self.executor.call(
                     move |_executor, inner| -> Result<SyncAssignmentStateP, Status> {
@@ -481,8 +510,11 @@ impl SubscriberHandler {
                                     } else {
                                         cached_state.sync_assignment_state_p.clone()
                                     };
+                                let assignment_size_bytes: usize = full_state_p.encoded_len();
                                 serialized_assignment_size_histogram
-                                    .observe(full_state_p.encoded_len() as f64);
+                                    .observe(assignment_size_bytes as f64);
+                                last_serialized_assignment_size_gauge
+                                    .set(assignment_size_bytes as i64);
                                 Ok(full_state_p)
                             }
                             _ => {
@@ -531,7 +563,7 @@ impl SubscriberHandler {
     /// Records the size of a watch response being distributed to a client, and alerts if the
     /// response is near or exceeding the content length limit clients enforce.
     fn record_response_size(&self, response_proto: &ClientResponseP) {
-        let response_size_bytes = response_proto.encoded_len();
+        let response_size_bytes: usize = response_proto.encoded_len();
         self.client_response_size_histogram
             .observe(response_size_bytes as f64);
 
@@ -575,9 +607,11 @@ impl CachedSyncAssignmentState {
     /// cache full assignments (diffed from [`Generation::EMPTY`]), not partial diffs. Revisit this
     /// if the cache logic needs to support partial assignments.
     fn from_assignment(assignment: &Assignment) -> Result<Self, Status> {
-        let diff_assignment = assignment.to_diff(Generation::EMPTY)?;
-        let (sync_assignment_state_p, sync_serialized_assignment_state_p) =
-            SyncAssignmentState::known_assignment_to_cached_protos(diff_assignment);
+        let diff_assignment: DiffAssignment = assignment.to_diff(Generation::EMPTY)?;
+        let (sync_assignment_state_p, sync_serialized_assignment_state_p): (
+            SyncAssignmentStateP,
+            SyncAssignmentStateP,
+        ) = SyncAssignmentState::known_assignment_to_cached_protos(diff_assignment);
         Ok(Self {
             sync_assignment_state_p,
             sync_serialized_assignment_state_p,
@@ -626,7 +660,7 @@ impl Inner {
             .inc();
 
         // Extract subscriber info from the request.
-        let subscriber_info = match request.subscriber_data() {
+        let subscriber_info: SubscriberInfo = match request.subscriber_data() {
             SubscriberData::Slicelet(slicelet_data) => SubscriberInfo::SliceletInfo {
                 version: request.version(),
                 address: slicelet_data
@@ -748,7 +782,7 @@ impl Inner {
             .collect();
 
         // Use swap to replace the old set with the new one without cloning
-        let mut new_metrics = current_metrics;
+        let mut new_metrics: HashSet<MetricsKey> = current_metrics;
         std::mem::swap(&mut self.last_published_metrics, &mut new_metrics);
 
         // Iterate over keys to remove their gauges
@@ -778,43 +812,6 @@ impl Drop for Inner {
     }
 }
 
-/// The implementation of `AssignmentService` for Slicelets.
-///
-/// This server handles watch requests from Clerks, allowing them to discover the latest
-/// assignment information from this Slicelet.
-pub struct SliceletAssignmentServer<A: AssignmentCellValue> {
-    subscriber_handler: Arc<SubscriberHandler>,
-    assignment_cell: WatchCell<A>,
-}
-
-impl<A: AssignmentCellValue> SliceletAssignmentServer<A> {
-    pub fn new(subscriber_handler: Arc<SubscriberHandler>, assignment_cell: WatchCell<A>) -> Self {
-        Self {
-            subscriber_handler,
-            assignment_cell,
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl<A: AssignmentCellValue> AssignmentService for SliceletAssignmentServer<A> {
-    async fn watch(
-        &self,
-        request: Request<ClientRequestP>,
-    ) -> Result<Response<ClientResponseP>, Status> {
-        // Convert the proto request to our internal ClientRequest type.
-        let proto_request: ClientRequestP = request.into_inner();
-        let client_request: ClientRequest = ClientRequest::from_proto(&proto_request)?;
-
-        // Delegate to SubscriberHandler's business logic.
-        let response_proto: ClientResponseP = self
-            .subscriber_handler
-            .handle_watch(client_request, self.assignment_cell.clone())
-            .await?;
-
-        Ok(Response::new(response_proto))
-    }
-}
 /// Prometheus labels for metrics that are broken down by watch request attributes.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 #[allow(non_snake_case)]
@@ -851,12 +848,13 @@ impl WatchRequestMetricLabels {
         let request_target: &Target = client_request.target();
         let handler_target_label = TargetMetricLabels::from_target(handler_target);
         let request_target_label = TargetMetricLabels::from_target(request_target);
-        let matched_name_label_value = if handler_target.name() == request_target.name() {
-            "true"
-        } else {
-            "false"
-        };
-        let matched_cluster_label_value =
+        let matched_name_label_value: &'static str =
+            if handler_target.name() == request_target.name() {
+                "true"
+            } else {
+                "false"
+            };
+        let matched_cluster_label_value: &'static str =
             match (target_variant(handler_target), target_variant(request_target)) {
                 (TargetVariant::Kubernetes(_), TargetVariant::Kubernetes(_)) => {
                     // For KubernetesTargets, compare just the cluster field (not the entire struct)
@@ -877,7 +875,7 @@ impl WatchRequestMetricLabels {
                 }
                 _ => "false",
             };
-        let matched_instance_id_label_value =
+        let matched_instance_id_label_value: &'static str =
             match (target_variant(handler_target), target_variant(request_target)) {
                 (TargetVariant::Kubernetes(_), TargetVariant::Kubernetes(_)) => {
                     // If both Targets are KubernetesTargets and they are equal, set the "matchedInstanceId"
@@ -1006,18 +1004,5 @@ impl ExecutorBlockerForTest {
     /// Unblocks the executor, allowing queued tasks to proceed.
     pub fn unblock(self) {
         let _ = self.unblock_tx.send(());
-    }
-}
-
-impl SubscriberHandler {
-    /// TEST-ONLY: Schedules a task on the executor that blocks until explicitly unblocked.
-    pub fn block_executor_for_test(&self) -> ExecutorBlockerForTest {
-        let (unblock_tx, unblock_rx) = std::sync::mpsc::sync_channel::<()>(0);
-
-        self.executor.execute(move |_executor, _inner| {
-            let _ = unblock_rx.recv();
-        });
-
-        ExecutorBlockerForTest { unblock_tx }
     }
 }

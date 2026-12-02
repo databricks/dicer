@@ -11,7 +11,10 @@ import com.databricks.testing.DatabricksTest
 import com.databricks.dicer.common.test.SliceSetTestDataP
 import com.databricks.dicer.common.test.SliceSetTestDataP.CanonicalizationTestCaseP
 
+/** Tests for [[SliceSetImpl]] construction, canonicalization, containment and diff. */
 class SliceSetSuite extends DatabricksTest {
+
+  /** Shared [[SliceSetImpl]] canonicalization cases, from slice_set_test_data.textproto. */
   private val TEST_DATA: SliceSetTestDataP = TestUtils.loadTestData[SliceSetTestDataP](
     "dicer/common/test/data/slice_set_test_data.textproto"
   )

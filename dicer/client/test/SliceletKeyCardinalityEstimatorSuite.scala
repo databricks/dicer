@@ -5,6 +5,7 @@ import com.google.protobuf.ByteString
 import com.databricks.dicer.external.SliceKey
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[SliceletKeyCardinalityEstimator]]. */
 class SliceletKeyCardinalityEstimatorSuite extends DatabricksTest {
   test("thread safety") {
     // Test plan: verify that interacting with the SliceletKeyCardinalityEstimator from multiple
@@ -20,7 +21,7 @@ class SliceletKeyCardinalityEstimatorSuite extends DatabricksTest {
       .map(threadIdx => {
         (0 until N_KEYS_PER_THREAD).iterator
           .map(i => {
-            val id = (threadIdx.toLong << 48) | i
+            val id: Long = (threadIdx.toLong << 48) | i
             SliceKey.fromRawBytes(ByteString.copyFrom(BigInt(id.toLong).toByteArray))
           })
           .toArray
@@ -29,7 +30,7 @@ class SliceletKeyCardinalityEstimatorSuite extends DatabricksTest {
 
     val threads: Vector[Thread] = (0 until N_THREADS).toVector.map { threadIdx =>
       val thread = new Thread(() => {
-        val threadKeys = keys(threadIdx)
+        val threadKeys: Array[SliceKey] = keys(threadIdx)
         for (key: SliceKey <- threadKeys) {
           estimator.add(key)
         }

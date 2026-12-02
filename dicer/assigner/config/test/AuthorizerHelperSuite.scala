@@ -21,7 +21,7 @@ class AuthorizerHelperSuite extends DatabricksTest {
   test("AuthorizerHelper.DEFAULT_AUTHORIZER is a no-op authorizer") {
     // Test plan: Verify that the default authorizer never rejects. Do this by passing a Kubernetes
     // target and no headers, and asserting no exception is thrown.
-    AuthorizerHelper.DEFAULT_AUTHORIZER.checkAuthorized(
+    AuthorizerHelper.DEFAULT_AUTHORIZER.checkWatchAuthorization(
       target = Target("kubernetes-target"),
       rpcContext = JettyTestRPCContext.builder().build(),
       clientType = ClientType.Slicelet,

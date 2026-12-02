@@ -8,11 +8,16 @@ import com.databricks.conf.trusted.RPCPortConf
 import com.databricks.rpc.tls.TLSOptions
 import com.databricks.testing.DatabricksTest
 
+/** Tests for the [[ClerkConf]] and [[DicerClientConf]] accessors. */
 class ConfSuite extends DatabricksTest {
+
+  /** Assigner RPC port configured in the confs under test. */
   private val FAKE_ASSIGNER_PORT = 80
 
+  /** Slicelet watch RPC port configured in the confs under test. */
   private val FAKE_SLICELET_PORT = 86
 
+  /** Client UUID configured in the confs under test. */
   private val FAKE_CLIENT_UUID: String = "00000000-0000-0000-0000-000000000002"
 
   /**

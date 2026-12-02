@@ -17,10 +17,11 @@ import com.databricks.testing.DatabricksTest
 import com.databricks.dicer.common.SliceKeyHelper.RichSliceKey
 import com.databricks.dicer.common.test.SliceKeyTestDataP.ToStringTestCaseP
 
+/**
+ * Tests for [[SliceKey]] ordering, equality, rendering and fingerprint builders. Since SliceKey
+ * mostly encapsulates Bytes, the Bytes methods are not retested here; the tests focus on end keys.
+ */
 class SliceKeySuite extends DatabricksTest {
-  // Since SliceKey mostly encapsulates Bytes, we do not retest the Bytes methods via SliceKey.
-  // In that sense, these tests are somewhat more glass box. For SliceKey, we mostly test the end
-  // keys.
 
   /** Converts a sequence of int32 values from proto to a ByteString. */
   private def intsToBytes(ints: Seq[Int]): ByteString = {

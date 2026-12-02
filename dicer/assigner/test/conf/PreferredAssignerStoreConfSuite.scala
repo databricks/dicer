@@ -10,15 +10,24 @@ import com.databricks.dicer.common.Incarnation
 import com.databricks.rpc.DatabricksObjectMapper
 import com.databricks.testing.DatabricksTest
 
+/**
+ * Tests that [[Assigner]] creates the preferred assigner store and driver correctly from
+ * [[DicerAssignerConf]].
+ */
 class PreferredAssignerStoreConfSuite extends DatabricksTest {
 
-  // A list of etcd endpoints to use for testing.
+  /** A list of etcd endpoints to use for testing. */
   private val ETCD_ENDPOINTS: Seq[String] = Seq(
     "http://dicer-etcd-service.test-env-test.svc.cluster.local:2379"
   )
 
+  /** Preferred assigner store incarnation used in every generated config. */
   private val STORE_INCARNATION: Incarnation = Incarnation(4)
 
+  /**
+   * Returns a config map that sets the preferred assigner mode, store incarnation and etcd
+   * endpoints to the given values.
+   */
   private def generateConfigMap(
       preferredAssignerEnabled: Boolean,
       preferredAssignerStoreIncarnation: Incarnation,

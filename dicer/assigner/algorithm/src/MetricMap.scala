@@ -197,7 +197,7 @@ sealed abstract class MetricMap[E <: MetricMap.Entry] private[algorithm] (
            * the value returned by [[getNextEntry]]. Note that nextIndex cannot be -1 because
            * sliceMap covers the full keyspace.
            */
-          private var nextIndex =
+          private var nextIndex: Int =
             SliceMap.findIndexInOrderedDisjointEntries(
               sliceMap.entries,
               subRangeSlice.lowInclusive,
@@ -327,7 +327,7 @@ sealed abstract class MetricMap[E <: MetricMap.Entry] private[algorithm] (
 object MetricMap {
 
   /** Function returning the Slice from a [[MetricMap]] entry. */
-  private[algorithm] val ENTRY_SLICE_ACCESSOR = (entry: Entry) => entry.slice
+  private[algorithm] val ENTRY_SLICE_ACCESSOR: Entry => Slice = (entry: Entry) => entry.slice
 
   /**
    * Divides the full [[SliceKey]] space into `sliceCount` slices of equal "width", where width
@@ -482,7 +482,7 @@ object MetricMap {
       // Track the remaining part of `entry`, along with the non-key value.
       var remainingEntry: E = entry
 
-      val iterator = keyValues.iterator
+      val iterator: Iterator[(SliceKey, Double)] = keyValues.iterator
       while (iterator.hasNext) {
         val (key, keyValue): (SliceKey, Double) = iterator.next()
         require(remainingEntry.slice.contains(key), s"$key must be in ${entry.slice}")
@@ -666,8 +666,8 @@ object MetricMap {
    * (comparable) numbers.
    */
   private def getMaxLengthOfSliceBounds(slice: Slice): Int = {
-    val lowLength = SliceKeyMath.byteLength(slice.lowInclusive)
-    val highLength = SliceKeyMath.byteLength(slice.highExclusive)
+    val lowLength: Int = SliceKeyMath.byteLength(slice.lowInclusive)
+    val highLength: Int = SliceKeyMath.byteLength(slice.highExclusive)
     lowLength.max(highLength)
   }
 }

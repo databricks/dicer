@@ -1,6 +1,8 @@
 use std::sync::LazyLock;
 
 use caching_rust_util_testing::parse_test_data;
+// Re-export the slice_key_segmented_fingerprint_builder_test_data_p module for use in tests.
+pub use dicer_common_test_proto_test_data_proto::dicer::test::slice_key_segmented_fingerprint_builder_test_data_p;
 // Re-export the slice_key_test_data_p module for use in tests.
 pub use dicer_common_test_proto_test_data_proto::dicer::test::slice_key_test_data_p;
 use dicer_common_test_proto_test_data_proto::dicer::test::{
@@ -14,6 +16,7 @@ use dicer_common_test_proto_test_data_proto::dicer::test::{
     ResourceAddressTestDataP,
     ShouldServeRequestTargetTestDataP,
     SliceAssignmentTestDataP,
+    SliceKeySegmentedFingerprintBuilderTestDataP,
     SliceKeyTestDataP,
     SliceLoadTestDataP,
     SliceMapTestDataP,
@@ -174,6 +177,15 @@ pub static SLICELET_LOAD_ACCUMULATOR_DISTRIBUTION_TEST_DATA: LazyLock<
 pub static SLICE_KEY_TEST_DATA: LazyLock<SliceKeyTestDataP> = LazyLock::new(|| {
     parse_test_data::<buffa_test_data::SliceKeyTestDataP, _>(
         "dicer/common/test/data/slice_key_test_data.textproto",
+    )
+});
+
+/// Test data for SliceKeySegmentedFingerprintBuilder suites.
+pub static SLICE_KEY_SEGMENTED_FINGERPRINT_BUILDER_TEST_DATA: LazyLock<
+    SliceKeySegmentedFingerprintBuilderTestDataP,
+> = LazyLock::new(|| {
+    parse_test_data::<buffa_test_data::SliceKeySegmentedFingerprintBuilderTestDataP, _>(
+        "dicer/common/test/data/slice_key_segmented_fingerprint_builder_test_data.textproto",
     )
 });
 

@@ -11,7 +11,13 @@ import scala.concurrent.duration._
 import scala.util.Random
 
 import com.databricks.api.proto.dicer.common.ClientResponseP
-import com.databricks.caching.util.{FakeSequentialExecutionContext, Lock, MetricUtils, TestUtils}
+import com.databricks.caching.util.{
+  AssertionWaiter,
+  FakeSequentialExecutionContext,
+  Lock,
+  MetricUtils,
+  TestUtils
+}
 import com.databricks.caching.util.TestUtils.assertThrow
 import com.databricks.dicer.common.Assignment.AssignmentValueCell
 import com.databricks.dicer.common.SubscriberHandler.Location
@@ -44,6 +50,7 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
       cell: AssignmentValueCell)
       extends SubscriberHandlerHarness {
 
+    /** Guards [[unblockPromise]] against concurrent block/unblock calls from test threads. */
     private val lock = new ReentrantLock()
 
     /** Holds the promise used to block the handler's SEC. */
@@ -90,7 +97,6 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
         unblockPromise.getOrElse(throw new IllegalStateException("Executor is not blocked"))
       unblockPromise = None
       promise.success(())
-      drainSec()
     }
 
     override def cancel(): Unit = {
@@ -99,15 +105,6 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
 
     /** Blocks until all pending commands on [[sec]] have drained. */
     private def drainSec(): Unit = TestUtils.awaitResult(sec.call {}, Duration.Inf)
-
-    /** Creates a dummy RPC for use in tests. */
-    private def createRPCContext(): RPCContext = {
-      JettyTestRPCContext
-        .builder()
-        .method("POST")
-        .uri("/")
-        .build()
-    }
   }
 
   override protected def createDriver(
@@ -122,7 +119,7 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
       getSuggestedClerkRpcTimeoutFn = () => TIMEOUT,
       suggestedSliceletRpcTimeout = TIMEOUT,
       handlerLocation,
-      maxSubscribersPromptedForAssignmentRecovery = 0,
+      assignmentRequestsPerSecond = Long.MaxValue,
       random = random
     )
     new ScalaDriver(sec, handler, cell)
@@ -131,7 +128,8 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
   override protected def readPrometheusMetric(
       metricName: String,
       labels: Vector[(String, String)]): Double = {
-    MetricUtils.getMetricValue(CollectorRegistry.defaultRegistry, metricName, labels.toMap)
+    // Shared tests read totals across response types when that label is not specified.
+    MetricUtils.getMetricValuesSum(CollectorRegistry.defaultRegistry, metricName, labels.toMap)
   }
 
   /**
@@ -149,26 +147,6 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
     /** Blocks until all pending commands on [[sec]] have drained. */
     def drainSec(): Unit = TestUtils.awaitResult(sec.call {}, Duration.Inf)
 
-    /** Asserts that `request` causes the subscriber to be eagerly prompted for its assignment. */
-    def assertEagerlyPrompted(request: ClientRequest): Unit = {
-      val fut: Future[ClientResponseP] = handler.handleWatch(createRPCContext(), request, cell)
-      // Drain twice to run both tasks in handleWatch: flatCall and the trailing map.
-      drainSec()
-      drainSec()
-      assert(fut.isCompleted)
-      val response: ClientResponse =
-        ClientResponse.fromProto(TestUtils.awaitResult(fut, Duration.Inf))
-      assert(response.syncState == SyncAssignmentState.KnownGeneration(Generation.EMPTY))
-    }
-
-    /** Asserts that `request` parks on the assignment cell. */
-    def assertParked(request: ClientRequest): Unit = {
-      val fut: Future[ClientResponseP] = handler.handleWatch(createRPCContext(), request, cell)
-      // Drain twice to run both tasks in handleWatch: flatCall and the trailing map.
-      drainSec()
-      drainSec()
-      assert(!fut.isCompleted)
-    }
   }
   private object TestState {
 
@@ -176,17 +154,15 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
      * @param handlerTarget the [[Target]] for the handler, defaulted to [[target]].
      * @param handlerLocation the location of the handler, defaulted to Assigner. Tests that
      *                        care about the handler location should explicitly set this.
-     * @param maxSubscribersPromptedForAssignmentRecovery the maximum number of subscribers prompted
-     *                                                    to quickly sync their assignment, when the
-     *                                                    subscribers know a newer assignment,
-     *                                                    defaulted to 0, which disables the bound.
+     * @param assignmentRequestsPerSecond requests for client assignments per second.
+     *                                   Use Long.MaxValue for no practical limit.
      * @param random the random number generator for processing timeout jitter.
      */
-    @throws[IllegalArgumentException]("if maxSubscribersPromptedForAssignmentRecovery is negative")
+    @throws[IllegalArgumentException]("if assignmentRequestsPerSecond is not positive")
     def apply(
         handlerTarget: Target = target,
         handlerLocation: Location = Location.Assigner,
-        maxSubscribersPromptedForAssignmentRecovery: Int = 0,
+        assignmentRequestsPerSecond: Long = Long.MaxValue,
         random: Random = TestUtils.newRandomWithLoggedSeed()
     ): TestState = {
       val sec = FakeSequentialExecutionContext.create(getSafeName)
@@ -197,13 +173,14 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
         getSuggestedClerkRpcTimeoutFn = () => TIMEOUT,
         suggestedSliceletRpcTimeout = TIMEOUT,
         handlerLocation,
-        maxSubscribersPromptedForAssignmentRecovery,
+        assignmentRequestsPerSecond,
         random = random
       )
       TestState(sec, cell, handler)
     }
   }
 
+  /** Creates a dummy RPC context for use in tests. */
   private def createRPCContext(): RPCContext = {
     JettyTestRPCContext
       .builder()
@@ -211,6 +188,24 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
       .uri("/")
       .build()
   }
+
+  /** Reads the response histogram's count or sum by response type. */
+  private def readResponseHistogram(
+      suffix: String,
+      handlerLocation: Location = Location.Assigner): Map[String, Double] =
+    Vector("Assignment", "ReportServerGeneration", "EchoClientGeneration").map {
+      responseType: String =>
+        responseType -> readPrometheusMetric(
+          s"dicer_client_response_size_bytes_histogram_$suffix",
+          Vector(
+            "targetCluster" -> target.getTargetClusterLabel,
+            "targetName" -> target.getTargetNameLabel,
+            "targetInstanceId" -> target.getTargetInstanceIdLabel,
+            "handlerLocation" -> handlerLocation.toString,
+            "responseType" -> responseType
+          )
+        )
+    }.toMap
 
   /** Returns the assignment distribution latency histogram's current sum of all samples. */
   private def getAssignmentDistributionLatencySum: Double = {
@@ -544,120 +539,245 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
     assert(response.redirect.addressOpt.get == redirectURI)
   }
 
-  test("Assignment sync bound is disabled when 0 and throws when negative") {
-    // Test plan: Verify that with bound 0, a request against an empty cell is parked, and with a
-    // negative bound, an exception is thrown.
-
-    val state = TestState(maxSubscribersPromptedForAssignmentRecovery = 0)
-    state.assertParked(createClientRequest(42, createSliceletData("pod0"), "pod0"))
-
-    assertThrow[IllegalArgumentException](
-      "maxSubscribersPromptedForAssignmentRecovery must be non-negative"
-    ) {
-      TestState(maxSubscribersPromptedForAssignmentRecovery = -1)
+  gridTest("Response histogram records both assignment encodings once")(
+    Seq(false, true)
+  ) { supportsSerializedAssignment: Boolean =>
+    // Test plan: Verify response counts and byte sums for both assignment encodings.
+    // The handler must return the available assignment without waiting for the timeout.
+    val state = TestState(handlerLocation = Location.Slicelet)
+    val assignment: Assignment = createRandomAssignment(42, Vector("pod0"))
+    state.cell.setValue(assignment)
+    val request: ClientRequest =
+      createClientRequest(Generation.EMPTY, ClerkData, "clerk").copy(
+        supportsSerializedAssignment = supportsSerializedAssignment
+      )
+    val future: Future[ClientResponseP] =
+      state.handler.handleWatch(createRPCContext(), request, state.cell)
+    AssertionWaiter("Assignment response and size histogram").await {
+      assert(future.isCompleted)
+      val responseP: ClientResponseP = future.value.get.get
+      assert(
+        ClientResponse.fromProto(responseP).syncState ==
+        SyncAssignmentState.KnownAssignment(assignment.toDiff(Generation.EMPTY))
+      )
+      assert(
+        readResponseHistogram("count", Location.Slicelet) == Map(
+          "Assignment" -> 1.0,
+          "ReportServerGeneration" -> 0.0,
+          "EchoClientGeneration" -> 0.0
+        )
+      )
+      assert(
+        readResponseHistogram("sum", Location.Slicelet) == Map(
+          "Assignment" -> responseP.serializedSize.toDouble,
+          "ReportServerGeneration" -> 0.0,
+          "EchoClientGeneration" -> 0.0
+        )
+      )
     }
   }
 
-  test("Assignment sync bound eagerly prompts the right subscribers") {
-    // Test plan: Verify with bound 2 against an empty cell, exercising every branch through a
-    // sequence of subscribers:
-    //  - gen EMPTY is parked
-    //  - KnownAssignment is parked
-    //  - gen 42 is prompted (under bound)
-    //  - gen 42 is prompted (under bound)
-    //  - gen 42 is parked (reached bound)
-    //  - gen 43 is prompted (greater than the greatest generation), resets prompt count
-    //  - gen 41 is parked (less than the greatest generation)
-    //  - gen 43 is prompted (under bound)
-    //  - gen 43 is parked (reached bound)
-    // Populate the cell with gen 43 (simulates subscriber sending its sync assignment).
-    // Verify the cell behaves normally now that it is non-empty:
-    //  - gen EMPTY is replied to immediately with the cell's assignment
-    //  - gen 42 is replied to immediately with the cell's assignment
-    //  - gen 43 is parked
-    //  - gen 44 is parked
+  test("Assignment request rate accepts Long.MaxValue and rejects non-positive values") {
+    // Test plan: Verify that Long.MaxValue permits assignment requests across explicit refills.
+    // Verify that zero and negative rates are rejected.
+    val state = TestState(assignmentRequestsPerSecond = Long.MaxValue)
+    val request: ClientRequest =
+      createClientRequest(42, createSliceletData("pod0"), "pod0").copy(timeout = 1.millisecond)
+    for (_ <- 0 until 10) {
+      val future: Future[ClientResponseP] =
+        state.handler.handleWatch(createRPCContext(), request, state.cell)
+      AssertionWaiter("Unlimited assignment request rate").await {
+        // The timeout can be scheduled after the first clock advance.
+        state.sec.getClock.advanceBy(1.millisecond)
+        assert(future.isCompleted)
+        assert(
+          ClientResponse.fromProto(future.value.get.get).syncState ==
+          SyncAssignmentState.KnownGeneration(Generation.EMPTY)
+        )
+      }
+    }
+    for (rate <- Seq(0L, -1L)) {
+      assertThrow[IllegalArgumentException](
+        "assignmentRequestsPerSecond must be positive"
+      ) {
+        TestState(assignmentRequestsPerSecond = rate)
+      }
+    }
+  }
 
-    val state = TestState(maxSubscribersPromptedForAssignmentRecovery = 2)
+  test("Assignment requests follow the configured rate across watch response paths") {
+    // Test plan: Verify a two-request burst and two requests per second on one handler.
+    // Exercise concurrent watches, client types, generation changes, and partial refill.
+    // Publish an assignment while tokens are exhausted, then let delayed callbacks run after
+    // a long idle period. Verify that suppression preserves stored state and that response
+    // counts distinguish server generation reports from echoes, even for equal values.
+    val state = TestState(assignmentRequestsPerSecond = 2)
+    val request: ClientRequest =
+      createClientRequest(42, createSliceletData("pod0"), "pod0").copy(timeout = 1.millisecond)
+    val empty = SyncAssignmentState.KnownGeneration(Generation.EMPTY)
 
-    // Verify that gen EMPTY is parked.
-    state.assertParked(
-      createClientRequest(Generation.EMPTY, createSliceletData("pod0"), "pod0")
+    // Clients ahead of an empty cell wait for timeout and share the initial burst.
+    val futures: Seq[Future[ClientResponseP]] = (0 until 3).map { index: Int =>
+      state.handler.handleWatch(
+        createRPCContext(),
+        request.copy(subscriberDebugName = s"pod$index"),
+        state.cell
+      )
+    }
+    // Allow time for an unexpected early response while the fake clock stays fixed.
+    // An immediate check could pass before the handler processes the watches.
+    TestUtils.shamefullyAwait200msForNonEventInAsyncTest()
+    for (future: Future[ClientResponseP] <- futures) {
+      assert(!future.isCompleted)
+    }
+    assert(readResponseHistogram("count").values.sum == 0)
+    state.sec.getClock.advanceBy(1.millisecond)
+    AssertionWaiter("Initial assignment request burst").await {
+      for (future: Future[ClientResponseP] <- futures) {
+        assert(future.isCompleted)
+      }
+      val responses: Seq[ClientResponse] = futures.map { future: Future[ClientResponseP] =>
+        ClientResponse.fromProto(future.value.get.get)
+      }
+      assert(responses.count((_: ClientResponse).syncState == empty) == 2)
+      assert(
+        responses
+          .count((_: ClientResponse).syncState == SyncAssignmentState.KnownGeneration(42)) == 1
+      )
+      for (response: ClientResponse <- responses) {
+        assert(response.suggestedRpcTimeout == TIMEOUT)
+      }
+    }
+
+    // Different client generations and request forms share the limit. After the burst, the
+    // elapsed times below total 499 ms before suppression, then 500 ms before one token returns.
+    // Repeated checks must preserve fractional refill credit.
+    val clientAssignment: Assignment = createRandomAssignment(42, Vector("pod0"))
+    val steps: Seq[(ClientRequest, FiniteDuration, SyncAssignmentState)] = Seq(
+      (
+        createClientRequest(43, createSliceletData("pod1"), "pod1"),
+        1.millisecond,
+        SyncAssignmentState.KnownGeneration(43)
+      ),
+      (
+        createClientRequest(42, ClerkData, "clerk"),
+        1.millisecond,
+        SyncAssignmentState.KnownGeneration(42)
+      ),
+      (
+        request.copy(
+          syncAssignmentState =
+            SyncAssignmentState.KnownAssignment(clientAssignment.toDiff(Generation.EMPTY))
+        ),
+        1.millisecond,
+        SyncAssignmentState.KnownGeneration(42)
+      ),
+      (request, 496.milliseconds, SyncAssignmentState.KnownGeneration(42)),
+      (request, 1.millisecond, empty),
+      (request, 1.millisecond, SyncAssignmentState.KnownGeneration(42))
+    )
+    for (step <- steps) {
+      val (clientRequest, elapsed, expectedState): (
+          ClientRequest,
+          FiniteDuration,
+          SyncAssignmentState) = step
+      val future: Future[ClientResponseP] = state.handler.handleWatch(
+        createRPCContext(),
+        clientRequest.copy(timeout = 1.millisecond),
+        state.cell
+      )
+      state.sec.getClock.advanceBy(elapsed)
+      AssertionWaiter(s"Assignment request after $elapsed: $expectedState").await {
+        assert(future.isCompleted)
+        assert(ClientResponse.fromProto(future.value.get.get).syncState == expectedState)
+      }
+    }
+
+    // An empty bucket must not delay assignment distribution or change the stored generation.
+    val pending: Future[ClientResponseP] =
+      state.handler.handleWatch(createRPCContext(), request, state.cell)
+    val assignment: Assignment = createRandomAssignment(43, Vector("pod0"))
+    // Simulate learning a client's assignment without advancing time to refill the bucket.
+    state.cell.setValue(assignment)
+    AssertionWaiter("Assignment distribution with an empty bucket").await {
+      assert(pending.isCompleted)
+      assert(
+        ClientResponse.fromProto(pending.value.get.get).syncState ==
+        SyncAssignmentState.KnownAssignment(assignment.toDiff(Generation.EMPTY))
+      )
+    }
+    for (generation: Generation <- Seq[Generation](43, 44)) {
+      val future: Future[ClientResponseP] = state.handler.handleWatch(
+        createRPCContext(),
+        request.copy(syncAssignmentState = SyncAssignmentState.KnownGeneration(generation)),
+        state.cell
+      )
+      state.sec.getClock.advanceBy(1.millisecond)
+      AssertionWaiter(s"Generation response for client at $generation").await {
+        assert(future.isCompleted)
+        assert(
+          ClientResponse.fromProto(future.value.get.get).syncState ==
+          SyncAssignmentState.KnownGeneration(generation)
+        )
+      }
+    }
+    assert(
+      readResponseHistogram("count") == Map(
+        "Assignment" -> 1.0,
+        "ReportServerGeneration" -> 4.0,
+        "EchoClientGeneration" -> 7.0
+      )
     )
 
-    // Verify that KnownAssignment is parked.
-    val assignment: Assignment = createRandomAssignment(42, Vector("pod1"))
-    val knownAssignmentRequest: ClientRequest =
-      createClientRequest(Generation.EMPTY, createSliceletData("pod1"), "pod1").copy(
-        syncAssignmentState =
-          SyncAssignmentState.KnownAssignment(assignment.toDiff(Generation.EMPTY))
+    // A long idle period restores only the burst capacity and lets unused timers expire.
+    state.sec.getClock.advanceBy(1.minute)
+
+    // Delay callbacks past their deadlines with the server ahead, equal, and behind.
+    // Only clients ahead of the server consume tokens; the third such client gets an echo.
+    val driver = new ScalaDriver(state.sec, state.handler, state.cell)
+    driver.blockSequentialExecutor()
+    val delayed: Seq[Future[ClientResponseP]] = Seq(42, 43, 44, 44, 44).map { generation: Int =>
+      driver.handleWatch(
+        request.copy(syncAssignmentState = SyncAssignmentState.KnownGeneration(generation)),
+        redirectOpt = None
       )
-    state.assertParked(knownAssignmentRequest)
-
-    // Verify that gen 42 is prompted (under bound), filling the first slot.
-    state.assertEagerlyPrompted(createClientRequest(42, createSliceletData("pod2"), "pod2"))
-
-    // Verify that gen 42 is prompted (under bound), filling the second slot.
-    state.assertEagerlyPrompted(createClientRequest(42, createSliceletData("pod3"), "pod3"))
-
-    // Verify that gen 42 is parked (reached bound).
-    state.assertParked(createClientRequest(42, createSliceletData("pod4"), "pod4"))
-
-    // Verify that gen 43 is prompted (greater than the greatest generation), filling the first slot
-    // since a greater generation resets the prompt count.
-    state.assertEagerlyPrompted(createClientRequest(43, createSliceletData("pod5"), "pod5"))
-
-    // Verify that gen 41 is parked (less than the greatest generation).
-    state.assertParked(createClientRequest(41, createSliceletData("pod6"), "pod6"))
-
-    // Verify that gen 43 is prompted (under bound), filling the second slot.
-    state.assertEagerlyPrompted(createClientRequest(43, createSliceletData("pod7"), "pod7"))
-
-    // Verify that gen 43 is parked (reached bound). This also verifies that the prompt count was
-    // properly reset when there was a greater generation request earlier.
-    state.assertParked(createClientRequest(43, createSliceletData("pod8"), "pod8"))
-
-    // Simulate the gen 43 subscriber sending its sync assignment by populating the cell.
-    val recoveredAssignment: Assignment = createRandomAssignment(43, Vector("pod8"))
-    state.cell.setValue(recoveredAssignment)
-
-    val expectedSyncState: SyncAssignmentState =
-      SyncAssignmentState.KnownAssignment(recoveredAssignment.toDiff(Generation.EMPTY))
-
-    // Verify that gen EMPTY is replied to immediately with the cell's assignment because the
-    // request's generation is less than the cell's.
-    val emptyGenResponse: ClientResponse =
-      ClientResponse.fromProto(
-        TestUtils.awaitResult(
-          state.handler.handleWatch(
-            createRPCContext(),
-            createClientRequest(Generation.EMPTY, createSliceletData("pod9"), "pod9"),
-            state.cell
-          ),
-          Duration.Inf
+    }
+    driver.advanceTime(2.milliseconds)
+    driver.unblockSequentialExecutor()
+    AssertionWaiter("Delayed generation responses").await {
+      for (future: Future[ClientResponseP] <- delayed) {
+        assert(future.isCompleted)
+      }
+      val responses: Seq[SyncAssignmentState] = delayed.map { future: Future[ClientResponseP] =>
+        ClientResponse.fromProto(future.value.get.get).syncState
+      }
+      val serverState = SyncAssignmentState.KnownGeneration(43)
+      for (response: SyncAssignmentState <- responses.take(2)) {
+        assert(response == serverState)
+      }
+      assert(responses.drop(2).count(_ == serverState) == 2)
+      assert(responses.count(_ == SyncAssignmentState.KnownGeneration(44)) == 1)
+    }
+    val afterBurst: Future[ClientResponseP] = state.handler.handleWatch(
+      createRPCContext(),
+      request.copy(syncAssignmentState = SyncAssignmentState.KnownGeneration(44)),
+      state.cell
+    )
+    state.sec.getClock.advanceBy(1.millisecond)
+    AssertionWaiter("Burst remains exhausted and each response is counted once").await {
+      assert(afterBurst.isCompleted)
+      assert(
+        ClientResponse.fromProto(afterBurst.value.get.get).syncState ==
+        SyncAssignmentState.KnownGeneration(44)
+      )
+      assert(
+        readResponseHistogram("count") == Map(
+          "Assignment" -> 1.0,
+          "ReportServerGeneration" -> 8.0,
+          "EchoClientGeneration" -> 9.0
         )
       )
-    assert(emptyGenResponse.syncState == expectedSyncState)
-
-    // Verify that gen 42 is replied to immediately with the cell's assignment because the
-    // request's generation is less than the cell's.
-    val gen42Response: ClientResponse =
-      ClientResponse.fromProto(
-        TestUtils.awaitResult(
-          state.handler.handleWatch(
-            createRPCContext(),
-            createClientRequest(42, createSliceletData("pod10"), "pod10"),
-            state.cell
-          ),
-          Duration.Inf
-        )
-      )
-    assert(gen42Response.syncState == expectedSyncState)
-
-    // Verify that gen 43 is parked (cell is non-empty, not less than cell's generation).
-    state.assertParked(createClientRequest(43, createSliceletData("pod11"), "pod11"))
-
-    // Verify that gen 44 is parked (cell is non-empty, not less than cell's generation).
-    state.assertParked(createClientRequest(44, createSliceletData("pod12"), "pod12"))
+    }
   }
 
   /** Reads the `_sum` of the given histogram for [[target]] at the Assigner handler location. */

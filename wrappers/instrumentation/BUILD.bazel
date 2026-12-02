@@ -68,6 +68,9 @@ scala_library(
         "src/InfoService.scala",
         "src/ReadinessHandler.scala",
     ],
+    # OpenCensus needs gRPC Context at runtime, and the rules_scala opencensus-api jar does not
+    # declare it.
+    runtime_deps = ["@scala_proto_rules_grpc_context"],
     deps = [
         ":instrumentation",
         "//wrappers/common/status",
@@ -75,7 +78,7 @@ scala_library(
         "//wrappers/logging",
         "//wrappers/util:lock",
         "@maven//:com_google_code_findbugs_jsr305",
-        "@maven//:io_opencensus_opencensus_contrib_grpc_metrics",
         "@maven//:io_opencensus_opencensus_contrib_zpages",
+        "@scala_proto_rules_opencensus_contrib_grpc_metrics",
     ],
 )

@@ -69,6 +69,7 @@ service ClerkTestHarness {
 
 // A request to create a Rust `Clerk`.
 message CreateClerkRequestP {
+  // The target the Clerk watches assignments for.
   optional TargetP target = 1;
 
   // The Slicelet port for the Clerk to connect.
@@ -199,6 +200,7 @@ message CreateCrossClusterClerkResponseP {
 
 // A request to create a Rust `Clerk` whose watch connection egresses from a chosen local address.
 message CreateMultiNicClerkRequestP {
+  // The target the Clerk watches assignments for.
   optional TargetP target = 1;
 
   // The Slicelet port for the Clerk to connect to.

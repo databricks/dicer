@@ -23,6 +23,7 @@ import com.databricks.caching.util.{
   TestUtils
 }
 import com.databricks.caching.util.MetricUtils.ChangeTracker
+import com.databricks.caching.util.EtcdClient.KeyNamespace
 import com.databricks.caching.util.TestUtils.{TestName, assertThrow}
 import com.databricks.conf.Configs
 import com.databricks.dicer.assigner.conf.DicerAssignerConf
@@ -96,94 +97,6 @@ import com.databricks.dicer.assigner.AssignerSuite.{
 }
 import com.databricks.dicer.common.SubscriberHandler.MetricsKey
 
-object AssignerSuite {
-
-  /**
-   * Timeout for the Watch RPC from a client perspective. Set to a larger value than used in
-   * production to avoid test flakes, since the tests do not retry watch requests.
-   */
-  private val WATCH_RPC_TIMEOUT: FiniteDuration = 1.minute
-
-  /** URI of the kubernetes cluster where the Assigner will run. */
-  private val ASSIGNER_CLUSTER_URI: URI = new URI(
-    "kubernetes-cluster:test-env/cloud1/public/region1/clustertype3/01"
-  )
-
-  /** A [[LocationConf]] where the "LOCATION" env var is set to the Assigner's cluster. */
-  private val ASSIGNER_CLUSTER_LOCATION_CONF: LocationConf =
-    LocationConfTestUtils.newTestLocationConfig(
-      envMap = Map(
-        "LOCATION" -> DatabricksObjectMapper.toJson(
-          Map(
-            "cloud_provider" -> "AWS",
-            "cloud_provider_region" -> "AWS_US_WEST_2",
-            "environment" -> "DEV",
-            "kubernetes_cluster_type" -> "GENERAL",
-            "kubernetes_cluster_uri" -> s"${ASSIGNER_CLUSTER_URI.toASCIIString}",
-            "region_uri" -> "region:dev/cloud1/public/region1",
-            "regulatory_domain" -> "PUBLIC"
-          )
-        )
-      )
-    )
-
-  /** Sample URI of a data plane kubernetes cluster. */
-  private val DP1_CLUSTER_URI: URI =
-    URI.create("kubernetes-cluster:test-env/cloud1/public/region1/clustertype1/kjfna2")
-
-  /** A [[LocationConf]] where the "LOCATION" env var is configured as a data plane cluster. */
-  private val DP1_CLUSTER_LOCATION_CONF: LocationConf = LocationConfTestUtils.newTestLocationConfig(
-    envMap = Map(
-      "LOCATION" -> DatabricksObjectMapper.toJson(
-        Map(
-          "cloud_provider" -> "AWS",
-          "cloud_provider_region" -> "AWS_US_WEST_2",
-          "environment" -> "DEV",
-          "kubernetes_cluster_type" -> "NEPHOS",
-          "kubernetes_cluster_uri" -> s"${DP1_CLUSTER_URI.toASCIIString}",
-          "region_uri" -> "region:dev/cloud1/public/region1",
-          "regulatory_domain" -> "PUBLIC"
-        )
-      )
-    )
-  )
-
-  /** Sample URI of a data plane kubernetes cluster. */
-  private val DP2_CLUSTER_URI: URI =
-    URI.create("kubernetes-cluster:test-env/cloud1/public/region1/clustertype1/fkma35")
-
-  /** A [[LocationConf]] where the "LOCATION" env var is configured as a data plane cluster. */
-  private val DP2_CLUSTER_LOCATION_CONF: LocationConf = LocationConfTestUtils.newTestLocationConfig(
-    envMap = Map(
-      "LOCATION" -> DatabricksObjectMapper.toJson(
-        Map(
-          "cloud_provider" -> "AWS",
-          "cloud_provider_region" -> "AWS_US_WEST_2",
-          "environment" -> "DEV",
-          "kubernetes_cluster_type" -> "NEPHOS",
-          "kubernetes_cluster_uri" -> s"${DP2_CLUSTER_URI.toASCIIString}",
-          "region_uri" -> "region:dev/cloud1/public/region1",
-          "regulatory_domain" -> "PUBLIC"
-        )
-      )
-    )
-  )
-
-  /** Issues a watch request to the given stub and awaits a response. */
-  private def performWatchCallSync(
-      stub: AssignmentServiceStub,
-      request: ClientRequest): ClientResponse = {
-    val responseProto: ClientResponseP =
-      TestUtils.awaitResult(
-        stub
-          .withDeadline(Deadline.after(WATCH_RPC_TIMEOUT.toNanos, NANOSECONDS))
-          .watch(request.toProto),
-        Duration.Inf
-      )
-    ClientResponse.fromProto(responseProto)
-  }
-}
-
 class AssignerSuite extends DatabricksTest with TestName {
   import AssignerSuite.{WATCH_RPC_TIMEOUT, ASSIGNER_CLUSTER_URI, performWatchCallSync}
 
@@ -205,7 +118,8 @@ class AssignerSuite extends DatabricksTest with TestName {
       watchAddress = WatchAddress.fromAddress(s"http://localhost:${testEnv.getAssignerPort}"),
       tlsOptionsOpt = TLSOptionsMigration.convert(TestSslArguments.clientSslArgs),
       watchFromDataPlane = false,
-      sourceIpOpt = None
+      sourceIpOpt = None,
+      disableMaxNumConcurrentRequests = false
     )
   )
   override def beforeAll(): Unit = {
@@ -228,6 +142,8 @@ class AssignerSuite extends DatabricksTest with TestName {
   }
 
   override def afterAll(): Unit = {
+    // The JVM exits after this suite, so skip waiting for the 2s boss event loop quiet period.
+    InfoService.disableAwaitStopCompletionForTesting()
     InfoService.stop()
     super.afterAll()
   }
@@ -276,6 +192,24 @@ class AssignerSuite extends DatabricksTest with TestName {
     val asnResponse: ClientResponse = performWatchCallSync(stub, request)
     assert(
       asnResponse.syncState == SyncAssignmentState.KnownAssignment(assignment)
+    )
+  }
+
+  gridTest("Membership namespaces use the deployment prefix")(
+    Seq("", "deployment-a", "deployment-b")
+  ) { prefix: String =>
+    // Test plan: Verify namespace selection for empty and nonempty deployment prefixes.
+    val conf: DicerAssignerConf = new DicerAssignerConf(
+      Configs.parseMap(
+        Map(
+          "databricks.dicer.assigner.rpc.port" -> 0,
+          "databricks.dicer.assigner.storeNamespacePrefix" -> prefix
+        )
+      )
+    )
+    val base: String = if (prefix.isEmpty) "" else s"$prefix-"
+    assertResult(KeyNamespace(s"${base}assigner-membership"))(
+      Assigner.getAssignerMembershipEtcdNamespace(conf)
     )
   }
 
@@ -427,47 +361,51 @@ class AssignerSuite extends DatabricksTest with TestName {
 
     // Create a local test environment with default target configs disabled.
     val localTestEnv = InternalDicerTestEnvironment.create(withDefaultTargetConfig = false)
-    val localStub: AssignmentServiceStub = watchStubManager.createWatchStub(
-      redirectAddressOpt = Some(URI.create(s"http://localhost:${localTestEnv.getAssignerPort}")),
-      target = Target("test"),
-      clientIdOpt = None
-    )
+    try {
+      val localStub: AssignmentServiceStub = watchStubManager.createWatchStub(
+        redirectAddressOpt = Some(URI.create(s"http://localhost:${localTestEnv.getAssignerPort}")),
+        target = Target("test"),
+        clientIdOpt = None
+      )
 
-    val target: Target = targetFactory(getSafeName)
-    val request = ClientRequest(
-      target,
-      SyncAssignmentState.KnownGeneration(Generation.EMPTY),
-      "unknown-target",
-      WATCH_RPC_TIMEOUT,
-      ClerkData,
-      supportsSerializedAssignment = true,
-      alternativeTargetOpt = None,
-      clusterUriOpt = None,
-      regionUriOpt = None
-    )
-    val exception: StatusRuntimeException =
-      assertThrow[StatusRuntimeException]("Missing target config") {
-        TestUtils.awaitResult(localStub.watch(request.toProto), Duration.Inf)
-      }
-    assert(exception.getStatus.getCode == Code.NOT_FOUND)
+      val target: Target = targetFactory(getSafeName)
+      val request = ClientRequest(
+        target,
+        SyncAssignmentState.KnownGeneration(Generation.EMPTY),
+        "unknown-target",
+        WATCH_RPC_TIMEOUT,
+        ClerkData,
+        supportsSerializedAssignment = true,
+        alternativeTargetOpt = None,
+        clusterUriOpt = None,
+        regionUriOpt = None
+      )
+      val exception: StatusRuntimeException =
+        assertThrow[StatusRuntimeException]("Missing target config") {
+          TestUtils.awaitResult(localStub.watch(request.toProto), Duration.Inf)
+        }
+      assert(exception.getStatus.getCode == Code.NOT_FOUND)
 
-    // Verify that the Assigner incremented the appropriate metric.
-    val registry: CollectorRegistry = CollectorRegistry.defaultRegistry
+      // Verify that the Assigner incremented the appropriate metric.
+      val registry: CollectorRegistry = CollectorRegistry.defaultRegistry
 
-    assertResult(1)(
-      MetricUtils
-        .getMetricValue(
-          registry,
-          metric = "dicer_assigner_num_watch_errors_total",
-          labels = Map(
-            "targetCluster" -> target.getTargetClusterLabel,
-            "targetName" -> target.getTargetNameLabel,
-            "targetInstanceId" -> target.getTargetInstanceIdLabel,
-            "reason" -> "NO_CONFIG"
+      assertResult(1)(
+        MetricUtils
+          .getMetricValue(
+            registry,
+            metric = "dicer_assigner_num_watch_errors_total",
+            labels = Map(
+              "targetCluster" -> target.getTargetClusterLabel,
+              "targetName" -> target.getTargetNameLabel,
+              "targetInstanceId" -> target.getTargetInstanceIdLabel,
+              "reason" -> "NO_CONFIG"
+            )
           )
-        )
-        .toInt
-    )
+          .toInt
+      )
+    } finally {
+      localTestEnv.stop()
+    }
   }
 
   test("createAndStart() completes successfully") {
@@ -1031,49 +969,50 @@ class AssignerSuite extends DatabricksTest with TestName {
       withDefaultTargetConfig = false
     )
 
-    val unconfiguredTarget = Target(getSuffixedSafeName(suffix = "unconfigured"))
+    try {
+      val unconfiguredTarget = Target(getSuffixedSafeName(suffix = "unconfigured"))
 
-    // Start slicelets for both the configured and unconfigured targets.
-    val configuredSlicelet: Slicelet = localTestEnv
-      .createSlicelet(configuredTarget)
-      .start(selfPort = 1111, listenerOpt = None)
-    val unconfiguredSlicelet: Slicelet = localTestEnv
-      .createSlicelet(unconfiguredTarget)
-      .start(selfPort = 1234, listenerOpt = None)
+      // Start slicelets for both the configured and unconfigured targets.
+      val configuredSlicelet: Slicelet = localTestEnv
+        .createSlicelet(configuredTarget)
+        .start(selfPort = 1111, listenerOpt = None)
+      val unconfiguredSlicelet: Slicelet = localTestEnv
+        .createSlicelet(unconfiguredTarget)
+        .start(selfPort = 1234, listenerOpt = None)
 
-    // Wait for both slicelets to receive assignments.
-    AssertionWaiter("slicelets receive assignments").await {
-      assert(configuredSlicelet.assignedSlices.nonEmpty)
-      assert(unconfiguredSlicelet.assignedSlices.nonEmpty)
+      // Wait for both slicelets to receive assignments.
+      AssertionWaiter("slicelets receive assignments").await {
+        assert(configuredSlicelet.assignedSlices.nonEmpty)
+        assert(unconfiguredSlicelet.assignedSlices.nonEmpty)
+      }
+
+      // Verify the unconfigured target uses the default experimental config (maxLoadHint = 100000).
+      val registry: CollectorRegistry = CollectorRegistry.defaultRegistry
+      val unconfiguredMaxLoadHint: Double = MetricUtils.getMetricValue(
+        registry,
+        metric = "dicer_assigner_target_config_primary_rate_metric_config_max_load_hint",
+        labels = Map("targetName" -> unconfiguredTarget.getTargetNameLabel)
+      )
+      assert(
+        unconfiguredMaxLoadHint == 100000.0,
+        s"Expected maxLoadHint to be 100000.0 for unconfigured target, " +
+        s"but got $unconfiguredMaxLoadHint"
+      )
+
+      // Verify the configured target uses its static config (not the default experimental config).
+      val actualConfiguredMaxLoadHint: Double = MetricUtils.getMetricValue(
+        registry,
+        metric = "dicer_assigner_target_config_primary_rate_metric_config_max_load_hint",
+        labels = Map("targetName" -> configuredTarget.getTargetNameLabel)
+      )
+      assert(
+        actualConfiguredMaxLoadHint == configuredMaxLoadHint,
+        s"Expected maxLoadHint to be $configuredMaxLoadHint for configured target, " +
+        s"but got $actualConfiguredMaxLoadHint"
+      )
+    } finally {
+      localTestEnv.stop()
     }
-
-    // Verify the unconfigured target uses the default experimental config (maxLoadHint = 100000).
-    val registry: CollectorRegistry = CollectorRegistry.defaultRegistry
-    val unconfiguredMaxLoadHint: Double = MetricUtils.getMetricValue(
-      registry,
-      metric = "dicer_assigner_target_config_primary_rate_metric_config_max_load_hint",
-      labels = Map("targetName" -> unconfiguredTarget.getTargetNameLabel)
-    )
-    assert(
-      unconfiguredMaxLoadHint == 100000.0,
-      s"Expected maxLoadHint to be 100000.0 for unconfigured target, " +
-      s"but got $unconfiguredMaxLoadHint"
-    )
-
-    // Verify the configured target uses its static config (not the default experimental config).
-    val actualConfiguredMaxLoadHint: Double = MetricUtils.getMetricValue(
-      registry,
-      metric = "dicer_assigner_target_config_primary_rate_metric_config_max_load_hint",
-      labels = Map("targetName" -> configuredTarget.getTargetNameLabel)
-    )
-    assert(
-      actualConfiguredMaxLoadHint == configuredMaxLoadHint,
-      s"Expected maxLoadHint to be $configuredMaxLoadHint for configured target, " +
-      s"but got $actualConfiguredMaxLoadHint"
-    )
-
-    configuredSlicelet.forTest.stop()
-    unconfiguredSlicelet.forTest.stop()
   }
 
   test("Assigner-generated assignments carry provided assigner service information") {
@@ -1176,7 +1115,8 @@ class AssignerSuite extends DatabricksTest with TestName {
             WatchAddress.fromAddress(s"http://localhost:${localTestEnv.getAssignerPort}"),
           tlsOptionsOpt = TLSOptionsMigration.convert(TestSslArguments.clientSslArgs),
           watchFromDataPlane = false,
-          sourceIpOpt = None
+          sourceIpOpt = None,
+          disableMaxNumConcurrentRequests = false
         )
       )
       val enabledStub: AssignmentServiceStub = localStubManager.createWatchStub(
@@ -1322,7 +1262,8 @@ class AssignerSuite extends DatabricksTest with TestName {
             WatchAddress.fromAddress(s"http://localhost:${standbyTestEnv.getAssignerPort}"),
           tlsOptionsOpt = TLSOptionsMigration.convert(TestSslArguments.clientSslArgs),
           watchFromDataPlane = false,
-          sourceIpOpt = None
+          sourceIpOpt = None,
+          disableMaxNumConcurrentRequests = false
         )
       )
       val standbyStub: AssignmentServiceStub = standbyStubManager.createWatchStub(
@@ -1527,4 +1468,92 @@ class AssignerSuite extends DatabricksTest with TestName {
     assert(appNeverReportsKubernetesIdentity.totalChange() == 0.0)
   }
 
+}
+
+object AssignerSuite {
+
+  /**
+   * Timeout for the Watch RPC from a client perspective. Set to a larger value than used in
+   * production to avoid test flakes, since the tests do not retry watch requests.
+   */
+  private val WATCH_RPC_TIMEOUT: FiniteDuration = 1.minute
+
+  /** URI of the kubernetes cluster where the Assigner will run. */
+  private val ASSIGNER_CLUSTER_URI: URI = new URI(
+    "kubernetes-cluster:test-env/cloud1/public/region1/clustertype3/01"
+  )
+
+  /** A [[LocationConf]] where the "LOCATION" env var is set to the Assigner's cluster. */
+  private val ASSIGNER_CLUSTER_LOCATION_CONF: LocationConf =
+    LocationConfTestUtils.newTestLocationConfig(
+      envMap = Map(
+        "LOCATION" -> DatabricksObjectMapper.toJson(
+          Map(
+            "cloud_provider" -> "AWS",
+            "cloud_provider_region" -> "AWS_US_WEST_2",
+            "environment" -> "DEV",
+            "kubernetes_cluster_type" -> "GENERAL",
+            "kubernetes_cluster_uri" -> s"${ASSIGNER_CLUSTER_URI.toASCIIString}",
+            "region_uri" -> "region:dev/cloud1/public/region1",
+            "regulatory_domain" -> "PUBLIC"
+          )
+        )
+      )
+    )
+
+  /** Sample URI of a data plane kubernetes cluster. */
+  private val DP1_CLUSTER_URI: URI =
+    URI.create("kubernetes-cluster:test-env/cloud1/public/region1/clustertype1/kjfna2")
+
+  /** A [[LocationConf]] where the "LOCATION" env var is configured as a data plane cluster. */
+  private val DP1_CLUSTER_LOCATION_CONF: LocationConf = LocationConfTestUtils.newTestLocationConfig(
+    envMap = Map(
+      "LOCATION" -> DatabricksObjectMapper.toJson(
+        Map(
+          "cloud_provider" -> "AWS",
+          "cloud_provider_region" -> "AWS_US_WEST_2",
+          "environment" -> "DEV",
+          "kubernetes_cluster_type" -> "NEPHOS",
+          "kubernetes_cluster_uri" -> s"${DP1_CLUSTER_URI.toASCIIString}",
+          "region_uri" -> "region:dev/cloud1/public/region1",
+          "regulatory_domain" -> "PUBLIC"
+        )
+      )
+    )
+  )
+
+  /** Sample URI of a data plane kubernetes cluster. */
+  private val DP2_CLUSTER_URI: URI =
+    URI.create("kubernetes-cluster:test-env/cloud1/public/region1/clustertype1/fkma35")
+
+  /** A [[LocationConf]] where the "LOCATION" env var is configured as a data plane cluster. */
+  private val DP2_CLUSTER_LOCATION_CONF: LocationConf = LocationConfTestUtils.newTestLocationConfig(
+    envMap = Map(
+      "LOCATION" -> DatabricksObjectMapper.toJson(
+        Map(
+          "cloud_provider" -> "AWS",
+          "cloud_provider_region" -> "AWS_US_WEST_2",
+          "environment" -> "DEV",
+          "kubernetes_cluster_type" -> "NEPHOS",
+          "kubernetes_cluster_uri" -> s"${DP2_CLUSTER_URI.toASCIIString}",
+          "region_uri" -> "region:dev/cloud1/public/region1",
+          "regulatory_domain" -> "PUBLIC"
+        )
+      )
+    )
+  )
+
+  /** Issues a watch request to the given stub and awaits a response. */
+  private def performWatchCallSync(
+      stub: AssignmentServiceStub,
+      request: ClientRequest): ClientResponse = {
+    val responseProto: ClientResponseP =
+      TestUtils.awaitResult(
+        stub
+          .withDeadline(Deadline.after(WATCH_RPC_TIMEOUT.toNanos, NANOSECONDS))
+          .watch(request.toProto),
+        Duration.Inf
+      )
+    ClientResponse.fromProto(responseProto)
+  }
 }

@@ -12,7 +12,10 @@ import java.net.URI
  */
 class TargetUnmarshallerSuite extends DatabricksTest {
 
+  /** Cluster URI used as the assigner's local cluster. */
   private val CLUSTER_URI1 = URI.create("kubernetes-cluster:test-env/cloud1/public/region8/clustertype2/01")
+
+  /** A cluster URI different from [[CLUSTER_URI1]], used for targets in a remote cluster. */
   private val CLUSTER_URI2 = URI.create("kubernetes-cluster:test-env/cloud1/public/region1/clustertype3/01")
 
   test("Target from same cluster is normalized") {

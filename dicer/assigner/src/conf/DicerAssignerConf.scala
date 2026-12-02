@@ -148,9 +148,6 @@ class DicerAssignerConf(config: Config)
     with GeneratorConf
     with DynamicConf {
 
-  final override def dicerTlsOptions: Option[TLSOptions] =
-    TLSOptionsMigration.convert(sslArgs)
-
   /**
    * Path to target config directory in the container. This should contain the contents of
    * (the appropriate one of) `dicer/external/config/(dev|staging|prod)` in universe.
@@ -225,10 +222,6 @@ class DicerAssignerConf(config: Config)
   private val filterSelfTransfersFlag: FeatureFlag[Boolean] =
     FeatureFlag("databricks.dicer.assigner.filterSelfTransfers", false)
 
-  /** Whether newly committed assignments should omit self-transfers between URI aliases. */
-  def filterSelfTransfers: Boolean =
-    filterSelfTransfersFlag.getCurrentValue(runtimeContext = RuntimeContext.EMPTY)
-
   /**
    * Dynamic Dicer target configurations via SAFE batch feature flag. Each target has its own sub-
    * flag, where the key is of the form "databricks.dicer.assigner.targetConfig.${target.name}".
@@ -289,18 +282,23 @@ class DicerAssignerConf(config: Config)
     configure("databricks.dicer.assigner.enableDicerSimulatorEventLogging", false)
 
   /**
-   * The maximum number of clients (per target) that should quickly sync their assignment back to
-   * the Assigner during assignment recovery (i.e. when the Assigner has no assignment and needs the
-   * latest assignment from clients). This bound applies separately to each generation, ensuring
-   * the Assigner can always sync with the highest generation assignment.
-   *
-   * Defaults to 0, which disables this bound.
+   * Whether a standby Assigner reports the client's own generation, instead of the empty
+   * generation, in the redirect it returns. See the standby case in `Assigner.handleWatch`.
+   * Set to false to restore the empty generation.
    */
-  val maxClientsPromptedForAssignmentRecovery: Int =
-    configure("databricks.dicer.assigner.maxClientsPromptedForAssignmentRecovery", 0)
+  val standbyEchoesClientGeneration: Boolean =
+    configure("databricks.dicer.assigner.standbyEchoesClientGeneration", true)
+
+  /**
+   * Maximum requests for client assignments per second per target, with a burst of one second of
+   * requests. Use Long.MaxValue for no practical limit. Clients above the limit receive their own
+   * generation in the response. These clients omit assignments from their next requests.
+   */
+  val assignmentRequestsPerSecond: Long =
+    configure("databricks.dicer.assigner.assignmentRequestsPerSecond", Long.MaxValue)
   require(
-    maxClientsPromptedForAssignmentRecovery >= 0,
-    "maxClientsPromptedForAssignmentRecovery must be non-negative."
+    assignmentRequestsPerSecond > 0,
+    "assignmentRequestsPerSecond must be positive."
   )
 
   /**
@@ -320,6 +318,98 @@ class DicerAssignerConf(config: Config)
   )
   final val protoLoggerGenerationSampleFractionFlag: FeatureFlag[Double] =
     FeatureFlag("databricks.dicer.assigner.protoLogger.dynamicGenerationSampleFraction", 0.0)
+
+  /**
+   * Selects whether the application runs the Assigner service or the etcd bootstrapper task. See
+   * [[ExecutionMode]]. Defaults to [[ExecutionMode.ASSIGNER_SERVICE]]. The configured value must
+   * be the name of an [[ExecutionMode]]; parsing fails otherwise (see [[ExecutionMode.fromName]]).
+   */
+  val executionMode: ExecutionMode =
+    configure[ExecutionMode](
+      propertyName = "databricks.dicer.assigner.executionMode",
+      defaultValue = ExecutionMode.ASSIGNER_SERVICE,
+      parser = new ConfigParser[ExecutionMode] {
+        override def parse(mapper: DatabricksObjectMapper, json: String): ExecutionMode = {
+          ExecutionMode.fromName(mapper.readValue[String](json))
+        }
+      }
+    )
+
+  /**
+   * Store namespace prefix used to construct a store namespace in which the assigner stores data.
+   * This value must be unique per deployed assigner service to ensure that separate deployments do
+   * not overwrite each other's data, which could result in undefined behavior and lead to an
+   * outage.
+   */
+  val storeNamespacePrefix: String =
+    configure(
+      "databricks.dicer.assigner.storeNamespacePrefix",
+      defaultValue = ""
+    )
+
+  /**
+   * Incarnation used for etcd Assigner membership versions, independent of the assignment and
+   * preferred-assigner store incarnations. Versions with greater incarnations supersede those from
+   * the previous incarnation.
+   */
+  val assignerMembershipStoreIncarnation: Long =
+    configure("databricks.dicer.assigner.assignerMembership.storeIncarnation", 0L)
+
+  /**
+   * Whether the assigner performs validation of the target in a watch request using App
+   * Identifier headers attached to the request.
+   *
+   * When this is false, the assigner trusts the client (Clerk or Slicelet) to truthfully populate
+   * the `target` field of the `ClientRequest` with the target of the application on behalf of which
+   * the client is acting.
+   *
+   * When this is true and the assigner receives a request from a service, the assigner requires
+   * that the value of the `target` field matches the value implied by the App Identifier
+   * headers attached to the request. This implies that all KubernetesTargets are rejected.
+   * AppTarget WatchRequests are exempt from this check when their app name header names a
+   * service in trustedWatchAnyTargetServices.  See `Assigner.validateTarget` for more details.
+   */
+  val enableTargetValidationViaAppIdentifierHeaders: Boolean =
+    configure(
+      "databricks.dicer.assigner.enableTargetValidationViaAppIdentifierHeaders",
+      defaultValue = false
+    )
+
+  /**
+   * Whether the Assigner enforces rate limiting for watch requests.
+   *
+   * The watch-request rate limiter is always installed at the HTTP layer and records rate-limit
+   * decision metrics regardless of this flag. This flag controls only whether those decisions are
+   * enforced: when true, requests exceeding their target's configured limit are rejected; when
+   * false, the rate limiter runs in shadow mode and admits requests it would otherwise reject. Rate
+   * limits for targets can be individually and dynamically configured via
+   * `InternalTargetConfig.TargetWatchRequestRateLimitConfig`.
+   */
+  val enableWatchRequestRateLimiting: Boolean =
+    configure(
+      "databricks.dicer.assigner.enableWatchRequestRateLimiting",
+      defaultValue = false
+    )
+
+  /**
+   * Set of services that are allowed to send watch requests to the assigner for any target. The
+   * services in this set are specified by their App Name (<internal link>). If
+   * the assigner receives a request from a service with a App Name that is not in this
+   * set and [[enableTargetValidationViaAppIdentifierHeaders]] is true, then the request's target is
+   * not trusted at face value and the assigner uses App Identifier headers attached to the
+   * request to validate the target. See `Assigner.validateTarget` for more details.
+   */
+  val trustedWatchAnyTargetServices: Set[String] = configure(
+    "databricks.dicer.assigner.trustedWatchAnyTargetServices",
+    defaultValue = Set.empty[String]
+  )
+
+  final override def dicerTlsOptions: Option[TLSOptions] =
+    TLSOptionsMigration.convert(sslArgs)
+
+  /** Whether newly committed assignments should omit self-transfers between URI aliases. */
+  def filterSelfTransfers: Boolean =
+    filterSelfTransfersFlag.getCurrentValue(runtimeContext = RuntimeContext.EMPTY)
 
   /**
    * Gets the latest dynamic target configurations from the
@@ -387,78 +477,6 @@ class DicerAssignerConf(config: Config)
   def getAssignerSuggestedClerkWatchTimeout: FiniteDuration = {
     assignerSuggestedClerkWatchTimeout.getCurrentValue().seconds
   }
-
-  val executionMode: ExecutionMode =
-    configure[ExecutionMode](
-      propertyName = "databricks.dicer.assigner.executionMode",
-      defaultValue = ExecutionMode.ASSIGNER_SERVICE,
-      parser = new ConfigParser[ExecutionMode] {
-        override def parse(mapper: DatabricksObjectMapper, json: String): ExecutionMode = {
-          ExecutionMode.fromName(mapper.readValue[String](json))
-        }
-      }
-    )
-
-  /**
-   * Store namespace prefix used to construct a store namespace in which the assigner stores data.
-   * This value must be unique per deployed assigner service to ensure that separate deployments do
-   * not overwrite each other's data, which could result in undefined behavior and lead to an
-   * outage.
-   */
-  val storeNamespacePrefix: String =
-    configure(
-      "databricks.dicer.assigner.storeNamespacePrefix",
-      defaultValue = ""
-    )
-
-  /**
-   * Whether the assigner performs validation of the target in a watch request using App
-   * Identifier headers attached to the request.
-   *
-   * When this is false, the assigner trusts the client (Clerk or Slicelet) to truthfully populate
-   * the `target` field of the `ClientRequest` with the target of the application on behalf of which
-   * the client is acting.
-   *
-   * When this is true and the assigner receives a request from a service, the assigner requires
-   * that the value of the `target` field matches the value implied by the App Identifier
-   * headers attached to the request. This implies that all KubernetesTargets are rejected.
-   * AppTarget WatchRequests are exempt from this check when their app name header names a
-   * service in trustedWatchAnyTargetServices.  See `Assigner.validateTarget` for more details.
-   */
-  val enableTargetValidationViaAppIdentifierHeaders: Boolean =
-    configure(
-      "databricks.dicer.assigner.enableTargetValidationViaAppIdentifierHeaders",
-      defaultValue = false
-    )
-
-  /**
-   * Whether the Assigner enforces rate limiting for watch requests.
-   *
-   * The watch-request rate limiter is always installed at the HTTP layer and records rate-limit
-   * decision metrics regardless of this flag. This flag controls only whether those decisions are
-   * enforced: when true, requests exceeding their target's configured limit are rejected; when
-   * false, the rate limiter runs in shadow mode and admits requests it would otherwise reject. Rate
-   * limits for targets can be individually and dynamically configured via
-   * `InternalTargetConfig.TargetWatchRequestRateLimitConfig`.
-   */
-  val enableWatchRequestRateLimiting: Boolean =
-    configure(
-      "databricks.dicer.assigner.enableWatchRequestRateLimiting",
-      defaultValue = false
-    )
-
-  /**
-   * Set of services that are allowed to send watch requests to the assigner for any target. The
-   * services in this set are specified by their App Name (<internal link>). If
-   * the assigner receives a request from a service with a App Name that is not in this
-   * set and [[enableTargetValidationViaAppIdentifierHeaders]] is true, then the request's target is
-   * not trusted at face value and the assigner uses App Identifier headers attached to the
-   * request to validate the target. See `Assigner.validateTarget` for more details.
-   */
-  val trustedWatchAnyTargetServices: Set[String] = configure(
-    "databricks.dicer.assigner.trustedWatchAnyTargetServices",
-    defaultValue = Set.empty[String]
-  )
 }
 
 object DicerAssignerConf {
@@ -521,5 +539,6 @@ object DicerAssignerConf {
         )
   }
 
-  private[conf] val logger = PrefixLogger.create(this.getClass, "")
+  /** Logger for alerts raised while [[DicerAssignerConf]] interprets its configuration. */
+  private[conf] val logger: PrefixLogger = PrefixLogger.create(this.getClass, "")
 }

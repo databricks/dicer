@@ -143,6 +143,7 @@ class DicerTestEnvironment private[dicer] (
     private[dicer] val tlsFilePathsConfigOpt: Option[DicerTlsFilePathsConfig] = None,
     injectedAssignerPortOpt: Option[() => Int] = None) {
 
+  /** Logger for this environment. */
   private val logger = PrefixLogger.create(this.getClass, "")
 
   /**
@@ -292,6 +293,10 @@ class DicerTestEnvironment private[dicer] (
   }
 }
 
+/**
+ * Companion object for [[DicerTestEnvironment]]. Creates environments and defines the types used
+ * to build and freeze test assignments.
+ */
 object DicerTestEnvironment {
 
   /** For test environment, a target configuration must be created for dev. */
@@ -418,6 +423,7 @@ object DicerTestEnvironment {
     }
   }
 
+  /** Companion object for [[TestAssignmentBuilder]]. */
   object TestAssignmentBuilder {
 
     /** The address of the resource to which all unassigned keys are routed. */

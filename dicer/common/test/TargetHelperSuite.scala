@@ -4,8 +4,10 @@ import com.databricks.caching.util.TestUtils.loadTestData
 import com.databricks.dicer.common.test.ShouldServeRequestTargetTestDataP
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[TargetHelper.shouldServeRequestTarget]] over shared test data. */
 class TargetHelperSuite extends DatabricksTest {
 
+  /** Shared `shouldServeRequestTarget` test cases. */
   private val TEST_DATA: ShouldServeRequestTargetTestDataP =
     loadTestData[ShouldServeRequestTargetTestDataP](
       "dicer/common/test/data/should_serve_request_target_test_data.textproto"

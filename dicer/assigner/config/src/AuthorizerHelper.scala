@@ -16,7 +16,13 @@ private[assigner] object AuthorizerHelper {
    * a no-op - it accepts every target, client type, and header combination.
    */
   private[config] val DEFAULT_AUTHORIZER: Authorizer = new Authorizer {
-    override def checkAuthorized(
+    override def checkTargetAuthorization(
+        target: Target,
+        authenticatedAppName: Option[String],
+        authenticatedAppInstanceId: Option[String],
+        trustedWatchAnyTargetServices: Set[String]): Unit = ()
+
+    override def checkWatchAuthorization(
         target: Target,
         rpcContext: RPCContext,
         clientType: ClientType,

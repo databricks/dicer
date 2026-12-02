@@ -1,0 +1,140 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_library", "rust_test")
+load("@rules_pkg//pkg:pkg.bzl", "pkg_tar")
+
+pkg_tar(
+    name = "feature_rollout_configs_tar",
+    srcs = ["//dicer/client/feature-rollouts:feature_rollout_configs"],
+    extension = "tar",
+    strip_prefix = "/",
+)
+
+pkg_tar(
+    name = "test_feature_rollout_configs_tar",
+    srcs = ["//dicer/client/feature-rollouts:test_feature_rollout_configs"],
+    extension = "tar",
+    strip_prefix = "/",
+    testonly = True,
+)
+
+rust_library(
+    name = "feature-rollouts_lib",
+    srcs = [
+        "src/config_proto_parser.rs",
+        "src/dicer_client_feature_rollout_config.rs",
+        "src/dicer_client_feature_rollout_flag.rs",
+        "src/dicer_client_feature_rollout_flag_impl.rs",
+        "src/dicer_client_feature_rollout_rule.rs",
+        "src/dicer_client_feature_rollout_rule_override.rs",
+        "src/dicer_client_feature_rollout_scope.rs",
+        "src/lib.rs",
+    ],
+    compile_data = [":feature_rollout_configs_tar"],
+    crate_name = "dicer_rust_client_feature_rollouts",
+    rustc_env = {
+        "FEATURE_ROLLOUT_CONFIGS_TAR": "$(execpath :feature_rollout_configs_tar)",
+    },
+    visibility = ["//dicer:internal"],
+    deps = [
+        "//caching/rust/util:util_lib",
+        "//dicer/client/feature-rollouts/proto:dicer_client_feature_rollout_config_proto_library_buffa_lib",
+        "//dicer/client/feature-rollouts/proto:dicer_client_feature_rollout_config_proto_library_prost_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//wrappers/rust/metrics",
+        "//wrappers/rust/whereami",
+        "@crates//:anyhow",
+        "@crates//:buffa",
+        "@crates//:prometheus-client",
+        "@crates//:prost",
+        "@crates//:regex",
+        "@crates//:tar",
+        "@crates//:tonic",
+    ],
+)
+
+
+rust_test(
+    name = "dicer_client_feature_rollout_config_test",
+    srcs = ["tests/dicer_client_feature_rollout_config_test.rs"],
+    crate_features = ["test"],
+    data = ["//dicer/client/feature-rollouts/test/data"],
+    timeout = "short",
+    deps = [
+        ":feature-rollouts_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//dicer/client/feature-rollouts/proto:dicer_client_feature_rollout_config_proto_library_prost_lib",
+        "//dicer/client/feature-rollouts/test/proto:test_data_proto_buffa_lib",
+        "//dicer/client/feature-rollouts/test/proto:test_data_proto_prost_lib",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "dicer_client_feature_rollout_rule_override_test",
+    srcs = ["tests/dicer_client_feature_rollout_rule_override_test.rs"],
+    crate_features = ["test"],
+    data = ["//dicer/client/feature-rollouts/test/data"],
+    timeout = "short",
+    deps = [
+        ":feature-rollouts_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//dicer/client/feature-rollouts/proto:dicer_client_feature_rollout_config_proto_library_prost_lib",
+        "//dicer/client/feature-rollouts/test/proto:test_data_proto_buffa_lib",
+        "//dicer/client/feature-rollouts/test/proto:test_data_proto_prost_lib",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "dicer_client_feature_rollout_rule_test",
+    srcs = ["tests/dicer_client_feature_rollout_rule_test.rs"],
+    crate_features = ["test"],
+    data = ["//dicer/client/feature-rollouts/test/data"],
+    timeout = "short",
+    deps = [
+        ":feature-rollouts_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//dicer/client/feature-rollouts/proto:dicer_client_feature_rollout_config_proto_library_prost_lib",
+        "//dicer/client/feature-rollouts/test/proto:test_data_proto_buffa_lib",
+        "//dicer/client/feature-rollouts/test/proto:test_data_proto_prost_lib",
+        "//dicer/rust/common:common_lib",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "dicer_client_feature_rollout_scope_test",
+    srcs = ["tests/dicer_client_feature_rollout_scope_test.rs"],
+    crate_features = ["test"],
+    data = ["//dicer/client/feature-rollouts/test/data"],
+    timeout = "short",
+    deps = [
+        ":feature-rollouts_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//dicer/client/feature-rollouts/proto:dicer_client_feature_rollout_config_proto_library_prost_lib",
+        "//dicer/client/feature-rollouts/test/proto:test_data_proto_buffa_lib",
+        "//dicer/client/feature-rollouts/test/proto:test_data_proto_prost_lib",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "dicer_client_feature_rollout_flag_impl_test",
+    srcs = ["tests/dicer_client_feature_rollout_flag_impl_test.rs"],
+    compile_data = [":test_feature_rollout_configs_tar"],
+    crate_features = ["test"],
+    data = [":test_feature_rollout_configs_tar"],
+    rustc_env = {
+        "TEST_FEATURE_ROLLOUT_CONFIGS_TAR": "$(execpath :test_feature_rollout_configs_tar)"
+    },
+    timeout = "short",
+    deps = [
+        ":feature-rollouts_lib",
+        "//caching/rust/util/testing:testing_lib",
+        "//caching/rust/util:util_lib",
+        "//dicer/rust/client/feature-rollouts/testing:testing_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//wrappers/rust/metrics/testing",
+        "@crates//:tonic",
+    ],
+)

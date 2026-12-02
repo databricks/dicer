@@ -44,4 +44,8 @@ object DicerClientFeatureRolloutFlag {
   /** Name of the flag gating client-side rate limiting of Slicelet watch requests. */
   private[dicer] final val SLICELET_WATCH_RATE_LIMITING_FLAG_NAME: String =
     "slicelet-watch-rate-limiting"
+
+  /** Name of the flag gating whether the Slicelet reports per-Slice load distributions. */
+  private[dicer] final val SLICELET_LOAD_DISTRIBUTION_REPORT_FLAG_NAME: String =
+    "slicelet-load-distribution-report"
 }

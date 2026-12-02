@@ -15,6 +15,7 @@ import com.databricks.dicer.friend.external.test.TwoLevelShardingHeadersTestData
 import com.databricks.dicer.external.SliceKey
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[TwoLevelShardingHeaders]], driven by test data shared with the Rust suite. */
 class TwoLevelShardingHeadersSuite extends DatabricksTest {
 
   /**

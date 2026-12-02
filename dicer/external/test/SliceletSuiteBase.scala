@@ -23,6 +23,8 @@ import com.databricks.caching.util.TestUtils.{TestName, assertThrow, loadTestDat
 import com.databricks.caching.util.{
   AssertionWaiter,
   CachingErrorCode,
+  FakeSequentialExecutionContext,
+  FakeTypedClock,
   HyperLogLog,
   MetricUtils,
   Severity,
@@ -40,7 +42,12 @@ import com.databricks.conf.Configs
 import com.databricks.conf.trusted.ProjectConfByName
 import com.databricks.conf.trusted.LocationConf
 import com.databricks.conf.trusted.LocationConfTestUtils
-import com.databricks.dicer.client.{ClerkImpl, SliceletImpl, TestClientUtils, WatchAddress}
+import com.databricks.dicer.client.{
+  RealBlockingReadinessProvider,
+  SliceletImpl,
+  TestClientUtils,
+  WatchAddress
+}
 import com.databricks.dicer.client.TestClientUtils.FakeBlockingReadinessProvider
 import com.databricks.dicer.client.featurerollouts.DicerClientFeatureRolloutFlag
 import com.databricks.dicer.common.TargetHelper.TargetOps
@@ -63,6 +70,7 @@ import com.databricks.dicer.common.{
   AssignerServiceInfo,
   Assignment,
   AssignmentMetricsSource,
+  ClerkData,
   ClientRequest,
   Generation,
   Incarnation,
@@ -113,7 +121,17 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
    */
   protected val watchFromDataPlane: Boolean
 
+  /**
+   * The cluster URI that WhereAmI is expected to report for Slicelets in this suite, or "" if
+   * unknown.
+   */
   protected val expectedWhereAmIClusterUri: String
+
+  /**
+   * The client language (e.g. "Scala", "Rust") the implementation under test is expected to report
+   * in the `language` label of `dicer_client_build_info`.
+   */
+  protected def expectedClientLanguage: String
 
   /** The value to set for the `LOCATION` environment variable to indicate the cluster location. */
   protected def locationEnvVarJson: String
@@ -210,7 +228,7 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
       enableRateLimitingFeatureRollout: Boolean = false): SliceletHarness
 
   /** Generates a unique hostname to use for a Slicelet. */
-  private def generateSliceletHostname(): String = {
+  protected def generateSliceletHostname(): String = {
     // Replace ':' with '-' in the slicelet host name since URI cannot parse names with ':' in them.
     val hostname: String = s"$defaultTarget-$numSlicelets".replace(':', '-')
     numSlicelets += 1
@@ -543,6 +561,43 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
     }
   }
 
+  test("Slicelet records valid client version") {
+    // Test plan: Verify that the client versions are reported for a Slicelet.
+
+    // Setup: create a Slicelet with a conf that has a valid branch.
+    createSlicelet(testEnv)(
+      branch = Some(
+        "test_client_version_customer_2024-09-13_17.05.12Z_test-branch-name_ffff9654_1957847387"
+      )
+    )
+
+    val buildInfoMetricLabels: Vector[(String, String)] =
+      targetAndSourceMetricLabels :+ ("language" -> expectedClientLanguage)
+
+    // Verify: the client version is reported correctly for a valid branch.
+    assert(readPrometheusMetric("dicer_client_build_info", buildInfoMetricLabels) == 1)
+    assert(
+      readPrometheusMetric("dicer_client_commit_timestamp", targetAndSourceMetricLabels) ==
+      1726247112000L
+    )
+  }
+
+  test("Slicelet records invalid client version") {
+    // Test plan: Verify that the client versions are reported for a Slicelet.
+
+    // Setup: create a Slicelet with a conf that has an invalid branch.
+    createSlicelet(testEnv)(
+      branch = Some("test_client_version_invalid_customer_2024-09-13_ff^f9654_1957847387")
+    )
+
+    val buildInfoMetricLabels: Vector[(String, String)] =
+      targetAndSourceMetricLabels :+ ("language" -> expectedClientLanguage)
+
+    // Verify: the client version is reported correctly for an invalid branch.
+    assert(readPrometheusMetric("dicer_client_build_info", buildInfoMetricLabels) == 1)
+    assert(readPrometheusMetric("dicer_client_commit_timestamp", targetAndSourceMetricLabels) == 0L)
+  }
+
   test("Test debug name") {
     // Test plan: Check that the slicelet debug name is extracted as expected with a few examples.
 
@@ -635,12 +690,12 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
     slicelet.start(selfPort = 1234, listenerOpt = None)
 
     waitForAnySquid(testEnv)
-    assert(
-      getLatestSliceletWatchRequest(testEnv).get.subscriberData
-        .asInstanceOf[SliceletData]
-        .kubernetesNamespace ==
-      "namespace-from-env-var"
-    )
+    val request: ClientRequest = getLatestSliceletWatchRequest(testEnv).get
+    val sliceletData: SliceletData = request.subscriberData match {
+      case data: SliceletData => data
+      case ClerkData => fail(s"Expected SliceletData, got ClerkData: $request")
+    }
+    assert(sliceletData.kubernetesNamespace == "namespace-from-env-var")
 
     slicelet.stop()
   }
@@ -700,8 +755,10 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
     AssertionWaiter("Wait for the termination of slicelet1").await {
       val requestOpt: Option[ClientRequest] = getLatestSliceletWatchRequest(testEnv, squid1)
       assert(requestOpt.nonEmpty)
-      assert(requestOpt.get.subscriberData.isInstanceOf[SliceletData])
-      val sliceletData = requestOpt.get.subscriberData.asInstanceOf[SliceletData]
+      val sliceletData: SliceletData = requestOpt.get.subscriberData match {
+        case data: SliceletData => data
+        case ClerkData => fail(s"Expected SliceletData, got ClerkData: ${requestOpt.get}")
+      }
 
       assert(sliceletData.squid == squid1)
       assert(sliceletData.state == SliceletState.Terminating)
@@ -1466,8 +1523,10 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
       val requestOpt: Option[ClientRequest] = getLatestSliceletWatchRequest(testEnv)
       assert(requestOpt.isDefined)
       val request: ClientRequest = requestOpt.get
-      assert(request.subscriberData.isInstanceOf[SliceletData])
-      val sliceletData = request.subscriberData.asInstanceOf[SliceletData]
+      val sliceletData: SliceletData = request.subscriberData match {
+        case data: SliceletData => data
+        case ClerkData => fail(s"Expected SliceletData, got ClerkData: $request")
+      }
 
       // Verify that the SliceletData includes load attributed to the two Slices assigned to the
       // Slicelet.
@@ -1538,8 +1597,10 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
       val requestOpt: Option[ClientRequest] = getLatestSliceletWatchRequest(testEnv)
       assert(requestOpt.isDefined)
       val request: ClientRequest = requestOpt.get
-      assert(request.subscriberData.isInstanceOf[SliceletData])
-      val sliceletData = request.subscriberData.asInstanceOf[SliceletData]
+      val sliceletData: SliceletData = request.subscriberData match {
+        case data: SliceletData => data
+        case ClerkData => fail(s"Expected SliceletData, got ClerkData: $request")
+      }
 
       // Verify: the SliceletData includes load attributed to the three Slices assigned to the
       // Slicelet.
@@ -1593,8 +1654,10 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
       val requestOpt: Option[ClientRequest] = getLatestSliceletWatchRequest(testEnv)
       assert(requestOpt.isDefined)
       val request: ClientRequest = requestOpt.get
-      assert(request.subscriberData.isInstanceOf[SliceletData])
-      val sliceletData = request.subscriberData.asInstanceOf[SliceletData]
+      val sliceletData: SliceletData = request.subscriberData match {
+        case data: SliceletData => data
+        case ClerkData => fail(s"Expected SliceletData, got ClerkData: $request")
+      }
 
       val totalAttributedLoad: Double =
         sliceletData.attributedLoads.map((_: SliceletData.SliceLoad).primaryRateLoad).sum
@@ -1662,35 +1725,107 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
     )
 
     // Verify that a Clerk ultimately receives the assignment from the Slicelet.
-    val clerkConf: ClerkConf = TestClientUtils.createTestClerkConf(
-      sliceletPort = slicelet.activePort,
-      clientTlsFilePathsOpt = None
-    )
-    // Use explicit http:// scheme to construct the watch address because:
-    // - Without a scheme, Armeria gRPC client defaults to HTTPS even when empty TLS options are
-    //   configured.
-    // - The Rust Slicelet in tests runs a plain HTTP server (no TLS options are configured).
-    // - Explicit http:// ensures the Clerk connects via plain HTTP to the Rust Slicelet server.
-    val watchAddress = WatchAddress.fromAddress(s"http://localhost:${slicelet.activePort}")
-
-    val clerk = ClerkImpl.create(
-      clerkConf,
-      expectedSliceletTargetIdentifier,
-      watchAddress, { resourceAddress: ResourceAddress =>
-        resourceAddress
-      },
-      sourceIpOpt = None
-    )
+    val clerk: Clerk[ResourceAddress] =
+      testEnv.createClerk(expectedSliceletTargetIdentifier, slicelet.activePort)
 
     AssertionWaiter("Wait for assignment").await {
       val clerkAssignmentOpt: Option[Assignment] =
-        clerk.forTest.getLatestAssignmentOpt
+        clerk.impl.forTest.getLatestAssignmentOpt
       assert(clerkAssignmentOpt.contains(assignment))
     }
 
     // Stop the Slicelet and Clerk created for the test.
     slicelet.stop()
-    clerk.stop()
+    clerk.forTest.stop()
+  }
+
+  test("Slicelet uses a newer assignment that a Clerk sends in a watch request") {
+    // Test plan: verify that a Slicelet takes in a newer assignment that a Clerk puts in its watch
+    // request, and sends it on to the Assigner. Freeze an assignment at the Assigner so that the
+    // Assigner sends nothing newer. Point a Clerk at the Slicelet and inject a newer assignment
+    // into the Clerk. Wait until the Slicelet uses the newer assignment. Then wait until the
+    // Slicelet's watch requests tell the Assigner about it. Last, check through the Clerk's watch
+    // request metrics that the Slicelet's reply tells the Clerk that the Slicelet has the
+    // assignment, so the Clerk stops sending it.
+
+    // The Slicelet holds the Clerk's watch requests until they time out, because it has no newer
+    // generation for them. The short watch RPC timeout makes the Slicelet suggest a shorter
+    // timeout to the Clerk. The other values are the ones `createSlicelet` uses by default.
+    val slicelet: SliceletHarness = createSlicelet(testEnv)(
+      extraDbConfFlags = TestClientUtils.createSliceletDbConfFlags(
+        assignerPort = testEnv.getAssignerPort,
+        sliceletRpcPort = 0,
+        watchFromDataPlane = watchFromDataPlane,
+        watchRpcTimeoutOpt = Some(500.milliseconds),
+        enableRateLimitingOverrideOpt = None
+      )
+    )
+    slicelet.start(selfPort = 1234, None)
+    val squid: Squid = waitForSquidWithPort(testEnv, 1234)
+
+    // Freeze the assignment at the Assigner and wait until the Slicelet uses it.
+    val proposal: SliceMap[ProposedSliceAssignment] = createProposal(
+      ("" -- fp("Fili")) -> Seq("Pod0"),
+      (fp("Fili") -- ∞) -> Seq(squid)
+    )
+    val frozenAssignment: Assignment =
+      TestUtils.awaitResult(setAndFreezeAssignment(testEnv, proposal), Duration.Inf)
+    AssertionWaiter("Slicelet uses the frozen assignment").await {
+      assert(slicelet.latestAssignmentOpt.contains(frozenAssignment))
+    }
+
+    // Point a Clerk at the Slicelet and wait until it learns the frozen assignment from the
+    // Slicelet.
+    val clerk: Clerk[ResourceAddress] =
+      testEnv.createClerk(expectedSliceletTargetIdentifier, slicelet.activePort)
+    AssertionWaiter("Clerk learns the frozen assignment from the Slicelet").await {
+      assert(clerk.impl.forTest.getLatestAssignmentOpt.contains(frozenAssignment))
+    }
+
+    // Give the Clerk an assignment that neither the Slicelet nor the Assigner knows. The Clerk
+    // then puts it in its next watch request to the Slicelet.
+    val newerGeneration = Generation(
+      frozenAssignment.generation.incarnation,
+      frozenAssignment.generation.number.value + 1
+    )
+    val newerAssignment: Assignment = frozenAssignment.copy(generation = newerGeneration)
+
+    // Returns how many of the Clerk's watch requests that carried an assignment got a reply saying
+    // the Slicelet is in sync with the Clerk.
+    def getNumInSyncClerkAssignmentRequests: Double = {
+      MetricUtils.getMetricValuesSum(
+        CollectorRegistry.defaultRegistry,
+        "dicer_client_watch_request_outcomes_total",
+        Map(
+          "targetName" -> expectedSliceletTargetIdentifier.getTargetNameLabel,
+          "clientType" -> ClientType.Clerk.getMetricLabel,
+          "requestState" -> "knownAssignment",
+          "responseOutcome" -> "inSync"
+        )
+      )
+    }
+    val numInSyncAssignmentRequestsBeforeInjection: Double = getNumInSyncClerkAssignmentRequests
+    clerk.impl.forTest.injectAssignment(newerAssignment)
+
+    AssertionWaiter("Slicelet uses the assignment from the Clerk").await {
+      assert(slicelet.latestAssignmentOpt.contains(newerAssignment))
+    }
+    AssertionWaiter("Slicelet sends the assignment from the Clerk to the Assigner").await {
+      val requestOpt: Option[ClientRequest] = getLatestSliceletWatchRequest(testEnv, squid)
+      assert(requestOpt.exists { request: ClientRequest =>
+        request.syncAssignmentState.getKnownGeneration == newerGeneration
+      })
+    }
+
+    // The Slicelet's reply to the Clerk's request tells the Clerk that the Slicelet knows the
+    // newer generation. After that reply, the Clerk sends only a generation, not the full
+    // assignment.
+    AssertionWaiter("Slicelet tells the Clerk that it has the assignment").await {
+      assert(getNumInSyncClerkAssignmentRequests > numInSyncAssignmentRequestsBeforeInjection)
+    }
+
+    slicelet.stop()
+    clerk.forTest.stop()
   }
 
   test("No assignment for mismatched target") {
@@ -1717,23 +1852,9 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
       assert(slicelet.hasReceivedAssignment)
     }
 
-    // Point a Clerk for another target at the Slicelet. The watch address names http:// because
-    // the Rust Slicelet's test server speaks plain HTTP, and the Armeria client otherwise assumes
-    // HTTPS.
+    // Point a Clerk for another target at the Slicelet.
     val clerkTarget: Target = targetFactory(None, s"$getSafeName-other")
-    val clerkConf: ClerkConf = TestClientUtils.createTestClerkConf(
-      sliceletPort = slicelet.activePort,
-      clientTlsFilePathsOpt = None
-    )
-    val watchAddress = WatchAddress.fromAddress(s"http://localhost:${slicelet.activePort}")
-    val clerk = ClerkImpl.create(
-      clerkConf,
-      clerkTarget,
-      watchAddress, { resourceAddress: ResourceAddress =>
-        resourceAddress
-      },
-      sourceIpOpt = None
-    )
+    val clerk: Clerk[ResourceAddress] = testEnv.createClerk(clerkTarget, slicelet.activePort)
 
     // The Clerk runs in this process whichever implementation the Slicelet is, so its watch
     // outcomes are read from this process's metrics rather than through `readPrometheusMetric`.
@@ -1754,10 +1875,10 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
         ) >= 1
       )
     }
-    assert(clerk.forTest.getLatestAssignmentOpt.isEmpty)
+    assert(clerk.impl.forTest.getLatestAssignmentOpt.isEmpty)
 
     slicelet.stop()
-    clerk.stop()
+    clerk.forTest.stop()
   }
 
   test("Assigner sees a NOT_READY Slicelet when Slicelet's server reports it is not ready") {
@@ -1778,14 +1899,13 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
     AssertionWaiter("Wait for Assigner to receive SliceletData from this Slicelet").await {
       val requestOpt: Option[ClientRequest] = getLatestSliceletWatchRequest(testEnv, squid)
       assert(requestOpt.nonEmpty)
-      assert(requestOpt.get.subscriberData.isInstanceOf[SliceletData])
-      val sliceletData = requestOpt.get.subscriberData.asInstanceOf[SliceletData]
+      val sliceletData: SliceletData = requestOpt.get.subscriberData match {
+        case data: SliceletData => data
+        case ClerkData => fail(s"Expected SliceletData, got ClerkData: ${requestOpt.get}")
+      }
       assert(sliceletData.state == SliceletState.NotReady)
     }
 
-    // TODO(<internal bug>): verify this Squid is NOT in the assignment when Dicer stops routing traffic
-    //  to pods with Slicelets in NOT_READY state
-    // NOT_READY Slicelet is still in assignment.
     assert(waitForSquidWithPort(testEnv, port) == squid)
 
     // Verify that eventually the number of observations for the NOT_READY state exceed the number
@@ -1820,8 +1940,10 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
     AssertionWaiter(s"Wait for initial state $expectedInitialState").await {
       val requestOpt: Option[ClientRequest] = getLatestSliceletWatchRequest(testEnv, squid)
       assert(requestOpt.nonEmpty)
-      assert(requestOpt.get.subscriberData.isInstanceOf[SliceletData])
-      val sliceletData = requestOpt.get.subscriberData.asInstanceOf[SliceletData]
+      val sliceletData: SliceletData = requestOpt.get.subscriberData match {
+        case data: SliceletData => data
+        case ClerkData => fail(s"Expected SliceletData, got ClerkData: ${requestOpt.get}")
+      }
       assert(sliceletData.state == expectedInitialState)
     }
 
@@ -1832,8 +1954,10 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
     AssertionWaiter("Wait for TERMINATING state").await {
       val requestOpt: Option[ClientRequest] = getLatestSliceletWatchRequest(testEnv, squid)
       assert(requestOpt.nonEmpty)
-      assert(requestOpt.get.subscriberData.isInstanceOf[SliceletData])
-      val sliceletData = requestOpt.get.subscriberData.asInstanceOf[SliceletData]
+      val sliceletData: SliceletData = requestOpt.get.subscriberData match {
+        case data: SliceletData => data
+        case ClerkData => fail(s"Expected SliceletData, got ClerkData: ${requestOpt.get}")
+      }
       assert(sliceletData.state == SliceletState.Terminating)
     }
 
@@ -1865,8 +1989,10 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
     AssertionWaiter("Wait for initial NOT_READY state").await {
       val requestOpt: Option[ClientRequest] = getLatestSliceletWatchRequest(testEnv, squid)
       assert(requestOpt.nonEmpty)
-      assert(requestOpt.get.subscriberData.isInstanceOf[SliceletData])
-      val sliceletData = requestOpt.get.subscriberData.asInstanceOf[SliceletData]
+      val sliceletData: SliceletData = requestOpt.get.subscriberData match {
+        case data: SliceletData => data
+        case ClerkData => fail(s"Expected SliceletData, got ClerkData: ${requestOpt.get}")
+      }
       assert(sliceletData.state == SliceletState.NotReady)
     }
 
@@ -1877,8 +2003,10 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
     AssertionWaiter("Wait for transition to RUNNING state").await {
       val requestOpt: Option[ClientRequest] = getLatestSliceletWatchRequest(testEnv, squid)
       assert(requestOpt.nonEmpty)
-      assert(requestOpt.get.subscriberData.isInstanceOf[SliceletData])
-      val sliceletData = requestOpt.get.subscriberData.asInstanceOf[SliceletData]
+      val sliceletData: SliceletData = requestOpt.get.subscriberData match {
+        case data: SliceletData => data
+        case ClerkData => fail(s"Expected SliceletData, got ClerkData: ${requestOpt.get}")
+      }
       assert(sliceletData.state == SliceletState.Running)
     }
 
@@ -2415,6 +2543,8 @@ object SliceletSuiteBase {
  */
 abstract class ScalaSliceletSuite extends SliceletSuiteBase {
 
+  final override protected def expectedClientLanguage: String = "Scala"
+
   final override protected def configureAppIdentifierForTest(
       name: String,
       instanceId: String): Unit = {
@@ -2444,6 +2574,48 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
       useFakeReadinessProvider: Boolean,
       enableRateLimitingOverrideOpt: Option[Boolean],
       enableRateLimitingFeatureRollout: Boolean): ScalaSliceletHarness = {
+    val conf: SliceletConf = createSliceletConf(
+      internalTestEnv,
+      sliceletHostname,
+      sliceletUuid,
+      sliceletKubernetesNamespace,
+      branch,
+      extraDbConfFlags,
+      extraEnvVars,
+      enableRateLimitingOverrideOpt,
+      enableRateLimitingFeatureRollout
+    )
+    if (useFakeReadinessProvider) {
+      val fakeReadinessProvider = new FakeBlockingReadinessProvider()
+      new ScalaSliceletHarness(
+        Slicelet.forTestStatic.createFromImpl(
+          SliceletImpl.createForExternalWithReadinessProvider(
+            conf,
+            defaultTarget,
+            fakeReadinessProvider
+          )
+        ),
+        fakeReadinessProviderOpt = Some(fakeReadinessProvider)
+      )
+    } else {
+      new ScalaSliceletHarness(Slicelet(conf, defaultTarget), fakeReadinessProviderOpt = None)
+    }
+  }
+
+  /**
+   * Creates a [[SliceletConf]], and configures the location information from `extraEnvVars`. See
+   * [[createSlicelet]] for the parameters.
+   */
+  private def createSliceletConf(
+      internalTestEnv: InternalDicerTestEnvironment,
+      sliceletHostname: Option[String],
+      sliceletUuid: Option[String],
+      sliceletKubernetesNamespace: Option[String],
+      branch: Option[String],
+      extraDbConfFlags: Map[String, Any],
+      extraEnvVars: Map[String, String],
+      enableRateLimitingOverrideOpt: Option[Boolean],
+      enableRateLimitingFeatureRollout: Boolean): SliceletConf = {
     // Configure the location information.
     val locationConf: LocationConf = LocationConfTestUtils.newTestLocationConfig(
       envMap = extraEnvVars
@@ -2480,7 +2652,7 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
       rawConf += "databricks.branch.name" -> branch
     }
 
-    val conf = new ProjectConfByName("test", Configs.parseMap(rawConf)) with SliceletConf {
+    new ProjectConfByName("test", Configs.parseMap(rawConf)) with SliceletConf {
       override def dicerTlsOptions: Option[TLSOptions] = None
       override def dicerClientTlsOptions: Option[TLSOptions] =
         TestTLSOptions.clientTlsOptionsOpt
@@ -2495,22 +2667,6 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
           flagName == DicerClientFeatureRolloutFlag.SLICELET_WATCH_RATE_LIMITING_FLAG_NAME
         else
           super.isFeatureRolloutFlagEnabled(flagName, target)
-    }
-
-    if (useFakeReadinessProvider) {
-      val fakeReadinessProvider = new FakeBlockingReadinessProvider()
-      new ScalaSliceletHarness(
-        Slicelet.forTestStatic.createFromImpl(
-          SliceletImpl.createForExternalWithReadinessProvider(
-            conf,
-            defaultTarget,
-            fakeReadinessProvider
-          )
-        ),
-        fakeReadinessProviderOpt = Some(fakeReadinessProvider)
-      )
-    } else {
-      new ScalaSliceletHarness(Slicelet(conf, defaultTarget), fakeReadinessProviderOpt = None)
     }
   }
 
@@ -2565,6 +2721,89 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
       assert(requestOpt.get.subscriberData.isInstanceOf[SliceletData])
       val sliceletData = requestOpt.get.subscriberData.asInstanceOf[SliceletData]
       assert(sliceletData.state == SliceletState.Running)
+    }
+
+    slicelet.stop()
+  }
+
+  test("Slicelet sends heartbeats without load when reading the load fails") {
+    // Test plan: Verify that when reading the load fails, the Slicelet still sends heartbeats,
+    // without load, and fires a DEGRADED alert. Verify this by starting a Slicelet whose clock is
+    // 1 hour before SliceLoad.MAX_WINDOW_EPOCH_SECONDS and waiting for a heartbeat with load. Then
+    // move the clock past the limit, which makes reading the load fail, and wait for a heartbeat
+    // with no load and for the alert.
+
+    // Note: this test is Scala-only because the Rust Slicelet always uses the system clock.
+    val initialProposal = createProposal(("" -- ∞) -> Seq("other_pod"))
+    TestUtils.awaitResult(setAndFreezeAssignment(testEnv, initialProposal), Duration.Inf)
+
+    // The clock must be near the limit before the Slicelet exists: its load counters measure time
+    // from their creation in `Int` seconds, which overflows if the clock then jumps ~68 years.
+    val sliceletSec: FakeSequentialExecutionContext =
+      FakeSequentialExecutionContext.create("fake-clock-slicelet")
+    val fakeClock: FakeTypedClock = sliceletSec.getClock
+    val secondsToLimit: Long =
+      SliceletData.SliceLoad.MAX_WINDOW_EPOCH_SECONDS - fakeClock.instant().getEpochSecond
+    fakeClock.advanceBy((secondsToLimit - 1.hour.toSeconds).seconds)
+
+    val conf: SliceletConf = createSliceletConf(
+      testEnv,
+      sliceletHostname = Some(generateSliceletHostname()),
+      sliceletUuid = Some(UUID.randomUUID().toString),
+      sliceletKubernetesNamespace = Some("localhost-namespace"),
+      branch = None,
+      extraDbConfFlags = Map.empty,
+      extraEnvVars = defaultExtraEnvVars,
+      enableRateLimitingOverrideOpt = Some(false),
+      enableRateLimitingFeatureRollout = false
+    )
+    val sliceletImpl: SliceletImpl = SliceletImpl.create(
+      sliceletSec,
+      WatchAddress.fromHostPort(conf.assignerHost, conf.dicerAssignerRpcPort, Some("https")),
+      conf,
+      expectedSliceletTargetIdentifier,
+      RealBlockingReadinessProvider
+    )
+    val slicelet =
+      new ScalaSliceletHarness(
+        Slicelet.forTestStatic.createFromImpl(sliceletImpl),
+        fakeReadinessProviderOpt = None
+      )
+    slicelet.start(selfPort = 1234, listenerOpt = None)
+    val squid: Squid = slicelet.squid
+    setAndFreezeAssignment(testEnv, createProposal(("" -- ∞) -> Seq(squid)))
+
+    // Returns the SliceletData of the latest heartbeat from the Slicelet. Heartbeats come at the
+    // Assigner's real-time watch timeout, but retries after a failed watch wait on the fake clock,
+    // so move it a little on each call.
+    def getLatestSliceletData: SliceletData = {
+      fakeClock.advanceBy(10.milliseconds)
+      val requestOpt: Option[ClientRequest] = getLatestSliceletWatchRequest(testEnv, squid)
+      assert(requestOpt.isDefined)
+      requestOpt.get.subscriberData match {
+        case sliceletData: SliceletData => sliceletData
+        case other => fail(s"expected SliceletData, got $other")
+      }
+    }
+    AssertionWaiter("Wait for a heartbeat with load").await {
+      val sliceletData: SliceletData = getLatestSliceletData
+      assert(sliceletData.attributedLoads.nonEmpty)
+      assert(sliceletData.unattributedLoadOpt.isDefined)
+    }
+
+    val alertCountTracker: MetricUtils.ChangeTracker[Int] = MetricUtils.ChangeTracker { () =>
+      MetricUtils.getPrefixLoggerErrorCount(
+        Severity.DEGRADED,
+        CachingErrorCode.SLICELET_LOAD_ACCUMULATOR_UNEXPECTED_ERROR,
+        prefix = sliceletImpl.toString
+      )
+    }
+    fakeClock.advanceBy(2.hours)
+    AssertionWaiter("Wait for a heartbeat without load and the alert").await {
+      val sliceletData: SliceletData = getLatestSliceletData
+      assert(sliceletData.attributedLoads.isEmpty)
+      assert(sliceletData.unattributedLoadOpt.isEmpty)
+      assert(alertCountTracker.totalChange() >= 1)
     }
 
     slicelet.stop()
@@ -2909,45 +3148,6 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
     slicelet.stop()
   }
 
-  // TODO(<internal bug>): Move to the parent test suite once branch information is available in Rust.
-  test("Slicelet records valid client version") {
-    // Test plan: Verify that the client versions are reported for a Slicelet.
-
-    // Setup: create a Slicelet with a conf that has a valid branch.
-    createSlicelet(testEnv)(
-      branch = Some(
-        "test_client_version_customer_2024-09-13_17.05.12Z_test-branch-name_ffff9654_1957847387"
-      )
-    )
-
-    val buildInfoMetricLabels: Vector[(String, String)] =
-      targetAndSourceMetricLabels :+ ("language" -> "Scala")
-
-    // Verify: the client version is reported correctly for a valid branch.
-    assert(readPrometheusMetric("dicer_client_build_info", buildInfoMetricLabels) == 1)
-    assert(
-      readPrometheusMetric("dicer_client_commit_timestamp", targetAndSourceMetricLabels) ==
-      1726247112000L
-    )
-  }
-
-  // TODO(<internal bug>): Move to the parent test suite once branch information is available in Rust.
-  test("Slicelet records invalid client version") {
-    // Test plan: Verify that the client versions are reported for a Slicelet.
-
-    // Setup: create a Slicelet with a conf that has an invalid branch.
-    createSlicelet(testEnv)(
-      branch = Some("test_client_version_invalid_customer_2024-09-13_ff^f9654_1957847387")
-    )
-
-    val buildInfoMetricLabels: Vector[(String, String)] =
-      targetAndSourceMetricLabels :+ ("language" -> "Scala")
-
-    // Verify: the client version is reported correctly for an invalid branch.
-    assert(readPrometheusMetric("dicer_client_build_info", buildInfoMetricLabels) == 1)
-    assert(readPrometheusMetric("dicer_client_commit_timestamp", targetAndSourceMetricLabels) == 0L)
-  }
-
   // The metric that this test case verifies is only there temporarily to help us determine if it's
   // safe to start making Scala clients populate their k8s cluster URIs, so there's no point in
   // adding it to the Rust Slicelet.
@@ -3046,6 +3246,8 @@ private class LoggingListener(slicelet: SliceletHarness) extends SliceletListene
 
   /** All the events received by onAssignmentUpdated. */
   private val events = new ArrayBuffer[SliceSetImpl]
+
+  /** Guards [[events]]. */
   private val lock = new ReentrantLock()
 
   /**
@@ -3075,6 +3277,10 @@ private class LoggingListener(slicelet: SliceletHarness) extends SliceletListene
   }
 }
 
+/**
+ * Mixin that makes [[SliceletSuiteBase.targetFactory]] create Kubernetes targets, or plain name
+ * targets when no cluster URI is given.
+ */
 private[external] trait SliceletSuiteWithKubernetesTargetFactory extends SliceletSuiteBase {
   override protected def targetFactory: (Option[URI], String) => Target =
     (clusterUriOpt: Option[URI], name: String) =>
@@ -3084,6 +3290,10 @@ private[external] trait SliceletSuiteWithKubernetesTargetFactory extends Slicele
       }
 }
 
+/**
+ * Mixin that makes [[SliceletSuiteBase.targetFactory]] create app targets with a safe-transformed
+ * name and instance ID "instance-id". The cluster URI is ignored.
+ */
 private[external] trait SliceletSuiteWithAppTargetFactory extends SliceletSuiteBase {
   override protected def targetFactory: (Option[URI], String) => Target =
     (_, name: String) => Target.createAppTarget(transformToSafeAppTargetName(name), "instance-id")

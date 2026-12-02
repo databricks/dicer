@@ -132,13 +132,12 @@ object MutableSliceMap {
   }
 
   /**
-   * REQUIRES: `range` bounds follow the semantics of [[Slice]], i.e. it has a closed lower bound,
-   * and if it has an upper bound then it is open. This is satisfied by the invariants on `entries`
-   * when used in this class.
-   *
-   * Converts a [[Range]] to an equivalent [[Slice]], or throws [[IllegalArgumentException]] if
-   * there is no equivalent representation.
+   * Converts a [[Range]] to an equivalent [[Slice]]. Every range taken from `entries` has one,
+   * because of the invariants on `entries`.
    */
+  @throws[IllegalArgumentException](
+    "if `range` does not have a closed lower bound and an open or absent upper bound"
+  )
   private def sliceFromRange(range: Range[SliceKey]): Slice = {
     require(range.hasLowerBound)
     require(range.lowerBoundType() == BoundType.CLOSED)

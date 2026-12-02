@@ -4,6 +4,7 @@ import java.util.concurrent.locks.ReentrantLock
 import javax.annotation.concurrent.{GuardedBy, ThreadSafe}
 import scala.collection.mutable
 import io.grpc.Status
+import com.databricks.caching.util.AssertMacros.iassert
 import com.databricks.caching.util.Lock.withLock
 
 import scala.concurrent.{Future, Promise}
@@ -18,9 +19,9 @@ import com.databricks.caching.util.WatchCell.{Active, Initial, State, Terminal}
  * error is propagated to the subscribers and all subscribers are unsubscribed from the cell.
  * After this point no more values or errors can be provided to the cell. Subscribers watch the cell
  * using the `watch` call and terminate their watching using the `cancel` call. The producer
- * provides values using [[setValue]] and an error using [[setErrorStatus]]. At any point, the
- * caller can check the latest value (even after an error) using [[getLatestValueOpt]] or the final
- * error status using [[getStatus]]. This abstraction is thread-safe.
+ * provides values using [[setValue]] or [[compute]] and an error using [[setErrorStatus]]. At any
+ * point, the caller can check the latest value (even after an error) using [[getLatestValueOpt]]
+ * or the final error status using [[getStatus]]. This abstraction is thread-safe.
  */
 @ThreadSafe
 sealed class WatchCell[T] extends WatchCell.Consumer[T] with WatchCell.Producer[T] {
@@ -140,29 +141,17 @@ sealed class WatchCell[T] extends WatchCell.Consumer[T] with WatchCell.Producer[
   // Producer calls.
 
   override def setValue(newValue: T): Unit = withLock(lock) {
-    require(newValue != null, "Value cannot be set to null")
-    val newState: Active[T] = state match {
-      case _: Initial[T] | _: Active[T] =>
-        new Active[T](Some(newValue))
-      case terminal: Terminal[T] =>
-        throw new IllegalStateException(
-          s"Setting value when an error already exists (${terminal.status}): $newValue"
-        )
-    }
+    setValueLocked(newValue)
+  }
 
-    // Write the value before dispatching any callbacks so that they're guaranteed to observe
-    // at least this value through `getLatestValueOpt`. Ordering is important because
-    // `getLatestValueOpt` doesn't acquire the lock.
-    state = newState
-
-    for (callback: StreamCallback[T] <- watchCallbacks) {
-      callback.executeOnSuccess(newValue)
+  override def compute[R](f: Option[T] => (Option[T], R)): R = withLock(lock) {
+    // `f` runs before any change to `state`. If `f` throws, `withLock` releases the lock and the
+    // cell keeps its value.
+    val (newValueOpt, result): (Option[T], R) = f(getLatestValueOpt)
+    for (newValue: T <- newValueOpt) {
+      setValueLocked(newValue)
     }
-    for (promise: Promise[Unit] <- notifyInitialPromises) {
-      promise.trySuccess(())
-    }
-    // Clean up all the backing promises.
-    notifyInitialPromises.clear()
+    result
   }
 
   override def setErrorStatus(newStatus: Status): Unit = withLock(lock) {
@@ -186,6 +175,38 @@ sealed class WatchCell[T] extends WatchCell.Consumer[T] with WatchCell.Producer[
       callback.executeOnFailure(newStatus)
     }
     watchCallbacks.clear()
+    for (promise: Promise[Unit] <- notifyInitialPromises) {
+      promise.trySuccess(())
+    }
+    // Clean up all the backing promises.
+    notifyInitialPromises.clear()
+  }
+
+  /**
+   * PRECONDITION: [[lock]] is held by the current thread.
+   *
+   * See [[setValue]].
+   */
+  private def setValueLocked(newValue: T): Unit = {
+    iassert(lock.isHeldByCurrentThread, "lock must be held")
+    require(newValue != null, "Value cannot be set to null")
+    val newState: Active[T] = state match {
+      case _: Initial[T] | _: Active[T] =>
+        new Active[T](Some(newValue))
+      case terminal: Terminal[T] =>
+        throw new IllegalStateException(
+          s"Setting value when an error already exists (${terminal.status}): $newValue"
+        )
+    }
+
+    // Write the value before dispatching any callbacks so that they're guaranteed to observe
+    // at least this value through `getLatestValueOpt`. Ordering is important because
+    // `getLatestValueOpt` doesn't acquire the lock.
+    state = newState
+
+    for (callback: StreamCallback[T] <- watchCallbacks) {
+      callback.executeOnSuccess(newValue)
+    }
     for (promise: Promise[Unit] <- notifyInitialPromises) {
       promise.trySuccess(())
     }
@@ -312,6 +333,8 @@ sealed class WatchValueCell[T] extends WatchValueCell.Consumer[T] with WatchValu
   // Producer calls.
 
   override def setValue(newValue: T): Unit = cell.setValue(newValue)
+
+  override def compute[R](f: Option[T] => (Option[T], R)): R = cell.compute(f)
 }
 
 /** Declares "Producer" and "Consumer" behaviors for [[WatchValueCell]]. */
@@ -349,6 +372,20 @@ object WatchValueCell {
      * Sets the value of the cell to be `newValue`.
      */
     def setValue(newValue: T): Unit
+
+    /**
+     * REQUIRES: `f` does not block, and does not call [[setValue]] or [[compute]] on this cell.
+     * REQUIRES: if `f` returns a new value, it is not `null` and the cell has not already received
+     * an error.
+     *
+     * Atomically replaces the value of the cell based on its latest value. `f` receives the latest
+     * value, or `None` if the cell has no value yet. It returns `(Some(newValue), result)` to set
+     * `newValue`, or `(None, result)` to keep the current value. Returns `result`.
+     *
+     * To avoid race conditions, use [[compute]] rather than `getLatestValueOpt` followed by
+     * [[setValue]]. If `f` throws, the cell keeps its value and the exception propagates.
+     */
+    def compute[R](f: Option[T] => (Option[T], R)): R
   }
 }
 

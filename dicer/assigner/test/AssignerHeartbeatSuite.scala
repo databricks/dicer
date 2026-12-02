@@ -39,15 +39,16 @@ class AssignerHeartbeatSuite extends DatabricksTest {
   /** The opId used in the heartbeat requests. */
   private var opId: Long = 1L
 
-  private def getNextOpId: Long = {
-    opId += 1
-    opId
-  }
-
   /** A helper class for creating PreferredAssigner stubs. */
   private val preferredAssignerServerHelper = new PreferredAssignerServerHelper(
     assignerTlsOptionsOpt = Some(TestTLSOptions.clientTlsOptions)
   )
+
+  /** Returns a new opId, greater than all opIds returned before, for a heartbeat request. */
+  private def getNextOpId: Long = {
+    opId += 1
+    opId
+  }
 
   /** Constructs and Sends the heartbeat response and verifies it against the expected response. */
   private def sendHeartbeatAndVerifyResponse(

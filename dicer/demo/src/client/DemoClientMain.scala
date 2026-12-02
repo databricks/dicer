@@ -57,6 +57,15 @@ object DemoClientMain extends DatabricksMain("dicer-demo-client") {
   /** Minimum delay between requests to stay under the max QPS. */
   private val MIN_DELAY: FiniteDuration = 1.second / MAX_QPS
 
+  /** How long to wait for the Clerk to receive its initial assignment before giving up. */
+  private val CLERK_READY_TIMEOUT: FiniteDuration = 60.seconds
+
+  /** How long to wait for the response to a single request to the demo server. */
+  private val REQUEST_TIMEOUT: FiniteDuration = 5.seconds
+
+  /** DNS name that TLS connections to the demo server verify its certificate against. */
+  private val SERVER_TLS_DOMAIN_NAME: String = "demo-server.demo-server.svc.cluster.local"
+
   /**
    * Simulate changing access patterns over time. The client is single-threaded so we don't need to
    * lock this state.
@@ -87,7 +96,7 @@ object DemoClientMain extends DatabricksMain("dicer-demo-client") {
         case Some(tlsOptions) =>
           Grpc
             .newChannelBuilderForAddress(uri.getHost, uri.getPort, tlsOptions.channelCredentials())
-            .overrideAuthority("demo-server.demo-server.svc.cluster.local")
+            .overrideAuthority(SERVER_TLS_DOMAIN_NAME)
         case None =>
           Grpc.newChannelBuilderForAddress(
             uri.getHost,
@@ -107,7 +116,7 @@ object DemoClientMain extends DatabricksMain("dicer-demo-client") {
     // out. For this use case we take a hard dependency on being able to route requests to the
     // demo-server, if that is undesirable then this can be skipped and instead handle the case of
     // `Clerk.getStubForKey` returning `None`.
-    Await.result(clerk.ready, 60.seconds)
+    Await.result(clerk.ready, CLERK_READY_TIMEOUT)
     logger.info("Clerk is ready, starting request loop")
 
     val random: Random = new Random()
@@ -138,7 +147,7 @@ object DemoClientMain extends DatabricksMain("dicer-demo-client") {
               case Operation.GET =>
                 val request: GetValueRequestP = GetValueRequestP(key = Some(key))
                 val responseFuture: Future[GetValueResponseP] = stub.getValue(request)
-                val response: GetValueResponseP = Await.result(responseFuture, 5.seconds)
+                val response: GetValueResponseP = Await.result(responseFuture, REQUEST_TIMEOUT)
                 f"Key=$key%4d, Value=${response.value}"
 
               case Operation.PUT =>
@@ -146,13 +155,13 @@ object DemoClientMain extends DatabricksMain("dicer-demo-client") {
                 val request: PutValueRequestP =
                   PutValueRequestP(key = Some(key), value = Some(value))
                 val responseFuture: Future[PutValueResponseP] = stub.putValue(request)
-                Await.result(responseFuture, 5.seconds)
+                Await.result(responseFuture, REQUEST_TIMEOUT)
                 f"Key=$key%4d, Value=$value"
 
               case Operation.DELETE =>
                 val request: DeleteValueRequestP = DeleteValueRequestP(key = Some(key))
                 val responseFuture: Future[DeleteValueResponseP] = stub.deleteValue(request)
-                Await.result(responseFuture, 5.seconds)
+                Await.result(responseFuture, REQUEST_TIMEOUT)
                 f"Key=$key%4d"
             }
 

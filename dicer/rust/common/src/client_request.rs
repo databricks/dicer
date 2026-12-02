@@ -37,7 +37,7 @@ use crate::{slice_from_proto, slice_to_proto, Generation};
 static LOGGER: LazyLock<PrefixLogger> = LazyLock::new(|| PrefixLogger::new("ClientRequest", ""));
 
 /// The parsed and validated representation of [`ClientRequestP`].
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ClientRequest {
     target: Target,
     sync_assignment_state: SyncAssignmentState,
@@ -460,6 +460,53 @@ impl SliceLoad {
         })
     }
 
+    // Filters to only keep the top keys that are above the threshold.
+    pub fn filter_keys_above_threshold(&mut self, threshold: f64) {
+        self.top_keys
+            .retain(|key_load| key_load.underestimated_primary_rate_load >= threshold);
+    }
+
+    /// Gets the primary rate load (e.g., time-weighted mean of QPS). "Primary" to distinguish
+    /// from the (as yet unsupported) other load measurements. "Rate" to distinguish from
+    /// (as yet unsupported) gauge measurements (e.g., memory usage) which must be provided
+    /// through synthesized incremental rate updates (e.g., incrementing memory usage by 1MiB
+    /// every second to represent a 1MiB memory footprint). This includes the load from `top_keys`.
+    pub fn primary_rate_load(&self) -> f64 {
+        self.primary_rate_load
+    }
+
+    /// Gets the inclusive start of the time window over which the load measurement are aggregated.
+    pub fn window_low_inclusive(&self) -> DateTime<Utc> {
+        self.window_low_inclusive
+    }
+
+    /// Gets the exclusive end of the time window over which the load measurement are aggregated.
+    pub fn window_high_exclusive(&self) -> DateTime<Utc> {
+        self.window_high_exclusive
+    }
+
+    /// Gets the range of keys to which the load measurement applies.
+    pub fn slice(&self) -> &Slice {
+        &self.slice
+    }
+
+    /// Gets the keys within this slice that have the highest estimate load.
+    pub fn top_keys(&self) -> &[KeyLoad] {
+        &self.top_keys
+    }
+
+    /// Gets the number of replicas of `slice` known by the Slicelet when generating this slice
+    /// load.
+    pub fn num_replicas(&self) -> i32 {
+        self.num_replicas
+    }
+
+    /// Gets the approximate distribution of load across keys within `slice`, or `None` when the
+    /// Slicelet did not report one.
+    pub fn load_distribution_opt(&self) -> Option<&LoadDistribution> {
+        self.load_distribution_opt.as_ref()
+    }
+
     /// Converts to corresponding proto representation.
     fn to_proto(&self) -> SliceLoadP {
         SliceLoadP {
@@ -474,12 +521,6 @@ impl SliceLoad {
                 .as_ref()
                 .map(LoadDistribution::to_proto),
         }
-    }
-
-    // Filters to only keep the top keys that are above the threshold.
-    pub fn filter_keys_above_threshold(&mut self, threshold: f64) {
-        self.top_keys
-            .retain(|key_load| key_load.underestimated_primary_rate_load >= threshold);
     }
 
     /// Parses and validates the given slice load proto.
@@ -572,8 +613,8 @@ impl SliceLoad {
         if let Some(distribution) = load_distribution_opt
             && !distribution.points.is_empty()
         {
-            let first = distribution.points.first().unwrap();
-            let last = distribution.points.last().unwrap();
+            let first: &CdfPoint = distribution.points.first().unwrap();
+            let last: &CdfPoint = distribution.points.last().unwrap();
             if !slice.contains_key(first.key()) || !slice.contains_key(last.key()) {
                 return Err(Status::invalid_argument(format!(
                     "Load distribution keys {:?} and {:?} must be contained in slice {:?}.",
@@ -609,47 +650,6 @@ impl SliceLoad {
         }
         Ok(())
     }
-
-    /// Gets the primary rate load (e.g., time-weighted mean of QPS). "Primary" to distinguish
-    /// from the (as yet unsupported) other load measurements. "Rate" to distinguish from
-    /// (as yet unsupported) gauge measurements (e.g., memory usage) which must be provided
-    /// through synthesized incremental rate updates (e.g., incrementing memory usage by 1MiB
-    /// every second to represent a 1MiB memory footprint). This includes the load from `top_keys`.
-    pub fn primary_rate_load(&self) -> f64 {
-        self.primary_rate_load
-    }
-
-    /// Gets the inclusive start of the time window over which the load measurement are aggregated.
-    pub fn window_low_inclusive(&self) -> DateTime<Utc> {
-        self.window_low_inclusive
-    }
-
-    /// Gets the exclusive end of the time window over which the load measurement are aggregated.
-    pub fn window_high_exclusive(&self) -> DateTime<Utc> {
-        self.window_high_exclusive
-    }
-
-    /// Gets the range of keys to which the load measurement applies.
-    pub fn slice(&self) -> &Slice {
-        &self.slice
-    }
-
-    /// Gets the keys within this slice that have the highest estimate load.
-    pub fn top_keys(&self) -> &[KeyLoad] {
-        &self.top_keys
-    }
-
-    /// Gets the number of replicas of `slice` known by the Slicelet when generating this slice
-    /// load.
-    pub fn num_replicas(&self) -> i32 {
-        self.num_replicas
-    }
-
-    /// Gets the approximate distribution of load across keys within `slice`, or `None` when the
-    /// Slicelet did not report one.
-    pub fn load_distribution_opt(&self) -> Option<&LoadDistribution> {
-        self.load_distribution_opt.as_ref()
-    }
 }
 
 /// Load measurement for a single key.
@@ -674,6 +674,14 @@ impl KeyLoad {
         })
     }
 
+    pub fn key(&self) -> &SliceKey {
+        &self.key
+    }
+
+    pub fn underestimated_primary_rate_load(&self) -> f64 {
+        self.underestimated_primary_rate_load
+    }
+
     /// Converts to corresponding proto representation.
     fn to_proto(&self) -> KeyLoadP {
         KeyLoadP {
@@ -684,7 +692,7 @@ impl KeyLoad {
 
     /// Parses and validates the given key load proto.
     fn from_proto(proto: &KeyLoadP) -> Result<KeyLoad, Status> {
-        let key_bytes = proto
+        let key_bytes: &Vec<u8> = proto
             .slice_key
             .as_ref()
             .ok_or_else(|| Status::invalid_argument("KeyLoadP must have a slice key field."))?;
@@ -692,14 +700,6 @@ impl KeyLoad {
         let load: f64 = proto.underestimated_primary_rate_load.unwrap_or(0.0);
 
         KeyLoad::new(slice_key, load)
-    }
-
-    pub fn key(&self) -> &SliceKey {
-        &self.key
-    }
-
-    pub fn underestimated_primary_rate_load(&self) -> f64 {
-        self.underestimated_primary_rate_load
     }
 }
 
@@ -725,6 +725,17 @@ impl LoadDistribution {
             points,
             max_error_fraction,
         })
+    }
+
+    /// Gets the samples of the load CDF, ordered by `key` ascending.
+    pub fn points(&self) -> &[CdfPoint] {
+        &self.points
+    }
+
+    /// Gets the maximum error in any point's `cumulative_load_fraction`, as a fraction of the
+    /// Slice's total load.
+    pub fn max_error_fraction(&self) -> f64 {
+        self.max_error_fraction
     }
 
     /// Converts to corresponding proto representation.
@@ -777,17 +788,6 @@ impl LoadDistribution {
         }
         Ok(())
     }
-
-    /// Gets the samples of the load CDF, ordered by `key` ascending.
-    pub fn points(&self) -> &[CdfPoint] {
-        &self.points
-    }
-
-    /// Gets the maximum error in any point's `cumulative_load_fraction`, as a fraction of the
-    /// Slice's total load.
-    pub fn max_error_fraction(&self) -> f64 {
-        self.max_error_fraction
-    }
 }
 
 /// A single point on the load CDF: `cumulative_load_fraction` (the quantile) is the fraction of
@@ -818,6 +818,16 @@ impl CdfPoint {
         })
     }
 
+    /// Gets the key within the Slice's key space.
+    pub fn key(&self) -> &SliceKey {
+        &self.key
+    }
+
+    /// Gets the cumulative fraction of the Slice's load attributed to keys at or below `key`.
+    pub fn cumulative_load_fraction(&self) -> f64 {
+        self.cumulative_load_fraction
+    }
+
     /// Converts to corresponding proto representation.
     fn to_proto(&self) -> CdfPointP {
         CdfPointP {
@@ -828,7 +838,7 @@ impl CdfPoint {
 
     /// Parses and validates the given point proto.
     fn from_proto(proto: &CdfPointP) -> Result<CdfPoint, Status> {
-        let key_bytes = proto
+        let key_bytes: &Vec<u8> = proto
             .key
             .as_ref()
             .ok_or_else(|| Status::invalid_argument("CdfPointP must have a key"))?;
@@ -838,16 +848,6 @@ impl CdfPoint {
         })?;
 
         CdfPoint::new(key, cumulative_load_fraction)
-    }
-
-    /// Gets the key within the Slice's key space.
-    pub fn key(&self) -> &SliceKey {
-        &self.key
-    }
-
-    /// Gets the cumulative fraction of the Slice's load attributed to keys at or below `key`.
-    pub fn cumulative_load_fraction(&self) -> f64 {
-        self.cumulative_load_fraction
     }
 }
 

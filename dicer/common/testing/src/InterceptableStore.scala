@@ -110,7 +110,10 @@ class InterceptableStore(val sec: SequentialExecutionContext, private val store:
     blockedWriteState.remove(target) match {
       case Some(deferredWrites) =>
         for (deferredWrite <- deferredWrites) {
-          deferredWrite.run(this, sec)
+          writeAssignment(deferredWrite.target, deferredWrite.shouldFreeze, deferredWrite.proposal)
+            .onComplete(
+              result => deferredWrite.promise.complete(result)
+            )(sec)
         }
       case None =>
       // No-op when not blocked.
@@ -170,15 +173,7 @@ object InterceptableStore {
       target: Target,
       shouldFreeze: Boolean,
       proposal: ProposedAssignment,
-      promise: Promise[Store.WriteAssignmentResult]) {
-    def run(store: Store, sec: SequentialExecutionContext): Unit = {
-      store
-        .writeAssignment(target, shouldFreeze, proposal)
-        .onComplete(
-          result => promise.complete(result)
-        )(sec)
-    }
-  }
+      promise: Promise[Store.WriteAssignmentResult])
 
   /**
    * The state of all assignment watchers for a particular `target`. Access to mutable state is

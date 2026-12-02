@@ -8,6 +8,7 @@ package com.databricks.dicer.external.javaapi;
  */
 public final class Target {
 
+  /** The underlying Scala Target that this Java wrapper delegates to. */
   private final com.databricks.dicer.external.Target scalaTarget;
 
   /**

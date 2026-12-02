@@ -22,7 +22,8 @@ import com.databricks.dicer.client.AssignmentSyncStateMachine.{
   DriverAction,
   Event,
   ReadState,
-  RemoteKnownGeneration
+  RemoteKnownGeneration,
+  State
 }
 import com.databricks.dicer.common.Assignment.DiffUnused
 import com.databricks.dicer.common.{
@@ -69,12 +70,8 @@ class AssignmentSyncStateMachine(
 
   private val logger = PrefixLogger.create(this.getClass, subscriberDebugName)
 
-  /**
-   * Whether the state machine has been cancelled. In this state, the state machine is effectively
-   * "inert" and no longer emits actions in response to events or advances (e.g. stops requesting
-   * that watch requests be sent).
-   */
-  private var isCancelled: Boolean = false
+  /** Lifecycle state. Only active state contributes to the active lookup gauge. */
+  private var state: State = State.Unstarted
 
   /** The current assignment that this class is aware of. */
   private var assignmentOpt: Option[Assignment] = None
@@ -131,9 +128,16 @@ class AssignmentSyncStateMachine(
   override def onAdvance(
       tickerTime: TickerTime,
       instant: Instant): StateMachineOutput[DriverAction] = {
-    if (isCancelled) {
+    if (state == State.Cancelled) {
       // Immediately return an empty output if this state machine is cancelled.
       return StateMachineOutput.empty
+    }
+    if (state == State.Unstarted) {
+      state = State.Active
+      ClientMetrics.incrementNumActiveSliceLookups(
+        sliceLookupConfig.target,
+        sliceLookupConfig.clientType
+      )
     }
     val outputBuilder = new StateMachineOutput.Builder[DriverAction]
     onAdvanceInternal(tickerTime, outputBuilder)
@@ -144,7 +148,7 @@ class AssignmentSyncStateMachine(
       tickerTime: TickerTime,
       instant: Instant,
       event: Event): StateMachineOutput[DriverAction] = {
-    if (isCancelled) {
+    if (state == State.Cancelled) {
       // Immediately return an empty output if this state machine is cancelled.
       return StateMachineOutput.empty
     }
@@ -159,7 +163,7 @@ class AssignmentSyncStateMachine(
       case Event.Cancel => onCancel()
     }
     // Always advance the state machine after handling events, unless cancelled.
-    if (!isCancelled) {
+    if (state != State.Cancelled) {
       onAdvanceInternal(tickerTime, outputBuilder)
     }
     outputBuilder.build()
@@ -194,7 +198,7 @@ class AssignmentSyncStateMachine(
 
     val responseGeneration: Generation = response.syncState.getKnownGeneration
 
-    val isLatest = isLatestOpId(opId, "read success")
+    val isLatest: Boolean = isLatestOpId(opId, "read success")
     if (!isLatest) {
       // See the `AssignmentSyncStateMachine` class comment - we want to incorporate new state, but
       // not send a new request immediately. `incorporateSyncState` above already applied the
@@ -366,7 +370,13 @@ class AssignmentSyncStateMachine(
 
   /** Cancels this state machine. */
   private def onCancel(): Unit = {
-    isCancelled = true
+    if (state == State.Active) {
+      ClientMetrics.decrementNumActiveSliceLookups(
+        sliceLookupConfig.target,
+        sliceLookupConfig.clientType
+      )
+    }
+    state = State.Cancelled
   }
 
   /**
@@ -477,6 +487,20 @@ class AssignmentSyncStateMachine(
  * documentation for additional background on the driver/state machine pattern.
  */
 object AssignmentSyncStateMachine {
+
+  /** Lifecycle states for assignment syncing. */
+  private sealed trait State
+  private object State {
+
+    /** The driver has not advanced this state machine. */
+    case object Unstarted extends State
+
+    /** This state machine contributes to the active lookup gauge. */
+    case object Active extends State
+
+    /** This state machine no longer processes events or advances. */
+    case object Cancelled extends State
+  }
 
   /** Input events to the syncer state machine. */
   sealed trait Event

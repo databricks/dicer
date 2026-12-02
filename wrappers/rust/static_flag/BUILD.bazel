@@ -1,0 +1,70 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_binary", "rust_library", "rust_test")
+
+rust_library(
+    name = "static_flag",
+    srcs = ["src/lib.rs"],
+    crate_name = "common_conf_rust_static_flag",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "static_flag_test",
+    timeout = "short",
+    testonly = True,
+    srcs = ["tests/static_flag_test.rs"],
+    env = {
+        "DB_CONF": json.encode({
+            "caching_test_harness_use_fake_time": True,
+            "databricks.branch.name": "release-2026-10-29",
+            "databricks.dicer.assigner.host": "dicer-assigner.dicer-system.svc.cluster.local",
+            "databricks.dicer.assigner.rpc.port": 24600,
+            "databricks.dicer.client.watchFromDataPlane": True,
+            "databricks.dicer.internal.allowMultipleMultiClerkInstancesPerTarget": True,
+            "databricks.dicer.internal.cachingteamonly.enableRateLimitingOverride": False,
+            "databricks.dicer.internal.cachingteamonly.readinessProviderPollIntervalMillis": None,
+            "databricks.dicer.internal.cachingteamonly.watchRpcTimeoutMillis": 1500,
+            "databricks.dicer.internal.cachingteamonly.watchServerTimeoutSeconds": 300,
+            "databricks.dicer.slicelet.rpc.Port": 24520,
+            "databricks.dicer.test": {"nested": {"port": 24620}},
+            "databricks.dicer.test.coercion.booleanAsString": "true",
+            "databricks.dicer.test.coercion.hostAsNumber": 24600,
+            "databricks.dicer.test.coercion.portAsString": "24600",
+            "databricks.dicer.test.coercion.timeoutAsFloat": 600.0,
+            "databricks.dicer.test.concurrent.port": 24800,
+            "databricks.dicer.test.malformed.objectForBoolean": {"enabled": True},
+            "databricks.dicer.test.malformed.portOutOfRange": 70000,
+            "databricks.dicer.test.override.configuredPort": 24700,
+            "databricks.dicer.test.override.rateLimiting": True,
+            "databricks.dicer.test.override.siblingHost": "dicer-assigner.staging.svc.cluster.local",
+            "rust_subprocess_ports_file": "/tmp/dicer-test-harness/ports.json",
+        }),
+    },
+    deps = [
+        ":static_flag",
+        "//wrappers/rust/static_flag/testing",
+    ],
+)
+
+rust_binary(
+    name = "db_conf_reader",
+    testonly = True,
+    srcs = ["tests/db_conf_reader/src/main.rs"],
+    deps = [
+        ":static_flag",
+        "//wrappers/rust/static_flag/testing",
+    ],
+)
+
+rust_test(
+    name = "db_conf_test",
+    timeout = "short",
+    testonly = True,
+    srcs = ["tests/db_conf_test.rs"],
+    data = [":db_conf_reader"],
+    rustc_env = {"DB_CONF_READER": "$(rlocationpath :db_conf_reader)"},
+    deps = ["@rules_rust//tools/runfiles"],
+)

@@ -80,6 +80,11 @@ class InterposingEtcdPreferredAssignerStore private (
   private case class DeferredWritePreferredAssignerProposal(
       proposal: PreferredAssignerProposal,
       promise: Promise[WriteResult]) {
+
+    /**
+     * Issues the deferred write to the underlying store and completes [[promise]] with its result.
+     * Must be called on `sec`.
+     */
     def run(): Unit = {
       store.write(proposal).onComplete(promise.complete)(sec)
     }
@@ -119,7 +124,7 @@ object InterposingEtcdPreferredAssignerStore {
       etcdClientConfig: EtcdClient.Config,
       random: Random,
       config: EtcdPreferredAssignerStore.Config): InterposingEtcdPreferredAssignerStore = {
-    val (client, jetcdWrapper) =
+    val (client, jetcdWrapper): (EtcdClient, InterposingJetcdWrapper) =
       etcd.createEtcdClientWithInterposingJetcdWrapper(sec.getClock, etcdClientConfig)
     val store =
       EtcdPreferredAssignerStore.Impl.create(sec, storeIncarnation, client, random, config)

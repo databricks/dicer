@@ -1,27 +1,27 @@
 package com.databricks.dicer.common.testing
 
-import com.databricks.dicer.common.AppIdentifier
+import com.databricks.dicer.common.DicerAppIdentifier
 
-/** Process-wide test utilities for [[AppIdentifier]]. */
+/** Process-wide test utilities for [[DicerAppIdentifier]]. */
 private[dicer] object AppIdentifierTestUtils {
 
   /**
    * Configures the process-wide app identifier source with the given `name` and `instanceId`.
    */
   def configureForTest(name: String, instanceId: String): Unit = {
-    AppIdentifier.setInstanceForTest(nameOpt = Some(name), instanceIdOpt = Some(instanceId))
+    DicerAppIdentifier.setInstanceForTest(nameOpt = Some(name), instanceIdOpt = Some(instanceId))
   }
 
   /**
-   * Does the same as [[configureForTest]]. Open source gets no [[AppIdentifier]] from the process
-   * environment, so every process uses the configured one.
+   * Does the same as [[configureForTest]]. Open source gets no [[DicerAppIdentifier]] from the
+   * process environment, so every process uses the configured one.
    */
   def configureIfTestProcess(name: String, instanceId: String): Unit = {
     configureForTest(name, instanceId)
   }
 
-  /** Configures the process-wide app identifier source to return no [[AppIdentifier]]. */
+  /** Configures the process-wide app identifier source to return no [[DicerAppIdentifier]]. */
   def clearForTest(): Unit = {
-    AppIdentifier.setInstanceForTest(nameOpt = None, instanceIdOpt = None)
+    DicerAppIdentifier.setInstanceForTest(nameOpt = None, instanceIdOpt = None)
   }
 }

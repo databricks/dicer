@@ -14,12 +14,12 @@ pub struct TargetMetricLabels {
 
 impl TargetMetricLabels {
     pub fn from_target(target: &Target) -> TargetMetricLabels {
-        let target_cluster = match get_target_cluster(target) {
+        let target_cluster: String = match get_target_cluster(target) {
             Some(uri) => uri.to_string(),
             None => "".to_string(),
         };
 
-        let target_instance_id = get_instance_id(target)
+        let target_instance_id: String = get_instance_id(target)
             .map(|id| id.to_string())
             .unwrap_or_default();
 

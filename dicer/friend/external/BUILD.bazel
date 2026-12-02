@@ -118,6 +118,44 @@ scala_library(
     ],
 )
 
+scala_library(
+    name = "stateful_retry_clerk_accessor",
+    srcs = ["src/StatefulRetryClerkAccessor.scala"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//dicer/client:clerk_impl",
+        "//dicer/external:clerk",
+        "//dicer/external:external_common",
+    ],
+)
+
+scala_test(
+    name = "stateful_retry_clerk_accessor_suite",
+    srcs = ["test/StatefulRetryClerkAccessorSuite.scala"],
+    timeout = "short",
+    deps = [
+        ":stateful_retry_clerk_accessor",
+        "//caching/util:assertion_waiter",
+        "//caching/util:sequential_execution_context",
+        "//caching/util:test_utils",
+        "//dicer/assigner/config:internal_target_config_map",
+        "//dicer/assigner:assigner_slicez",
+        "//dicer/assigner:proposed_assignment",
+        "//dicer/client:clerk_impl",
+        "//dicer/common/testing:test_common",
+        "//dicer/common/testing:test_environment",
+        "//dicer/common:assignment_core",
+        "//dicer/common:generation",
+        "//dicer/external:clerk",
+        "//dicer/external:external_common",
+        "//dicer/external:slicelet",
+        "//dicer/friend:slice_map",
+        "//dicer/friend:squid",
+        "//wrappers/util:async_test_helpers",
+        "//wrappers/util:databricks-test",
+    ],
+)
+
 scala_test(
     name = "two_level_sharding_clerk_accessor_suite",
     srcs = [

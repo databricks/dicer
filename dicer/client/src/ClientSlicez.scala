@@ -366,6 +366,11 @@ private[dicer] object ClientSlicez {
 
 /** Trait that allows the caller to get the [[ClientTargetSlicezData]] for displaying. */
 private[client] trait ClientTargetSlicezDataExporter {
+
+  /**
+   * Returns a snapshot of this client's Slicez data. May be called from any thread; the returned
+   * future completes once the snapshot has been assembled.
+   */
   def getSlicezData: Future[ClientTargetSlicezData]
 
   /**

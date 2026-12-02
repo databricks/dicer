@@ -30,6 +30,18 @@ import com.databricks.rpc.tls.TLSOptions
  *                    the interface owning that address, and which `clientName` includes so a
  *                    source-bound connection's channels and metrics stay distinct. `None` lets the
  *                    kernel pick a source address from the route.
+ * @param disableMaxNumConcurrentRequests Whether to disable the Armeria client's limit on
+ *                                        concurrent requests (`maxNumConcurrentRequests`) for the
+ *                                        manager's default channel, so that any number of watch
+ *                                        requests can be in flight at once. When false, the
+ *                                        channel keeps the Armeria client's default limit, which
+ *                                        fails each request over the limit at once. A manager that
+ *                                        many lookups share needs no limit, because each lookup
+ *                                        keeps at least one watch in flight. The channel that
+ *                                        follows control-plane redirects never has such a limit.
+ *                                        When true, `clientName` includes `-no-request-limit`, so
+ *                                        that the manager's channels and metrics stay distinct
+ *                                        from those of a manager that keeps the limit.
  */
 case class WatchStubManagerConfig private[dicer] (
     clientType: ClientType,
@@ -37,13 +49,16 @@ case class WatchStubManagerConfig private[dicer] (
     watchAddress: WatchAddress,
     tlsOptionsOpt: Option[TLSOptions],
     watchFromDataPlane: Boolean,
-    sourceIpOpt: Option[InetAddress]) {
+    sourceIpOpt: Option[InetAddress],
+    disableMaxNumConcurrentRequests: Boolean) {
 
   /** Client name used to name the gRPC channels and label the watch-channel metric. */
   // Derived in the class body rather than accepted as a parameter, so that it is always computed
   // from the constructor parameters.
   val clientName: String = {
-    val baseClientName: String = s"dicer-$clientType-$targetName"
+    val requestLimitSuffix: String =
+      if (disableMaxNumConcurrentRequests) "-no-request-limit" else ""
+    val baseClientName: String = s"dicer-$clientType-$targetName$requestLimitSuffix"
     sourceIpOpt.fold(baseClientName)(
       (sourceIp: InetAddress) => s"$baseClientName-src-${sourceIp.getHostAddress}"
     )

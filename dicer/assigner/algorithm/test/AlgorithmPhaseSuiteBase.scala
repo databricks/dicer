@@ -162,9 +162,30 @@ abstract class AlgorithmPhaseSuiteBase extends AlgorithmSuiteBase {
           s"SliceAssigment $sliceAssignment will be replicated from $numReplicas to " +
           s"the configured minReplicas ${keyReplicationConfig.maxReplicas}"
         )
+        assert(
+          adjustedPerReplicaLoad <= desiredLoadRange.replicateThreshold ||
+          numReplicas == keyReplicationConfig.maxReplicas,
+          s"SliceAssignment $sliceAssignment will be replicated because replica load " +
+          s"$adjustedPerReplicaLoad exceeds threshold ${desiredLoadRange.replicateThreshold}"
+        )
+        assert(
+          adjustedPerReplicaLoad >= desiredLoadRange.deReplicateThreshold ||
+          numReplicas == keyReplicationConfig.minReplicas,
+          s"SliceAssignment $sliceAssignment will be de-replicated because replica load " +
+          s"$adjustedPerReplicaLoad is below threshold ${desiredLoadRange.deReplicateThreshold}"
+        )
       }
     }
   }
+
+  /** An expected set of resources or replica count for a Slice. */
+  protected sealed trait ReplicaExpectation
+
+  /** Requires the Slice to use exactly the given resources. */
+  protected final case class ExactReplicas(resources: Set[Squid]) extends ReplicaExpectation
+
+  /** Requires the Slice to have the given replica count. */
+  protected final case class ReplicaCount(count: Int) extends ReplicaExpectation
 
   /**
    * The test harness encapsulating the test data and expected results for an asymmetric key
@@ -212,14 +233,12 @@ abstract class AlgorithmPhaseSuiteBase extends AlgorithmSuiteBase {
    *                                      replicas for slices. Slices presented in this map should
    *                                      show up in the resulting assignment with exactly matched
    *                                      boundaries, and contains exactly matched assigned
-   *                                      resources or number of replicas as specified by this map.
+   *                                      resources ([[ExactReplicas]]) or number of replicas
+   *                                      ([[ReplicaCount]]) as specified by this map.
    *                                      The slices that don't show up in this map will be verified
    *                                      to have the minimum possible number of replicas
    *                                      (configured minReplicas or number of available resources,
    *                                      whichever smaller).
-   *                                      TODO(<internal bug>): Make the value of expectedReplicas a
-   *                                                       trait instead of an Either for
-   *                                                       readability.
    * @param expectedResourceLoads         Specifying the expected total (real) load for resources.
    *                                      Load of resources that don't show in this map will not be
    *                                      specially verified (but will still be verified by
@@ -239,7 +258,7 @@ abstract class AlgorithmPhaseSuiteBase extends AlgorithmSuiteBase {
       sliceReplicaAgeOverride: Map[(Slice, Squid), FiniteDuration] = Map.empty,
       availableResourcesOverrideOpt: Option[Resources] = None,
       // Arguments for result verification:
-      expectedReplicas: Map[Slice, Either[Set[Squid], Int]] = Map.empty,
+      expectedReplicas: Map[Slice, ReplicaExpectation] = Map.empty,
       expectedResourceLoads: Map[Squid, Double] = Map.empty,
       imbalanceToleranceOverrideOpt: Option[Double] = None) {
 
@@ -334,7 +353,7 @@ abstract class AlgorithmPhaseSuiteBase extends AlgorithmSuiteBase {
       )
       // Verify: Fine-grained verifications specified by the test case.
       for (sliceWithReplicas <- this.expectedReplicas) {
-        val (slice, expectedReplicasOrNum): (Slice, Either[Set[Squid], Int]) = sliceWithReplicas
+        val (slice, expectation): (Slice, ReplicaExpectation) = sliceWithReplicas
         // Verify: Each slice in `this.expectedReplicas` should show up in the resulting
         // assignment with exactly matching boundaries and expected replicas / number of replicas.
         val sliceAssignment: SliceAssignment = assignment.sliceMap.lookUp(slice.lowInclusive)
@@ -343,14 +362,14 @@ abstract class AlgorithmPhaseSuiteBase extends AlgorithmSuiteBase {
           s"Expect slice $slice to show up in the resulting assignment, but got " +
           s"${sliceAssignment.slice}. Test case: ${this.description}"
         )
-        expectedReplicasOrNum match {
-          case Left(expectedReplicas: Set[Squid]) =>
+        expectation match {
+          case ExactReplicas(expectedReplicas: Set[Squid]) =>
             assert(
               sliceAssignment.resourcesSet == expectedReplicas,
               s"Expected slice $slice to be assigned to ${expectedReplicas.mkString}, " +
               s"but got ${sliceAssignment.resourcesSet.mkString}. Test case: ${this.description}"
             )
-          case Right(expectedNumReplicas: Int) =>
+          case ReplicaCount(expectedNumReplicas: Int) =>
             assert(
               sliceAssignment.resourcesSet.size == expectedNumReplicas,
               s"Expected slice $slice to have $expectedNumReplicas replicas, but got " +

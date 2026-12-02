@@ -34,3 +34,20 @@ rust_prost_library(
     proto = ":client_dpage_proto_library",
     visibility = ["//dicer:internal"],
 )
+
+proto_library(
+    name = "client_proto_library",
+    srcs = ["client.proto"],
+    visibility = ["//dicer:internal"],
+    deps = [
+        "//dicer/friend/proto:friend_proto_library",
+        "//wrappers/rpc:scalapb_proto",
+    ],
+)
+
+rust_prost_library(
+    name = "client_proto_library_prost_lib",
+    crate_name = "dicer_client_proto_client_proto_library",
+    proto = ":client_proto_library",
+    visibility = ["//dicer:internal"],
+)

@@ -1,6 +1,9 @@
 package com.databricks.dicer.client.testing
 
 import com.databricks.api.proto.dicer.common.DiffAssignmentP
+import com.databricks.conf.Config
+import com.databricks.conf.trusted.ProjectConfByName
+import com.databricks.dicer.client.TestClientUtils
 import com.databricks.dicer.client.TestClientUtils.FakeBlockingReadinessProvider
 import com.databricks.dicer.common.{SetReadinessProviderBlockedRequestP, SetReadinessStatusRequestP}
 import com.databricks.dicer.common.{
@@ -36,14 +39,16 @@ import com.databricks.dicer.external.{
   SliceKey,
   SliceKeyHandle,
   Slicelet,
+  SliceletConf,
   SliceletListener,
   Target
 }
+import com.databricks.rpc.tls.TLSOptions
 import io.grpc.Status.Code
 import io.grpc.StatusRuntimeException
 import io.grpc.stub.StreamObserver
 import scala.concurrent.{Promise}
-import scala.concurrent.duration.Duration
+import scala.concurrent.duration.{Duration, FiniteDuration}
 import scala.util.control.NonFatal
 
 import com.databricks.dicer.friend.{SliceletAccessor, Squid}
@@ -188,5 +193,36 @@ class ScalaSliceletHarness(
   override def stop(): Unit = slicelet.forTest.stop()
 
   override def toString: String = slicelet.impl.squid.toString
+}
+
+object ScalaSliceletHarness {
+
+  /**
+   * Creates an unstarted Scala Slicelet that watches the Assigner on localhost:`assignerPort` and
+   * serves Clerks on `rpcPort` (any free port if 0). It serves without TLS, like Rust Slicelets in
+   * tests, so Clerks in either language can connect to it.
+   */
+  def create(
+      assignerPort: Int,
+      target: Target,
+      hostname: String,
+      rpcPort: Int = 0,
+      watchRpcTimeoutOpt: Option[FiniteDuration] = None): ScalaSliceletHarness = {
+    val rawConf: Config = TestClientUtils
+      .createSliceletConfig(
+        assignerPort,
+        sliceletHost = hostname,
+        clientTlsFilePathsOpt = None,
+        serverTlsFilePathsOpt = None,
+        watchFromDataPlane = false,
+        watchRpcTimeoutOpt = watchRpcTimeoutOpt,
+        enableRateLimitingOverrideOpt = Some(false),
+        sliceletRpcPort = rpcPort
+      )
+    val conf: SliceletConf = new ProjectConfByName("test", rawConf) with SliceletConf {
+      override def dicerTlsOptions: Option[TLSOptions] = None
+    }
+    new ScalaSliceletHarness(Slicelet(conf, target), fakeReadinessProviderOpt = None)
+  }
 }
 

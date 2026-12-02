@@ -51,7 +51,8 @@ class InterposingEtcdPreferredAssignerDriver(
       stub: PreferredAssignerServiceGrpc.PreferredAssignerServiceStub,
       heartbeatRequest: HeartbeatRequest): Future[HeartbeatResponseP] = {
     if (!isShutdown) {
-      val responseFut = super.performHeartbeatCall(stub, heartbeatRequest)
+      val responseFut: Future[HeartbeatResponseP] =
+        super.performHeartbeatCall(stub, heartbeatRequest)
       responseFut.onComplete {
         case Success(responseP: HeartbeatResponseP) =>
           val response = HeartbeatResponse.fromProto(responseP)

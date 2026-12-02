@@ -7,6 +7,7 @@ import com.databricks.rpc.testing.TestTLSOptions
 import com.databricks.rpc.tls.TLSOptions
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[WatchStubManagerConfig]] client naming and equality. */
 class WatchStubManagerConfigSuite extends DatabricksTest {
 
   /** The watch address the base config connects to. */
@@ -27,14 +28,16 @@ class WatchStubManagerConfigSuite extends DatabricksTest {
       watchAddress: WatchAddress = TEST_WATCH_ADDRESS,
       tlsOptionsOpt: Option[TLSOptions] = None,
       watchFromDataPlane: Boolean = false,
-      sourceIpOpt: Option[InetAddress] = None): WatchStubManagerConfig =
+      sourceIpOpt: Option[InetAddress] = None,
+      disableMaxNumConcurrentRequests: Boolean = false): WatchStubManagerConfig =
     WatchStubManagerConfig(
       clientType = clientType,
       targetName = targetName,
       watchAddress = watchAddress,
       tlsOptionsOpt = tlsOptionsOpt,
       watchFromDataPlane = watchFromDataPlane,
-      sourceIpOpt = sourceIpOpt
+      sourceIpOpt = sourceIpOpt,
+      disableMaxNumConcurrentRequests = disableMaxNumConcurrentRequests
     )
 
   test("the client name is derived from the client type and target name") {
@@ -105,6 +108,36 @@ class WatchStubManagerConfigSuite extends DatabricksTest {
     assertResult("dicer-clerk-ip-format-test-src-10.4.5.6")(convertedIpv4BoundConfig.clientName)
   }
 
+  test("configs differing only in disableMaxNumConcurrentRequests have distinct client names") {
+    // Test plan: Verify that `disableMaxNumConcurrentRequests` reaches `clientName` only when it is
+    // true, so that a manager without the request limit never shares channel names with one that
+    // keeps it, while the names of configs that keep the limit stay the same. Verify this by
+    // building configs differing only in the flag, with and without a source IP, then checking
+    // their names.
+
+    // Setup: Configs that keep the limit and configs that disable it, unbound and source-bound.
+    val sourceIp: InetAddress = InetAddress.getByName("10.4.5.6")
+    val limitedConfig: WatchStubManagerConfig = createConfig("request-limit-test")
+    val noLimitConfig: WatchStubManagerConfig =
+      createConfig("request-limit-test", disableMaxNumConcurrentRequests = true)
+    val limitedBoundConfig: WatchStubManagerConfig =
+      createConfig("request-limit-test", sourceIpOpt = Some(sourceIp))
+    val noLimitBoundConfig: WatchStubManagerConfig = createConfig(
+      "request-limit-test",
+      sourceIpOpt = Some(sourceIp),
+      disableMaxNumConcurrentRequests = true
+    )
+
+    // Verify: Only the configs that disable the limit carry the suffix, which comes before the
+    // source IP.
+    assertResult("dicer-clerk-request-limit-test")(limitedConfig.clientName)
+    assertResult("dicer-clerk-request-limit-test-no-request-limit")(noLimitConfig.clientName)
+    assertResult("dicer-clerk-request-limit-test-src-10.4.5.6")(limitedBoundConfig.clientName)
+    assertResult("dicer-clerk-request-limit-test-no-request-limit-src-10.4.5.6")(
+      noLimitBoundConfig.clientName
+    )
+  }
+
   test("equals distinguishes configs that differ in any single field") {
     // Test plan: Verify that every field participates in equals, so no two configs describing
     // different watch connections are conflated as one map key. Verify this by building a base
@@ -125,7 +158,9 @@ class WatchStubManagerConfigSuite extends DatabricksTest {
       createConfig(targetName, tlsOptionsOpt = TestTLSOptions.clientTlsOptionsOpt),
       "watchFromDataPlane" -> createConfig(targetName, watchFromDataPlane = true),
       "sourceIpOpt" ->
-      createConfig(targetName, sourceIpOpt = Some(InetAddress.getByName("10.4.5.6")))
+      createConfig(targetName, sourceIpOpt = Some(InetAddress.getByName("10.4.5.6"))),
+      "disableMaxNumConcurrentRequests" ->
+      createConfig(targetName, disableMaxNumConcurrentRequests = true)
     )
 
     // Verify: Every variant is unequal to the base config.
@@ -154,7 +189,8 @@ class WatchStubManagerConfigSuite extends DatabricksTest {
         watchAddress = TEST_OTHER_WATCH_ADDRESS,
         tlsOptionsOpt = TestTLSOptions.clientTlsOptionsOpt,
         watchFromDataPlane = true,
-        sourceIpOpt = Some(InetAddress.getByName("10.4.5.6"))
+        sourceIpOpt = Some(InetAddress.getByName("10.4.5.6")),
+        disableMaxNumConcurrentRequests = true
       )
     val config: WatchStubManagerConfig = createFullySpecifiedConfig()
     val identicalConfig: WatchStubManagerConfig = createFullySpecifiedConfig()

@@ -15,10 +15,23 @@ object PreferredAssignerMetrics {
   sealed trait MonitoredAssignerRole
 
   object MonitoredAssignerRole {
+
+    /** The preferred assigner mechanism is enabled and this assigner is the preferred assigner. */
     case object PREFERRED extends MonitoredAssignerRole
+
+    /**
+     * The preferred assigner mechanism is disabled, so this assigner acts as preferred without an
+     * election.
+     */
     case object PREFERRED_BECAUSE_PA_DISABLED extends MonitoredAssignerRole
+
+    /** The assigner is a standby and knows of no preferred assigner. */
     case object STANDBY_WITHOUT_PREFERRED extends MonitoredAssignerRole
+
+    /** The assigner is a standby for a known preferred assigner. */
     case object STANDBY extends MonitoredAssignerRole
+
+    /** The assigner has not yet learned the initial value of the preferred assigner. */
     case object STARTUP extends MonitoredAssignerRole
 
     /** All cases of [[MonitoredAssignerRole]], for callers that need to iterate over them. */
@@ -33,7 +46,8 @@ object PreferredAssignerMetrics {
 
   /**
    * A gauge metric with a role label, 1 if the pod has the specified role and 0/empty otherwise.
-   * Possible values for the role label are as follows
+   * The possible values of the role label are the names of the [[MonitoredAssignerRole]] cases:
+   * PREFERRED, PREFERRED_BECAUSE_PA_DISABLED, STANDBY_WITHOUT_PREFERRED, STANDBY and STARTUP.
    */
   private val assignerRoleGauge: Gauge = Gauge
     .build()
@@ -46,7 +60,11 @@ object PreferredAssignerMetrics {
   private sealed trait HeartbeatOutcome
 
   private object HeartbeatOutcome {
+
+    /** The standby's heartbeat request to the preferred assigner succeeded. */
     case object SUCCESS extends HeartbeatOutcome
+
+    /** The standby's heartbeat request to the preferred assigner failed. */
     case object FAILURE extends HeartbeatOutcome
   }
 
@@ -130,10 +148,12 @@ object PreferredAssignerMetrics {
     }
   }
 
+  /** Increments the [[heartbeatCounter]] for a successful heartbeat to the preferred assigner. */
   def incrementHeartbeatSuccessCount(): Unit = {
     heartbeatCounter.labels(HeartbeatOutcome.SUCCESS.toString).inc()
   }
 
+  /** Increments the [[heartbeatCounter]] for a failed heartbeat to the preferred assigner. */
   def incrementHeartbeatFailureCount(): Unit = {
     heartbeatCounter.labels(HeartbeatOutcome.FAILURE.toString).inc()
   }

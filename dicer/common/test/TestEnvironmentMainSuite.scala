@@ -20,6 +20,7 @@ import com.databricks.dicer.external.Target
 import com.databricks.testing.DatabricksTest
 import com.databricks.caching.util.TestUtils
 
+/** Tests that [[TestEnvironmentMain]] honors its command-line flags. */
 class TestEnvironmentMainSuite extends DatabricksTest {
 
   test("Simple instantiation") {

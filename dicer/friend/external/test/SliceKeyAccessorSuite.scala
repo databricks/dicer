@@ -7,6 +7,7 @@ import com.databricks.dicer.common.test.SliceKeyTestDataP
 import com.databricks.dicer.external.{HighSliceKey, SliceKey}
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[SliceKeyAccessor]] raw-byte round-tripping and length acceptance. */
 class SliceKeyAccessorSuite extends DatabricksTest {
 
   /** Test data loaded from textproto file. */

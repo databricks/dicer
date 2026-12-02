@@ -30,7 +30,8 @@ import com.databricks.dicer.common.{
   ClientResponse,
   Generation,
   Incarnation,
-  Redirect
+  Redirect,
+  SyncAssignmentState
 }
 import com.databricks.dicer.common.testing.{InternalDicerTestEnvironment, TestAssigner}
 import com.databricks.dicer.external.Target
@@ -100,6 +101,64 @@ class EtcdPreferredAssignerIntegrationSuite extends DatabricksTest with TestName
   private def getNextSliceletPortNumber: Int = {
     sliceletPortSequenceNumber += 1
     sliceletPortSequenceNumber
+  }
+
+  /**
+   * Starts [[NUM_ASSIGNERS]] assigners with `config`, waits for the preferred assigner to generate
+   * an assignment, and asserts that each standby redirects Slicelet and Clerk requests that carry
+   * that assignment's generation, or the assignment itself, to the preferred assigner with
+   * `expectedGeneration(clientGeneration)` as the reported generation.
+   */
+  private def assertStandbyReportsGeneration(
+      config: TestAssigner.Config,
+      expectedGeneration: Generation => Generation): Unit = {
+    initializeAssigners(NUM_ASSIGNERS, config)
+    advanceClockBySync(
+      fakeClock,
+      driverConfig.initialPreferredAssignerTimeout,
+      testEnv.testAssigners
+    ) // Trigger PA writes.
+    val preferredAssigner: TestAssigner =
+      PreferredAssignerTestUtils.getConvergedPreferredAssigner(testEnv.testAssigners)
+    val preferredUri: URI = preferredAssigner.getAssignerInfoBlocking().uri
+
+    // Get an assignment from the preferred assigner, which clients would hold.
+    val target = Target(getSafeName)
+    assertAssignerGeneratesAssignmentByDirectWatchRequest(
+      preferredAssigner,
+      target,
+      Redirect(Some(preferredUri))
+    )
+    val assignment: Assignment = AssertionWaiter("wait for assignment").await {
+      TestUtils
+        .awaitResult(preferredAssigner.getAssignment(target), Duration.Inf)
+        .getOrElse(fail("no assignment yet"))
+    }
+
+    val standbys: Seq[TestAssigner] = testEnv.testAssigners.filter { assigner: TestAssigner =>
+      assigner.getAssignerInfoBlocking() != preferredAssigner.getAssignerInfoBlocking()
+    }
+    val sliceletRequest: ClientRequest =
+      createSliceletClientRequest(target, createTestSquid(s"pod-$target-1"))
+    val clerkRequest: ClientRequest = createClerkClientRequest(target)
+    val syncStates: Seq[SyncAssignmentState] = Seq(
+      KnownGeneration(assignment.generation),
+      KnownAssignment(assignment.toDiff(Generation.EMPTY))
+    )
+    for (standby: TestAssigner <- standbys) {
+      for (baseRequest: ClientRequest <- Seq(sliceletRequest, clerkRequest)) {
+        for (syncState: SyncAssignmentState <- syncStates) {
+          val request: ClientRequest = baseRequest.copy(syncAssignmentState = syncState)
+          AssertionWaiter("Standby redirects with the expected generation").await {
+            val response = ClientResponse.fromProto(
+              TestUtils.awaitResult(standby.handleWatch(CTX, request.toProto), Duration.Inf)
+            )
+            assert(response.syncState == KnownGeneration(expectedGeneration(assignment.generation)))
+            assert(response.redirect.addressOpt.contains(preferredUri))
+          }
+        }
+      }
+    }
   }
 
   /** Initializes a set of Assigners. */
@@ -214,6 +273,32 @@ class EtcdPreferredAssignerIntegrationSuite extends DatabricksTest with TestName
     AssertionWaiter("Heartbeat completes").await {
       assert(newPreferredAssigner.getNumberOfHeartbeatsReceived > 0)
     }
+  }
+
+  test("A standby echoes the client generation in its redirect by default") {
+    // Test plan: Verify that, by default, a standby redirects watch requests to the preferred
+    // assigner and reports the generation that the client sent, both when the client sends only
+    // its generation and when it uploads its assignment. Do this by starting assigners with the
+    // default config, letting the preferred assigner generate an assignment, and sending Slicelet
+    // and Clerk requests that carry that assignment directly to each standby.
+    assertStandbyReportsGeneration(
+      createAssignerConfig(preferredAssignerStoreIncarnation = DEFAULT_INCARNATION),
+      expectedGeneration = (clientGeneration: Generation) => clientGeneration
+    )
+  }
+
+  test("A standby reports the empty generation when standbyEchoesClientGeneration is false") {
+    // Test plan: Verify that, with `standbyEchoesClientGeneration` disabled, a standby redirects
+    // watch requests to the preferred assigner and reports the empty generation, even when the
+    // client sends a newer generation or uploads its assignment. Do this as in the test above,
+    // with the flag disabled.
+    assertStandbyReportsGeneration(
+      createAssignerConfig(
+        preferredAssignerStoreIncarnation = DEFAULT_INCARNATION,
+        extraConfigEntries = Seq("databricks.dicer.assigner.standbyEchoesClientGeneration" -> false)
+      ),
+      expectedGeneration = (_: Generation) => Generation.EMPTY
+    )
   }
 
   test("A standby assigner takes over when the PA is down") {

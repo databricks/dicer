@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use rand::rngs::ThreadRng;
 use rand::RngCore;
 use tokio::time::Instant;
 use tonic::{Code, Status};
@@ -43,7 +44,10 @@ fn new_builder(generation: Generation) -> Result<AssignmentBuilder, Status> {
 /// A wrapper around [`parse_simple_diff_assignment`] that converts the diff assignment to an actual
 /// assignment.
 fn parse_simple_assignment(proto: &SimpleDiffAssignmentP) -> Result<Assignment, Status> {
-    Assignment::from_diff(/*known_assignment_opt=*/ None, parse_simple_diff_assignment(proto)?)
+    Assignment::from_diff(
+        /*known_assignment_opt=*/ None,
+        &parse_simple_diff_assignment(proto)?,
+    )
 }
 
 /// Asserts that `slice_assignment` has the given contents.
@@ -195,7 +199,7 @@ fn test_assignment_invalid() -> Result<(), Status> {
     // Test plan: verify that the expected errors are returned for various
     // invalid assignments.
     let generation = Generation::new(Incarnation::new(2)?, UnixTimeVersion::from_unix_millis(42)?);
-    let resources = [Arc::new(test_squid(0))];
+    let resources: [Arc<Squid>; 1] = [Arc::new(test_squid(0))];
 
     // Empty assignment generation.
     let empty_generation_error: Status = new_builder(Generation::EMPTY).unwrap_err();
@@ -462,7 +466,7 @@ fn test_randomized_lookups() -> Result<(), Status> {
     let incarnation = Incarnation::new(2)?;
     let assignments: Vec<Assignment> = lens
         .map(|len| {
-            let mut builder = new_builder(Generation::new(
+            let mut builder: AssignmentBuilder = new_builder(Generation::new(
                 incarnation,
                 UnixTimeVersion::from_unix_millis(409600)?,
             ))?;
@@ -482,7 +486,7 @@ fn test_randomized_lookups() -> Result<(), Status> {
                     incarnation,
                     UnixTimeVersion::from_unix_millis(i as i64 * 100)?,
                 );
-                let primary_rate_load = if i.is_multiple_of(2) {
+                let primary_rate_load: Option<f64> = if i.is_multiple_of(2) {
                     Some(i as f64 * 10.5)
                 } else {
                     None
@@ -502,7 +506,7 @@ fn test_randomized_lookups() -> Result<(), Status> {
         .collect::<Result<Vec<Assignment>, Status>>()?;
     let creation_time = Instant::now();
     for assignment in assignments {
-        let rng = &mut rand::rng();
+        let rng: &mut ThreadRng = &mut rand::rng();
         for _ in 0..1000 {
             // Pick a Slice which we will look up, and determine the expected
             // contents of the corresponding `SliceAssignment`.
@@ -521,7 +525,7 @@ fn test_randomized_lookups() -> Result<(), Status> {
             let resource: Squid = test_squid(i % 32);
             let expected_generation =
                 Generation::new(incarnation, UnixTimeVersion::from_unix_millis(i as i64 * 100)?);
-            let expected_primary_rate_load = if i.is_multiple_of(2) {
+            let expected_primary_rate_load: Option<f64> = if i.is_multiple_of(2) {
                 Some(i as f64 * 10.5)
             } else {
                 None
@@ -568,11 +572,9 @@ fn test_round_trip_with_full_diff() {
         let diff_assignment: DiffAssignment = assignment.to_diff(Generation::EMPTY).unwrap();
         let diff_assignment_p: DiffAssignmentP = diff_assignment.to_proto();
         let diff_assignment_from_proto = DiffAssignment::from_proto(&diff_assignment_p).unwrap();
-        let assignment_after_round_trip = Assignment::from_diff(
-            /*known_assignment_opt=*/ None,
-            diff_assignment_from_proto.clone(),
-        )
-        .unwrap();
+        let assignment_after_round_trip =
+            Assignment::from_diff(/*known_assignment_opt=*/ None, &diff_assignment_from_proto)
+                .unwrap();
 
         assert_eq!(assignment_after_round_trip, assignment);
         assert_eq!(diff_assignment_from_proto, diff_assignment);
@@ -602,7 +604,7 @@ fn test_round_trip_with_partial_diff() {
                 let diff_assignment: DiffAssignment =
                     Assignment::to_diff(assignment, known_assignment.generation()).unwrap();
                 let assignment_after_diff_round_trip =
-                    Assignment::from_diff(Some(known_assignment), diff_assignment.clone()).unwrap();
+                    Assignment::from_diff(Some(known_assignment), &diff_assignment).unwrap();
                 assert_eq!(assignment_after_diff_round_trip, *assignment);
 
                 // Test round-trip via diff proto.
@@ -610,7 +612,7 @@ fn test_round_trip_with_partial_diff() {
                 let diff_assignment_from_proto =
                     DiffAssignment::from_proto(&diff_assignment_p).unwrap();
                 let assignment_after_proto_round_trip =
-                    Assignment::from_diff(Some(known_assignment), diff_assignment_from_proto)
+                    Assignment::from_diff(Some(known_assignment), &diff_assignment_from_proto)
                         .unwrap();
                 assert_eq!(assignment_after_proto_round_trip, *assignment);
             } else {
@@ -619,7 +621,7 @@ fn test_round_trip_with_partial_diff() {
                 // difference in generation.
                 let diff: DiffAssignment = assignment.to_diff(Generation::EMPTY).unwrap();
                 let error: Status =
-                    Assignment::from_diff(Some(known_assignment), diff).unwrap_err();
+                    Assignment::from_diff(Some(known_assignment), &diff).unwrap_err();
 
                 let expected_error: &str =
                     if known_assignment.generation() == assignment.generation() {
@@ -682,12 +684,12 @@ fn test_from_diff_loose_incarnation() {
         // proto.
         let roundtrip = Assignment::from_diff(
             Some(&initial_assignment),
-            DiffAssignment::from_proto(&diff_proto).unwrap(),
+            &DiffAssignment::from_proto(&diff_proto).unwrap(),
         )
         .unwrap();
         let modified_roundtrip = Assignment::from_diff(
             Some(&initial_assignment),
-            DiffAssignment::from_proto(&hacked_diff_proto).unwrap(),
+            &DiffAssignment::from_proto(&hacked_diff_proto).unwrap(),
         )
         .unwrap();
         assert_eq!(roundtrip, next_assignment);
@@ -718,8 +720,7 @@ fn test_from_diff_failure() {
             DiffUnusedP::Unspecified => panic!("Invalid DiffUnusedP"),
         };
 
-        let error: Status =
-            Assignment::from_diff(known_assignment.as_ref(), diff.clone()).unwrap_err();
+        let error: Status = Assignment::from_diff(known_assignment.as_ref(), &diff).unwrap_err();
         assert!(
             error.message().contains(expected_error),
             "Expected error message {:?} to contain {:?}",
@@ -800,7 +801,7 @@ fn create_assignment(
     }
 
     for slice_assignment_proto in entries {
-        let slice = slice_from_proto(
+        let slice: Slice = slice_from_proto(
             slice_assignment_proto
                 .slice
                 .as_ref()
@@ -837,7 +838,7 @@ fn test_get_assigned_slice_assignments() {
     // Test plan: Verify that Assignment.get_assigned_slice_assignments returns the
     // expected values for various assignments and resources.
     for test_case in &ASSIGNMENT_TEST_DATA.get_assigned_slice_assignments_test_cases {
-        let test_assignment = test_case
+        let test_assignment: &SimpleDiffAssignmentP = test_case
             .assignment
             .as_ref()
             .expect("Missing assignment in test case");

@@ -21,6 +21,7 @@ object SliceMapHelper {
     new SliceMap(entries, SLICE_WITH_RESOURCES_ACCESSOR)
   }
 
+  /** Slice accessor for [[SliceWithResources]] entries, for use with [[SliceMap]]. */
   val SLICE_WITH_RESOURCES_ACCESSOR: SliceWithResources => Slice = {
     sliceWithResources: SliceWithResources =>
       sliceWithResources.slice
@@ -35,6 +36,7 @@ object SliceMapHelper {
     new SliceMap(entries, SLICE_ASSIGNMENT_ACCESSOR)
   }
 
+  /** Slice accessor for [[SliceAssignment]] entries, for use with [[SliceMap]]. */
   val SLICE_ASSIGNMENT_ACCESSOR: SliceAssignment => Slice = {
     sliceAssignmentWithReplica: SliceAssignment =>
       sliceAssignmentWithReplica.slice

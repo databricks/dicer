@@ -12,10 +12,14 @@ import com.databricks.testing.DatabricksTest
 
 import java.time.Instant
 
+/** Tests for [[Generation]]. */
 class GenerationSuite extends DatabricksTest {
 
+  /** Shared, language-neutral test data for [[Generation]], from generation_test_data.textproto. */
   private val TEST_DATA: GenerationTestDataP =
     loadTestData[GenerationTestDataP]("dicer/common/test/data/generation_test_data.textproto")
+
+  /** Generations from [[TEST_DATA]], in strictly increasing order. */
   private val ORDERED_GENERATIONS: Vector[Generation] = TEST_DATA.orderedGenerations.map {
     proto: GenerationP =>
       Generation.fromProto(proto)

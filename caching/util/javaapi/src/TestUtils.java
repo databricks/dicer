@@ -48,29 +48,42 @@ public class TestUtils {
   }
 
   /**
-   * Compares all elements in the given sorted list with distinct elements, in ascending order.
-   * Verify that `compareTo` returns the expected result for each pair of elements.
+   * REQUIRES: {@code sorted} is sorted in increasing order with distinct elements.
+   *
+   * <p>Checks equality and {@code compareTo} for every pair, including self-comparison.
    */
   public static <T extends Comparable<? super T>> void checkComparisons(List<T> sorted) {
-    for (int i = 0; i < sorted.size(); i++) {
-      T iElement = sorted.get(i);
+    List<List<T>> groups = new ArrayList<>();
+    for (T key : sorted) {
+      groups.add(List.of(key));
+    }
+    checkComparisonGroups(groups);
+  }
 
-      // Self comparison is not done here because Java treats it as a bug. See
-      // https://errorprone.info/bugpattern/SelfComparison.
-
-      // Compare with all following elements.
-      for (int j = i + 1; j < sorted.size(); j++) {
-        T jElement = sorted.get(j);
-
-        // i is strictly less than j.
-        assertThat(iElement).as(iElement + " != " + jElement).isNotEqualTo(jElement);
-        assertThat(iElement).as(iElement + " < " + jElement).isLessThan(jElement);
-        assertThat(iElement).as(iElement + " <= " + jElement).isLessThanOrEqualTo(jElement);
-
-        // j is strictly greater than i.
-        assertThat(jElement).as(jElement + " != " + iElement).isNotEqualTo(iElement);
-        assertThat(jElement).as(jElement + " > " + iElement).isGreaterThan(iElement);
-        assertThat(jElement).as(jElement + " >= " + iElement).isGreaterThanOrEqualTo(iElement);
+  /**
+   * Checks equality and {@code compareTo} against groups in increasing order. Elements within a
+   * group must be equal and compare as zero. Elements in different groups must be unequal and
+   * follow the group order. Checks every pair, including self-comparison.
+   *
+   * @throws IllegalArgumentException if a group is empty.
+   */
+  public static <T extends Comparable<? super T>> void checkComparisonGroups(
+      List<? extends List<T>> groups) {
+    for (List<T> group : groups) {
+      if (group.isEmpty()) {
+        throw new IllegalArgumentException("Comparison groups must be nonempty");
+      }
+    }
+    for (int i = 0; i < groups.size(); i++) {
+      for (int j = 0; j < groups.size(); j++) {
+        for (T a : groups.get(i)) {
+          for (T b : groups.get(j)) {
+            assertThat(a.equals(b)).as("Equality of %s and %s", a, b).isEqualTo(i == j);
+            assertThat(Integer.signum(a.compareTo(b)))
+                .as("Comparison of %s and %s", a, b)
+                .isEqualTo(Integer.compare(i, j));
+          }
+        }
       }
     }
   }

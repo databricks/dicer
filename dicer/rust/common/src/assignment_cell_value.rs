@@ -86,6 +86,16 @@ pub struct ClerkAssignment {
 }
 
 impl ClerkAssignment {
+    /// The underlying Dicer assignment.
+    pub fn assignment(&self) -> &Assignment {
+        &self.assignment
+    }
+
+    /// Routing information for every slice in the assignment.
+    pub fn slice_info_map(&self) -> &SliceMap<SliceInfo> {
+        &self.slice_info_map
+    }
+
     /// Builds a [`ClerkAssignment`] wrapping `assignment` together with the per-slice
     /// routing information ([`SliceInfo`]) precomputed for each slice.
     fn new(assignment: Assignment) -> Self {
@@ -176,16 +186,6 @@ impl ClerkAssignment {
                  {assignment:?}: {error}"
             )
         })
-    }
-
-    /// The underlying Dicer assignment.
-    pub fn assignment(&self) -> &Assignment {
-        &self.assignment
-    }
-
-    /// Routing information for every slice in the assignment.
-    pub fn slice_info_map(&self) -> &SliceMap<SliceInfo> {
-        &self.slice_info_map
     }
 
     /// Test-only: checks that

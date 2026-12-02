@@ -277,19 +277,19 @@ object SliceTestUtils extends Assertions {
   }
 
   /**
-   * REQUIRES: `range` bounds follow the semantics of [[Slice]], i.e. it has a closed lower bound,
-   * and if it has an upper bound then it is open.
-   *
-   * Converts a [[Range]] to an equivalent [[Slice]], or throws [[IllegalArgumentException]] if
-   * there is no equivalent representation.
+   * Converts a [[Range]] to an equivalent [[Slice]]. A Slice has a closed lower bound and, if it
+   * has an upper bound, an open one.
    */
+  @throws[IllegalArgumentException](
+    "if `range` lacks a closed lower bound or has an upper bound that is not open"
+  )
   def sliceFromRange(range: Range[SliceKey]): Slice = {
     // Note: there is an equivalent implementation in `object MutableSliceMap`, unfortunately they
     // use different shaded versions of guava and thus must be duplicated.
-    require(range.hasLowerBound)
-    require(range.lowerBoundType() == BoundType.CLOSED)
+    require(range.hasLowerBound, s"range must have a lower bound: $range")
+    require(range.lowerBoundType() == BoundType.CLOSED, s"range lower bound must be closed: $range")
     if (range.hasUpperBound) {
-      require(range.upperBoundType() == BoundType.OPEN)
+      require(range.upperBoundType() == BoundType.OPEN, s"range upper bound must be open: $range")
       Slice(range.lowerEndpoint(), range.upperEndpoint())
     } else {
       Slice.atLeast(range.lowerEndpoint())
@@ -329,11 +329,8 @@ object SliceTestUtils extends Assertions {
     Squid(resourceAddress, TEST_SQUID_CREATION_TIME_MILLIS + creationTimeOffset, uuidInScareQuotes)
   }
 
-  /**
-   * REQUIRES: `resourceNames` are unique.
-   *
-   * Creates `Resources` with available resources with the given names.
-   */
+  /** Creates `Resources` with available resources with the given names. */
+  @throws[IllegalArgumentException]("if `resourceNames` are not unique")
   def createResources(resourceNames: String*): Resources = {
     val healthyResources: Seq[Squid] = resourceNames.map { name =>
       createTestSquid(name)
@@ -400,8 +397,9 @@ object SliceTestUtils extends Assertions {
    * Creates an ordered sequence of `n` slices with random 8-byte boundaries covering the full key
    * space ["" .. ∞).
    */
+  @throws[IllegalArgumentException]("if `n` is not positive")
   def createCompleteSlices(n: Int, rng: Random): Vector[Slice] = {
-    require(n > 0)
+    require(n > 0, s"n must be positive: $n")
 
     val sortedLows: Vector[SliceKey] = {
       val lows = mutable.Set[SliceKey]()
@@ -429,7 +427,6 @@ object SliceTestUtils extends Assertions {
    * the load per unit of Slice size (where the Slice size unit is based on [[LoadMap]]'s definition
    * of uniform load).
    *
-   * TODO(<internal bug>): Write tests for this method in `SliceTestUtilsSuite`.
    * TODO(<internal bug>): Support creating load maps that have hot keys.
    */
   def createRandomLoadMap(
@@ -460,8 +457,9 @@ object SliceTestUtils extends Assertions {
    * Creates a random Slice together with `numSubslices` ordered, disjoint, and complete random
    * subslices of this Slice.
    */
+  @throws[IllegalArgumentException]("if `numSubslices` is not positive")
   def createRandomSliceWithSubslices(numSubslices: Int, rng: Random): (Slice, Vector[Slice]) = {
-    require(numSubslices > 0)
+    require(numSubslices > 0, s"numSubslices must be positive: $numSubslices")
     // Creates some complete Slices, then choose `numSubslices` contiguous subslices from it, and
     // use the combination of them as the returned Slice. Choose from `3 * numSubslices` complete
     // Slices for higher randomness level.
@@ -478,14 +476,25 @@ object SliceTestUtils extends Assertions {
    * resource at least once. Each Slice will have 1 replica at least, and `numMaxReplicas` replicas
    * at most.
    */
+  @throws[IllegalArgumentException](
+    "if `numMaxReplicas` < 1, `resources.size` < `numMaxReplicas`, or " +
+    "`numSlices * numMaxReplicas` < `resources.size`"
+  )
   def createRandomProposal(
       numSlices: Int,
       resources: IndexedSeq[Squid],
       numMaxReplicas: Int,
       rng: Random): SliceMap[ProposedSliceAssignment] = {
-    require(numMaxReplicas >= 1)
-    require(resources.size >= numMaxReplicas)
-    require(numSlices * numMaxReplicas >= resources.size)
+    require(numMaxReplicas >= 1, s"numMaxReplicas must be at least 1: $numMaxReplicas")
+    require(
+      resources.size >= numMaxReplicas,
+      s"resources.size (${resources.size}) must be at least numMaxReplicas ($numMaxReplicas)"
+    )
+    require(
+      numSlices * numMaxReplicas >= resources.size,
+      s"numSlices * numMaxReplicas (${numSlices * numMaxReplicas}) must be at least " +
+      s"resources.size (${resources.size})"
+    )
 
     // Keep track of resources that have not been used in the assignment yet.
     val unusedResources: mutable.Set[Squid] = mutable.Set[Squid]() ++ resources
@@ -520,14 +529,17 @@ object SliceTestUtils extends Assertions {
    * assignment with a lot of subslice annotations. Each Slice will have 1 replica at least, and
    * `numMaxReplicas` replicas at most.
    */
+  @throws[IllegalArgumentException](
+    "if `numSlices` is not positive, `numMaxReplicas` < 1, or `resources` is empty"
+  )
   def createBiasedProposal(
       numSlices: Int,
       predecessor: Assignment,
       resources: IndexedSeq[Squid],
       numMaxReplicas: Int,
       rng: Random): SliceMap[ProposedSliceAssignment] = {
-    require(numMaxReplicas >= 1)
-    require(resources.nonEmpty)
+    require(numMaxReplicas >= 1, s"numMaxReplicas must be at least 1: $numMaxReplicas")
+    require(resources.nonEmpty, "resources must not be empty")
     val sliceAssignments: Vector[ProposedSliceAssignment] =
       createCompleteSlices(numSlices, rng).map { slice: Slice =>
         val selectedResources = mutable.ArrayBuffer[Squid]()
@@ -1009,10 +1021,14 @@ object SliceTestUtils extends Assertions {
      * subslices in the assignment proposal. Useful for tests that need to generate test assignments
      * with a large number of Slices (e.g., in order to trigger merges, which occur only after each
      * resource in an assignment has more than 64 Slices, too many to easily read in a test case).
+     *
+     * @throws IllegalArgumentException If `n` < 1.
      */
-    case class Subdivided(sliceAssignment: ProposedSliceAssignment, n: Int)
+    case class Subdivided @throws[IllegalArgumentException]()(
+        sliceAssignment: ProposedSliceAssignment,
+        n: Int)
         extends ProposedAssignmentEntry {
-      require(n >= 1)
+      require(n >= 1, s"n must be at least 1: $n")
       override def toSliceAssignments: Seq[ProposedSliceAssignment] = {
         val subdivisions: Seq[Slice] = subdivideSlice(n, sliceAssignment.slice)
         val loadPerSliceOpt: Option[Double] = sliceAssignment.primaryRateLoadOpt.map {
@@ -1158,6 +1174,7 @@ object SliceTestUtils extends Assertions {
   }
 
   /** Converts a SliceKeyP to a SliceKey, with the appropriate slice key function applied. */
+  @throws[IllegalArgumentException]("if the slice key function is unspecified")
   def sliceKeyFromProto(sliceKeyP: SliceKeyP): SliceKey = {
     val bytes: Array[Byte] = sliceKeyP.applicationKey.map((_: Int).toByte).toArray
     sliceKeyP.getSliceKeyFunction match {
@@ -1171,6 +1188,7 @@ object SliceTestUtils extends Assertions {
   }
 
   /** Converts a HighSliceKeyP to a HighSliceKey. */
+  @throws[IllegalArgumentException]("if `highSliceKeyP` has no key set")
   def highSliceKeyFromProto(highSliceKeyP: HighSliceKeyP): HighSliceKey = {
     highSliceKeyP.key match {
       case HighSliceKeyP.Key.SliceKey(sliceKeyP: SliceKeyP) =>

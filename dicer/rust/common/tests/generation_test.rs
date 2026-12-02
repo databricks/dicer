@@ -26,7 +26,7 @@ fn test_rel_ops() {
 fn test_roundtrip() {
     // Test plan: verify that generations round-trip via protos.
     for generation in ORDERED_GENERATIONS.iter() {
-        let proto = generation.to_proto();
+        let proto: GenerationP = generation.to_proto();
         let round_trip_generation = Generation::from_proto(&proto).unwrap();
         assert_eq!(generation, &round_trip_generation);
     }

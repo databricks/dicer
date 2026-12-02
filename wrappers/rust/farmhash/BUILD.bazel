@@ -1,0 +1,9 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_library")
+
+rust_library(
+    name = "farmhash",
+    srcs = ["src/lib.rs"],
+    crate_name = "farmhash",
+    visibility = ["//visibility:public"],
+    deps = ["@crates//:farmhash2"],
+)

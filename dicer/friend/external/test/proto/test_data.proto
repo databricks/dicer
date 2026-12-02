@@ -39,7 +39,10 @@ message TwoLevelShardingHeadersTestDataP {
 
     // A single entry in a request header map.
     message HeaderEntryP {
+      // The header name.
       optional string name = 1;
+
+      // The header value.
       optional string value = 2;
     }
 
@@ -72,7 +75,12 @@ message TwoLevelShardingHeadersTestDataP {
     optional bytes secondary_slice_key = 2;
   }
 
+  // Cases checking that a slice key is serialized to the expected header.
   repeated EncodeCaseP encode_cases = 1;
+
+  // Cases checking how a secondary slice key is extracted from request headers.
   repeated DecodeCaseP decode_cases = 2;
+
+  // Cases checking that serializing then parsing a slice key preserves it.
   repeated RoundTripCaseP round_trip_cases = 3;
 }

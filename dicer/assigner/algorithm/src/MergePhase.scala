@@ -14,7 +14,7 @@ import com.databricks.dicer.assigner.algorithm.Algorithm.{Config, MAX_AVG_SLICE_
  * replica count at most MAX_AVG_SLICE_REPLICAS per resource. This phase repeatedly merges the
  * coldest such pairs until the total replica count is within bounds. The merged Slice keeps the
  * minimum number of replicas, so merging never changes how many replicas any key has, or the total
- * assignment size.
+ * target size.
  */
 private[assigner] object MergePhase {
   def merge(config: Config, resources: Resources, assignment: MutableAssignment): Unit = {
@@ -27,6 +27,14 @@ private[assigner] object MergePhase {
    *
    * A merged Slice may end up above the split threshold, but this should be rare because we merge
    * the coldest pairs.
+   * Likewise, it is expected, but not guaranteed, to stay below the replication threshold (see
+   * [[CandidateSlicePair.merge]]).
+   *
+   * Skipping Slices with more than the minimum number of replicas does not keep merging from
+   * reaching the bound. Those Slices are hot: de-replication runs first and leaves each of their
+   * replicas with at least the de-replication threshold of load, which is at least a quarter of
+   * the average load per resource. So together they hold at most 4 replicas per resource, and
+   * merging each run of minimum-replica Slices between them brings the total under the bound.
    */
   private class Merger(config: Config, resources: Resources, assignment: MutableAssignment) {
 
@@ -108,6 +116,20 @@ private[assigner] object MergePhase {
         val merged: assignment.MutableSliceAssignment =
           left.mergeWithSuccessor(config.resourceAdjustedKeyReplicationConfig.minReplicas)
 
+        // The merged Slice can exceed the replication threshold when many Slices above
+        // `minReplicas` (e.g. replicated for load) leave few, hot candidate pairs, or when size
+        // rather than load makes a pair the coldest. This should be rare; if it happens, fire a
+        // degraded alert so we can revisit the merging strategy.
+        logger.expect(
+          merged.rawLoadPerReplica <= config.desiredLoadRange.replicateThreshold,
+          CachingErrorCode.ASSIGNER_SLICE_AFTER_MERGE_TOO_HOT,
+          // $COVERAGE-OFF$: Unreachable in test because this error condition is very rare or
+          //                 impossible to be true.
+          s"Merge results in per-replica load exceeding replicate threshold. leftSlice=$left, " +
+          s"rightSlice=$right, mergedSlice=$merged, desiredLoadRange=${config.desiredLoadRange}"
+          // $COVERAGE-ON$
+        )
+
         if (predecessorOpt.isDefined) {
           val predecessor: CandidateSlicePair = predecessorOpt.get
           predecessor.right = merged
@@ -163,7 +185,7 @@ private[assigner] object MergePhase {
       // Iterate over the assignment Slices in order to create candidates for each eligible
       // adjacent left-right pair. A Slice with more than the minimum number of replicas is never
       // merged, so it breaks the chain of predecessor/successor links between candidates.
-      val it = assignment.sliceAssignmentsIterator
+      val it: Iterator[assignment.MutableSliceAssignment] = assignment.sliceAssignmentsIterator
       var left: assignment.MutableSliceAssignment = it.next()
       var predecessorOpt: Option[CandidateSlicePair] = None
       while (it.hasNext) {

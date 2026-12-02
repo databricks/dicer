@@ -26,6 +26,26 @@ import com.databricks.dicer.assigner.EtcdPreferredAssignerStore.PreferredAssigne
 import com.databricks.logging.activity.ActivityContextFactory.withBackgroundActivity
 import com.databricks.rpc.tls.TLSOptions
 
+/**
+ * A [[PreferredAssignerDriver]] that coordinates preferred assigner selection among Assigners
+ * through an [[EtcdPreferredAssignerStore]].
+ *
+ * After [[start]], the driver tracks the preferred assigner recorded in `store`. While this
+ * Assigner is a standby, it periodically heartbeats the preferred assigner. If no preferred
+ * assigner is known, or the preferred assigner is unhealthy (see
+ * [[EtcdPreferredAssignerDriver.Config]]), the driver proposes this Assigner as preferred by
+ * writing to `store`. While this Assigner is preferred, it responds to heartbeats from standbys.
+ * Changes to this Assigner's role are published as [[PreferredAssignerConfig]] values to
+ * watchers registered via [[watch]].
+ *
+ * Thread-safe: all driver state is guarded by `sec`.
+ *
+ * @param sec                   the execution context that guards all driver state.
+ * @param assignerTlsOptionsOpt the TLS options for heartbeat RPCs to the preferred assigner.
+ * @param store                 the store that records the preferred assigner. It must already be
+ *                              started.
+ * @param config                the timing configuration of heartbeats and store writes.
+ */
 class EtcdPreferredAssignerDriver(
     sec: SequentialExecutionContext,
     assignerTlsOptionsOpt: Option[TLSOptions],
@@ -120,6 +140,7 @@ class EtcdPreferredAssignerDriver(
     }
   }
 
+  @GuardedBy("sec")
   private def performAction(action: DriverAction): Unit = {
     sec.assertCurrentContext()
 
@@ -153,6 +174,7 @@ class EtcdPreferredAssignerDriver(
    * Incorporates the new preferred assigner value if a new one is received, and updates the
    * `preferredAssignerConfig` accordingly.
    */
+  @GuardedBy("sec")
   private def onPreferredAssignerValueChange(
       preferredAssignerValue: PreferredAssignerValue): Unit = {
     sec.assertCurrentContext()
@@ -164,6 +186,7 @@ class EtcdPreferredAssignerDriver(
   }
 
   /** Watches the preferred assigner value changes in the store. */
+  @GuardedBy("sec")
   private def watchPreferredAssignerValueChanges(): Unit = {
     sec.assertCurrentContext()
     store.getPreferredAssignerWatchCell.watch(
@@ -177,6 +200,7 @@ class EtcdPreferredAssignerDriver(
   }
 
   /** Starts a heartbeat request RPC. */
+  @GuardedBy("sec")
   private def startHeartbeatRequestRpc(
       heartbeatRequest: HeartbeatRequest,
       preferredAssignerInfo: AssignerInfo): Unit = {

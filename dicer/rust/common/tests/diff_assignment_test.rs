@@ -146,10 +146,11 @@ fn test_round_trip() {
 
     for test_case in &DIFF_ASSIGNMENT_TEST_DATA.round_trip_test_cases {
         // A case that omits the service info parses as "absent" with empty labels.
-        let (outcome, name, instance_id) = match &test_case.assigner_service_info {
-            Some(info) => ("valid", info.name(), info.instance_id()),
-            None => ("absent", "", ""),
-        };
+        let (outcome, name, instance_id): (&str, &str, &str) =
+            match &test_case.assigner_service_info {
+                Some(info) => ("valid", info.name(), info.instance_id()),
+                None => ("absent", "", ""),
+            };
         let parses = create_assigner_info_parse_outcome_tracker(outcome, name, instance_id);
 
         let diff_assignment: DiffAssignment = parse_simple_diff_assignment(test_case).unwrap();

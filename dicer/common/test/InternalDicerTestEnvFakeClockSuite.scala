@@ -18,10 +18,13 @@ import com.databricks.testing.DatabricksTest
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration._
 
+/** Tests [[InternalDicerTestEnvironment]] when it runs on a fake-clock SEC pool. */
 class InternalDicerTestEnvFakeClockSuite extends DatabricksTest with TestName {
 
+  /** Fake clock driving the environment's sequential execution contexts. */
   private val fakeClock = new FakeTypedClock
 
+  /** Number of threads in the fake sequential execution context pool. */
   private val THREAD_NUM = 10
 
   /** The fake sequential execution context pool with the given fake clock */

@@ -4,6 +4,7 @@ use tonic::Status;
 use dicer_common_proto_common_proto::dicer::client_request_p::slicelet_data_p::*;
 use dicer_common_proto_common_proto::dicer::client_request_p::ClientFeatureSupportP;
 use dicer_common_proto_common_proto::dicer::ClientRequestP;
+use dicer_common_test_proto_test_data_proto::dicer::test::client_request_test_data_p::InvalidClientRequestTestCaseP;
 use dicer_rust_common::{
     key_load_from_proto_for_test,
     key_load_to_proto_for_test,
@@ -21,14 +22,14 @@ const CLUSTER_URI2: &str = "kubernetes-cluster:test-env/cloud1/public/region1/cl
 #[test]
 fn test_invalid_client_request() {
     // Test plan: Verify that invalid client request protos result in parsing errors.
-    let test_cases = &CLIENT_REQUEST_TEST_DATA.invalid_cases;
+    let test_cases: &Vec<InvalidClientRequestTestCaseP> = &CLIENT_REQUEST_TEST_DATA.invalid_cases;
 
     for test_case in test_cases {
-        let test_name = test_case
+        let test_name: &String = test_case
             .case_name
             .as_ref()
             .expect("expect a name for each test case");
-        let expected_error_msg = test_case
+        let expected_error_msg: &String = test_case
             .expected_error_message
             .as_ref()
             .expect("expect a non-empty error message");
@@ -42,7 +43,7 @@ fn test_invalid_client_request() {
                 panic!("Expected test case '{}' to fail, but it succeeded.", test_name);
             }
             Err(error) => {
-                let error_message = error.to_string();
+                let error_message: String = error.to_string();
                 assert!(
                     error_message.contains(expected_error_msg),
                     "Test case '{}' expected error message '{}', but got: '{}'",
@@ -58,8 +59,8 @@ fn test_invalid_client_request() {
 #[test]
 fn test_client_request_roundtripping() {
     // Test plan: Ensure that the client request class and the proto roundtrip for valid objects.
-    let test_cases = &CLIENT_REQUEST_TEST_DATA.round_tripping_cases;
-    let cluster_uris = [CLUSTER_URI1, CLUSTER_URI2];
+    let test_cases: &Vec<ClientRequestP> = &CLIENT_REQUEST_TEST_DATA.round_tripping_cases;
+    let cluster_uris: [&str; 2] = [CLUSTER_URI1, CLUSTER_URI2];
 
     for cluster_uri in &cluster_uris {
         for request_proto in test_cases {
@@ -112,11 +113,11 @@ fn test_supports_serialized_assignment_defaults_to_false() {
 
     // Select a random client_request from the test data, then modify the `client_feature_support`
     // field.
-    let cases = &CLIENT_REQUEST_TEST_DATA.round_tripping_cases;
-    let idx = rand::rng().random_range(0..cases.len());
+    let cases: &Vec<ClientRequestP> = &CLIENT_REQUEST_TEST_DATA.round_tripping_cases;
+    let idx: usize = rand::rng().random_range(0..cases.len());
 
     // Case 1: client_feature_support is None.
-    let mut proto_without = cases[idx].clone();
+    let mut proto_without: ClientRequestP = cases[idx].clone();
     proto_without.client_feature_support = None;
     let request1 = ClientRequest::from_proto(&proto_without).unwrap();
     assert!(
@@ -126,7 +127,7 @@ fn test_supports_serialized_assignment_defaults_to_false() {
     );
 
     // Case 2: client_feature_support is present but empty.
-    let mut proto_with_empty = cases[idx].clone();
+    let mut proto_with_empty: ClientRequestP = cases[idx].clone();
     proto_with_empty.client_feature_support = Some(ClientFeatureSupportP::default());
     let request2 = ClientRequest::from_proto(&proto_with_empty).unwrap();
     assert!(
@@ -204,11 +205,11 @@ fn test_invalid_slice_load_proto() {
             .slice_load
             .as_ref()
             .expect("expect non empty SliceLoadP");
-        let expected_error_msg = case
+        let expected_error_msg: &String = case
             .expected_error
             .as_ref()
             .expect("expect non empty error message");
-        let debug_case_name = case
+        let debug_case_name: &String = case
             .debug_name
             .as_ref()
             .expect("expect non empty debug name");
