@@ -1,6 +1,6 @@
 package com.databricks.dicer.common
 
-import java.net.URI
+import java.net.{URI, URISyntaxException}
 import java.time.{Duration => JavaDuration, Instant}
 import scala.concurrent.duration._
 import com.databricks.api.proto.dicer.common.ClientRequestP.SubscriberDataP.{
@@ -168,6 +168,7 @@ object SliceletData {
    * @param targetForErrorLogging
    *   The target associated with the Slicelet, included in any alert messages to aid diagnostics.
    */
+  @throws[IllegalArgumentException]("if the proto is invalid")
   def fromProto(proto: SliceletDataP, targetForErrorLogging: Target): SliceletData = {
     val squid = Squid.fromProto(proto.getSquid)
     val attributedLoads: Vector[SliceletData.SliceLoad] =
@@ -290,6 +291,7 @@ object SliceletData {
       }
     }
 
+    /** Returns the [[SliceletDataP.SliceLoadP]] form of this load measurement. */
     private[common] def toProto: SliceletDataP.SliceLoadP = {
       import SliceHelper.RichSlice
       new SliceletDataP.SliceLoadP(
@@ -380,6 +382,7 @@ object SliceletData {
       underestimatedPrimaryRateLoad: Double) {
     MetricMeasurement.requireValidReportedMeasurement(underestimatedPrimaryRateLoad)
 
+    /** Returns the [[SliceletDataP.KeyLoadP]] form of this load measurement. */
     private[common] def toProto: SliceletDataP.KeyLoadP = {
       new SliceletDataP.KeyLoadP(
         sliceKey = Some(key.bytes),
@@ -510,6 +513,7 @@ object SliceletData {
 /** A class that encapsulates [[SyncAssignmentStateP]]. */
 sealed trait SyncAssignmentState {
 
+  /** Returns the generation of the latest assignment known to the sender. */
   def getKnownGeneration: Generation = {
     this match {
       case SyncAssignmentState.KnownGeneration(generation) => generation
@@ -517,6 +521,10 @@ sealed trait SyncAssignmentState {
     }
   }
 
+  /**
+   * Returns the structured [[SyncAssignmentStateP]] form of this state. A known assignment is
+   * always encoded as a structured (not serialized) assignment.
+   */
   def toProto: SyncAssignmentStateP = {
     this match {
       case SyncAssignmentState.KnownGeneration(generation) =>
@@ -576,6 +584,14 @@ object SyncAssignmentState {
   /** Creates sync state with full assignment (no diff). */
   def apply(assignment: Assignment): SyncAssignmentState = KnownAssignment(assignment)
 
+  /**
+   * Parses `proto` into a [[SyncAssignmentState]]. Accepts a known generation, a structured
+   * assignment, or a serialized assignment, which is decoded into a [[KnownAssignment]].
+   *
+   * @throws IllegalArgumentException if the state is empty or the contained generation or
+   *                                  assignment is invalid.
+   */
+  @throws[IllegalArgumentException]
   def fromProto(proto: SyncAssignmentStateP): SyncAssignmentState = {
     proto.state match {
       case SyncAssignmentStateP.State.KnownSerializedAssignment(serializedAssignment: ByteString) =>
@@ -607,6 +623,7 @@ case class Redirect @throws[IllegalArgumentException]() private (addressOpt: Opt
     require(addressOpt.get.toString.nonEmpty, "Redirect address must not be empty")
   }
 
+  /** Returns the [[RedirectP]] form of this redirect, with no address if `addressOpt` is None. */
   def toProto: RedirectP = {
     new RedirectP(address = addressOpt.map(_.toString))
   }
@@ -621,8 +638,10 @@ object Redirect {
    * Create [[Redirect]] from `proto` if it is valid.
    *
    * @throws IllegalArgumentException if `proto` is invalid.
+   * @throws URISyntaxException if the address in `proto` is not a valid URI.
    */
   @throws[IllegalArgumentException]
+  @throws[URISyntaxException]
   def fromProto(proto: RedirectP): Redirect = {
     val addressOpt: Option[URI] = if (proto.getAddress.isEmpty) {
       None
@@ -636,9 +655,16 @@ object Redirect {
 /**
  * A class that encapsulates [[ClientRequestP]] and validates that proto.
  *
+ * @param target the target whose assignment the client is watching.
+ * @param syncAssignmentState the latest assignment state known to the client.
+ * @param subscriberDebugName human-readable name of the subscribing client, used for debugging;
+ *                            must be non-empty.
+ * @param timeout the RPC timeout chosen by the client; must be positive.
+ * @param subscriberData data specific to the type of subscriber (Clerk or Slicelet).
  * @param supportsSerializedAssignment indicates whether the client supports parsing serialized
  *                                     assignments. If true, the server may return a serialized
  *                                     assignment in response to this watch request.
+ * @param version the client code version that sent the request (see [[Version]]).
  * @param alternativeTargetOpt See [[ClientRequestP.alternativeTarget]].
  * @param clusterUriOpt Sender pod's Kubernetes cluster IDM URI, if available from WhereAmI;
  *                      region consistency with `regionUriOpt` is not enforced.
@@ -664,6 +690,7 @@ case class ClientRequest @throws[IllegalArgumentException]("if an argument is in
   require(timeout.toMillis > 0, s"Positive timeout value needed: $timeout.")
   require(subscriberDebugName.nonEmpty, "Subscriber debug name must not be empty.")
 
+  /** Returns the [[ClientRequestP]] form of this request. */
   def toProto: ClientRequestP = {
     val subData: SubscriberDataP =
       subscriberData match {
@@ -688,7 +715,7 @@ case class ClientRequest @throws[IllegalArgumentException]("if an argument is in
     )
   }
 
-  // Various accessors.
+  /** Returns the generation of the latest assignment known to the client. */
   def getKnownGeneration: Generation = syncAssignmentState.getKnownGeneration
 
   /** Returns the client type. */
@@ -802,13 +829,24 @@ object ClientRequest {
   }
 }
 
-/** The class corresponding to [[ClientResponseP]]. */
-case class ClientResponse(
+/**
+ * The class corresponding to [[ClientResponseP]], sent by a server in reply to a
+ * [[ClientRequest]].
+ *
+ * @param syncState the latest assignment state known to the server.
+ * @param suggestedRpcTimeout the RPC timeout the server suggests the client use for its next
+ *                            request; must be at least 500 milliseconds.
+ * @param redirect where the client should send future requests.
+ *
+ * @throws IllegalArgumentException if `suggestedRpcTimeout` is less than 500 milliseconds.
+ */
+case class ClientResponse @throws[IllegalArgumentException]("if an argument is invalid")(
     syncState: SyncAssignmentState,
     suggestedRpcTimeout: FiniteDuration,
     redirect: Redirect) {
   validateWatchRpcTimeout(suggestedRpcTimeout)
 
+  /** Returns the [[ClientResponseP]] form of this response. */
   def toProto: ClientResponseP = {
     new ClientResponseP(
       syncAssignmentState = Some(syncState.toProto),
@@ -824,8 +862,10 @@ object ClientResponse {
    * Parses the given client response proto.
    *
    * @throws IllegalArgumentException if the response is invalid.
+   * @throws URISyntaxException if the redirect address is not a valid URI.
    */
   @throws[IllegalArgumentException]
+  @throws[URISyntaxException]
   def fromProto(proto: ClientResponseP): ClientResponse = {
     val rpcTimeout: FiniteDuration = try {
       proto.getSuggestedRpcTimeoutMillis.milliseconds

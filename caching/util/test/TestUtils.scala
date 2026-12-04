@@ -325,64 +325,63 @@ object TestUtils {
   /**
    * REQUIRES: `sorted` is sorted in increasing order with distinct elements.
    *
-   * Checks operators (<, <=, etc) for different pairs of elements (including self) and asserts
-   * that the operators return the expected answers.
+   * Checks equality, `compare`, and relational operators for every pair, including self-comparison.
    */
   def checkComparisons[T <: Ordered[T]](sorted: IndexedSeq[T]): Unit = {
-    // For each compare with itself and every other element.
-    for (i <- sorted.indices) {
-      val iElement = sorted(i)
-
-      assert(iElement == iElement, s"$iElement == $iElement")
-      assert(iElement <= iElement, s"$iElement <= $iElement")
-      assert(iElement >= iElement, s"$iElement >= $iElement")
-      assert(iElement.equals(iElement), s"${iElement}.equals($iElement)")
-
-      assert(!(iElement != iElement), s"!($iElement != $iElement)")
-      assert(!(iElement < iElement), s"!($iElement < $iElement)")
-      assert(!(iElement > iElement), s"!($iElement > $iElement)")
-      for (j <- i + 1 until sorted.length) {
-        val jElement = sorted(j)
-        // Compare the ith element with the jth element and ensure that all the operators state that
-        // the ith element is strictly less than the jth element.
-        assert(iElement != jElement, s"$iElement != $jElement")
-        assert(iElement < jElement, s"$iElement < $jElement")
-        assert(iElement <= jElement, s"$iElement <= $jElement")
-
-        // True calls on jElement.
-        assert(jElement > iElement, s"$jElement > $iElement")
-        assert(jElement >= iElement, s"$jElement >= $iElement")
-        assert(jElement != iElement, s"$jElement != $iElement")
-
-        // Check for false statements.
-        assert(!(iElement == jElement), s"!($iElement == $jElement)")
-        assert(!iElement.equals(jElement), s"!${iElement}.equals($jElement)")
-        assert(!(iElement > jElement), s"!($iElement > $jElement)")
-        assert(!(iElement >= jElement), s"!($iElement >= $jElement)")
-
-        // False calls on jElement.
-        assert(!(jElement < iElement), s"!($jElement < $iElement)")
-        assert(!(jElement <= iElement), s"!($jElement <= $iElement)")
-        assert(!(jElement == iElement), s"!($jElement == $iElement)")
-        assert(!jElement.equals(iElement), s"!${jElement}.equals($iElement)")
-      }
-    }
+    checkComparisonGroups(sorted.map(key => Seq(key)))
   }
 
   /**
    * REQUIRES: `sorted` is sorted in increasing order with distinct elements.
    *
-   * Checks `comparer` for different pairs of elements (including self) and asserts that it returns
-   * a value with the expected sign (consistent with the comparison of the corresponding indices).
+   * Checks equality and `comparer` for every pair, including self-comparison.
    */
   def checkComparer[T](sorted: IndexedSeq[T], comparer: (T, T) => Int): Unit = {
-    for (i <- sorted.indices) {
-      for (j <- sorted.indices) {
-        // Since the inputs are sorted and unique, the value comparison should agree with the index
-        // comparison.
-        val actual: Int = comparer(sorted(i), sorted(j))
+    checkComparerGroups(sorted.map(key => Seq(key)), comparer)
+  }
+
+  /**
+   * Checks equality, `compare`, and relational operators against groups in increasing order.
+   * Elements within a group must be equal and compare as zero. Elements in different groups must
+   * be unequal and follow the group order. Checks every pair, including self-comparison.
+   *
+   * @throws IllegalArgumentException if a group is empty.
+   */
+  @throws[IllegalArgumentException]("if a group is empty")
+  def checkComparisonGroups[T <: Ordered[T]](groups: IndexedSeq[Seq[T]]): Unit = {
+    checkComparerGroups(groups, (a: T, b: T) => a.compare(b))
+    for (i: Int <- groups.indices; j: Int <- groups.indices) {
+      for (a: T <- groups(i); b: T <- groups(j)) {
+        // Group positions define the expected equality and order of their keys.
+        assert((a < b) == (i < j), s"$a < $b")
+        assert((a <= b) == (i <= j), s"$a <= $b")
+        assert((a > b) == (i > j), s"$a > $b")
+        assert((a >= b) == (i >= j), s"$a >= $b")
+        assert(a.equals(b) == (i == j), s"$a.equals($b)")
+        assert((a != b) == (i != j), s"$a != $b")
+      }
+    }
+  }
+
+  /**
+   * Checks equality and `comparer` against groups in increasing order.
+   * Elements within a group must be equal and compare as zero. Elements in different groups must
+   * be unequal and follow the group order. Checks every pair, including self-comparison.
+   *
+   * @throws IllegalArgumentException if a group is empty.
+   */
+  @throws[IllegalArgumentException]("if a group is empty")
+  def checkComparerGroups[T](groups: IndexedSeq[Seq[T]], comparer: (T, T) => Int): Unit = {
+    require(groups.forall(_.nonEmpty), "Comparison groups must be nonempty")
+    for (i: Int <- groups.indices; j: Int <- groups.indices) {
+      for (a: T <- groups(i); b: T <- groups(j)) {
         val expected: Int = i.compareTo(j)
-        assert(actual.signum == expected.signum, s"$actual.signum == $expected.signum")
+        assert((a == b) == (i == j), s"Equality disagrees with groups $i, $j: $a, $b")
+        val actual: Int = comparer(a, b)
+        assert(
+          actual.signum == expected,
+          s"Comparison of $a and $b: expected sign $expected, got $actual"
+        )
       }
     }
   }

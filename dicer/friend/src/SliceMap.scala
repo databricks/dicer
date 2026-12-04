@@ -9,9 +9,6 @@ import com.databricks.dicer.common.SliceHelper.RichSlice
 import com.databricks.dicer.external.{HighSliceKey, InfinitySliceKey, Slice, SliceKey}
 
 /**
- * REQUIRES: entries are ordered by `slice.lowInclusive`, disjoint, and cover the full SliceKey
- * space from "" to ∞.
- *
  * A data structure supporting efficient lookup of the entry that contains a Slice key.
  *
  * Immutable and thread-safe. (Note that `immutable.Vector` is only thread-safe after construction,
@@ -24,11 +21,18 @@ import com.databricks.dicer.external.{HighSliceKey, InfinitySliceKey, Slice, Sli
  *
  * @param entries ordered, disjoint entries covering the full key space.
  * @param getSlice function applied to entries to get the corresponding Slices.
+ * @throws IllegalArgumentException if `entries` are not ordered by `slice.lowInclusive`,
+ *                                  disjoint, and covering the full SliceKey space from "" to ∞.
  */
-class SliceMap[T](val entries: immutable.Vector[T], private[dicer] val getSlice: T => Slice) {
+class SliceMap[T] @throws[IllegalArgumentException]()(
+    val entries: immutable.Vector[T],
+    private[dicer] val getSlice: T => Slice) {
   SliceMap.validateCompleteSlices(entries, getSlice)
 
   /** Returns a new [[SliceMap]], applying the transformation `f` to each of the entries. */
+  @throws[IllegalArgumentException](
+    "if the transformed entries are not ordered, disjoint, and covering the full key space"
+  )
   def map[U](getSlice: U => Slice)(f: T => U): SliceMap[U] = {
     new SliceMap[U](entries.map(f), getSlice)
   }
@@ -52,11 +56,10 @@ class SliceMap[T](val entries: immutable.Vector[T], private[dicer] val getSlice:
 
 object SliceMap {
 
-  /**
-   * REQUIRES: See REQUIRES clause on the [[SliceMap]] constructor.
-   *
-   * Creates a [[SliceMap]] with [[Slice]] entries.
-   */
+  /** Creates a [[SliceMap]] with [[Slice]] entries. */
+  @throws[IllegalArgumentException](
+    "if entries are not ordered, disjoint, and covering the full key space"
+  )
   def ofSlices(entries: immutable.Vector[Slice]): SliceMap[Slice] = {
     new SliceMap(entries, SLICE_ACCESSOR)
   }
@@ -65,11 +68,10 @@ object SliceMap {
     slice
   }
 
-  /**
-   * REQUIRES: See REQUIRES clause on the [[SliceMap]] constructor.
-   *
-   * Creates a [[SliceMap]] with [[GapEntry]] entries.
-   */
+  /** Creates a [[SliceMap]] with [[GapEntry]] entries. */
+  @throws[IllegalArgumentException](
+    "if entries are not ordered, disjoint, and covering the full key space"
+  )
   def ofGapEntries[T](
       entries: immutable.Vector[GapEntry[T]],
       getSlice: T => Slice): SliceMap[GapEntry[T]] = {
@@ -79,11 +81,10 @@ object SliceMap {
     })
   }
 
-  /**
-   * REQUIRES: See REQUIRES clause on the [[SliceMap]] constructor.
-   *
-   * Creates a [[SliceMap]] with [[IntersectionEntry]] entries.
-   */
+  /** Creates a [[SliceMap]] with [[IntersectionEntry]] entries. */
+  @throws[IllegalArgumentException](
+    "if entries are not ordered, disjoint, and covering the full key space"
+  )
   def ofIntersectionEntries[T, U](
       entries: immutable.Vector[IntersectionEntry[T, U]]): SliceMap[IntersectionEntry[T, U]] = {
     new SliceMap(entries, INTERSECTION_ENTRY_ACCESSOR)
@@ -179,10 +180,8 @@ object SliceMap {
      */
     def isDefined: Boolean
 
-    /**
-     * Returns the value for this entry when [[isDefined]] is true. Otherwise, throws
-     * [[NoSuchElementException]].
-     */
+    /** Returns the value for this entry when [[isDefined]] is true. */
+    @throws[NoSuchElementException]("if this entry is a [[GapEntry.Gap]]")
     def get: T
   }
 
@@ -197,17 +196,17 @@ object SliceMap {
     /** Represents a Slice in the map for which there is no `T` instance. */
     case class Gap[+T](slice: Slice) extends GapEntry[T] {
       override def isDefined: Boolean = false
+      @throws[NoSuchElementException]("always, because a Gap has no value")
       override def get: T = throw new NoSuchElementException("GapEntry.Gap.get")
     }
   }
 
   /**
-   * REQUIRES: `entries` are disjoint and ordered (no pair of entries has overlapping slices).
-   *
    * Creates a Slice map given entries that may not cover the entire key space. The provided entries
    * are wrapped in [[GapEntry.Some]] entries. Gaps in the key space are indicated by
    * [[GapEntry.Gap]] entries.
    */
+  @throws[IllegalArgumentException]("if `entries` overlap or are not ordered by `lowInclusive`")
   def createFromOrderedDisjointEntries[T](
       entries: Seq[T],
       getSlice: T => Slice): SliceMap[GapEntry[T]] = {
@@ -289,9 +288,12 @@ object SliceMap {
   }
 
   /**
-   * REQUIRES: entry slices are ordered by `slice.lowInclusive`, disjoint, and cover the full
-   * SliceKey space from "" to ∞.
+   * Validates that the slices of `entries` are ordered by `slice.lowInclusive`, disjoint, and
+   * cover the full SliceKey space from "" to ∞.
    */
+  @throws[IllegalArgumentException](
+    "if `entries` are empty, have gaps or overlaps, or do not cover the full key space"
+  )
   def validateCompleteSlices[T](entries: Iterable[T], getSlice: T => Slice): Unit = {
     require(entries.nonEmpty, "Must not be empty")
     var prevSlice: Slice = getSlice(entries.head)

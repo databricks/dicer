@@ -13,6 +13,7 @@ filegroup(
         "resource_address_test_data.textproto",
         "should_serve_request_target_test_data.textproto",
         "slice_assignment_test_data.textproto",
+        "slice_key_segmented_fingerprint_builder_test_data.textproto",
         "slice_key_test_data.textproto",
         "slice_load_test_data.textproto",
         "slice_map_test_data.textproto",

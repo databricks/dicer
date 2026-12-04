@@ -38,8 +38,12 @@ import com.databricks.dicer.common.Assignment.unvalidatedCreatePartialDiffSliceM
  *                               It should be populated by the generating assigner, but may be
  *                               absent if the Assigner cannot determine the service info or if
  *                               an outdated Assigner binary is deployed.
+ *
+ * @throws IllegalArgumentException If `generation` is empty.
+ * @throws IllegalArgumentException If a Slice assignment generation is in a different incarnation
+ *                                  than `generation` or is greater than `generation`.
  */
-case class Assignment(
+case class Assignment @throws[IllegalArgumentException]()(
     isFrozen: Boolean,
     generation: Generation,
     sliceMap: SliceMap[SliceAssignment],

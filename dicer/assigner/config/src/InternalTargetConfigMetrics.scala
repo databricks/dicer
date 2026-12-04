@@ -1,6 +1,10 @@
 package com.databricks.dicer.assigner.config
 
+import scala.collection.JavaConverters.asScalaBufferConverter
+
 import io.prometheus.client.Gauge
+import io.prometheus.client.Collector.MetricFamilySamples
+import io.prometheus.client.Collector.MetricFamilySamples.Sample
 
 import com.databricks.dicer.assigner.config.InternalTargetConfig.{
   KeyReplicationConfig,
@@ -202,8 +206,8 @@ object InternalTargetConfigMetrics {
     .register()
 
   /**
-   * Set to 1 for each static target without a valid dynamic config. This metric is only set when
-   * [[DynamicTargetConfigProvider]] is used.
+   * Set to 1 for each static target without a valid dynamic config. Targets that have never warned
+   * have no series. This metric is only set when [[DynamicTargetConfigProvider]] is used.
    *
    * Note that when SAFE gradual rollout is enabled, the dynamic config rollout might be slower than
    * the binary rollout, so it's possible that the target is missing the dynamic config for a longer
@@ -243,9 +247,30 @@ object InternalTargetConfigMetrics {
     dynamicConfigMalformedGauge.set(if (malformed) 1 else 0)
   }
 
-  /** Set the static target missing dynamic config metric for a given target. */
-  def setStaticTargetMissingDynamicConfigMetrics(targetName: TargetName, missing: Boolean): Unit = {
-    staticTargetMissingDynamicConfigGauge.labels(targetName.value).set(if (missing) 1 else 0)
+  /**
+   * Sets warnings for static targets without valid dynamic config. Keeps recovery zeros for
+   * targets that have warned.
+   */
+  def setStaticTargetsMissingDynamicConfigMetrics(
+      staticTargetNames: Set[TargetName],
+      validDynamicTargetNames: Set[TargetName]): Unit = {
+    for (targetName: TargetName <- staticTargetNames) {
+      if (!validDynamicTargetNames.contains(targetName)) {
+        staticTargetMissingDynamicConfigGauge.labels(targetName.value).set(1)
+      }
+    }
+
+    // Read the shared gauge so a provider can clear warnings recorded by another provider.
+    for {
+      family: MetricFamilySamples <- staticTargetMissingDynamicConfigGauge.collect().asScala
+      sample: Sample <- family.samples.asScala
+      if sample.value != 0
+    } {
+      val targetName = TargetName(sample.labelValues.get(0))
+      if (staticTargetNames.contains(targetName) && validDynamicTargetNames.contains(targetName)) {
+        staticTargetMissingDynamicConfigGauge.labels(targetName.value).set(0)
+      }
+    }
   }
 
   /** Set the dynamic-only target metric for a given target. */

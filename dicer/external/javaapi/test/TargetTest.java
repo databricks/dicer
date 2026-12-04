@@ -8,6 +8,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 public class TargetTest {
+  /** Test data loaded from target_test_data.textproto. */
   private static final TargetTestDataP TEST_DATA = loadTargetTestData();
 
   /** Reads a TargetTestDataP instance from a textproto file. */

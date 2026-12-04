@@ -1,0 +1,34 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "two_level_sharding_lib",
+    srcs = [
+        "src/lib.rs",
+        "src/two_level_sharding_clerk_accessor.rs",
+        "src/two_level_sharding_headers.rs",
+    ],
+    crate_name = "dicer_rust_friend_external_two_level_sharding",
+    visibility = ["//caching:all_caching"],
+    deps = [
+        "//dicer/rust/external/clerk:clerk_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//dicer/rust/friend/external/slice_key_accessor:slice_key_accessor_lib",
+        "//wrappers/rust/headers",
+        "@crates//:anyhow",
+        "@crates//:base64",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "two_level_sharding_headers_test",
+    srcs = ["tests/two_level_sharding_headers_test.rs"],
+    crate_features = ["test"],
+    deps = [
+        ":two_level_sharding_lib",
+        "//dicer/friend/external/test/proto:test_data_proto_prost_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//dicer/rust/friend/external/slice_key_accessor:slice_key_accessor_lib",
+        "//dicer/rust/testing:testing_lib",
+    ],
+)

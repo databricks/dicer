@@ -8,6 +8,7 @@ import com.databricks.dicer.common.testing.SliceTestUtils.identityKey
 import com.databricks.dicer.external.SliceKey
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[SliceKeyHelper]] BigInt conversions. */
 class SliceKeyHelperSuite extends DatabricksTest {
 
   test("SliceKeyHelper BigInt conversion") {

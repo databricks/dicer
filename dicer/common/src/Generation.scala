@@ -138,8 +138,6 @@ object Incarnation {
 }
 
 /**
- * REQUIRES: number is non-negative
- *
  * The generation is used as a version number. It has two parts to it - an [[Incarnation]] and a
  * generation number. One should think of this as a 128-bit integer with the incarnation number
  * comprising the most significant bits. The incarnation number is present to allow generations to
@@ -171,7 +169,6 @@ object Incarnation {
  */
 case class Generation(incarnation: Incarnation, number: UnixTimeVersion)
     extends Ordered[Generation] {
-  require(number >= 0, s"Unix time version must be non-negative")
 
   /** Returns the proto corresponding this abstraction. */
   def toProto: GenerationP = {
@@ -218,14 +215,13 @@ object Generation {
   }
 
   /**
-   * REQUIRES: `storeIncarnation` <= lowerBoundExclusive.incarnation.
-   *
    * Returns a [[Generation]] in `incarnation` which is strictly greater than `lowerBoundExclusive`.
    *
    * The returned value also attempts to track the current time `now` in milliseconds with its
    * generation number, but will deviate from the current time if the resulting value would not be
    * greater than `lowerBoundExclusive`.
    */
+  @throws[IllegalArgumentException]("if lowerBoundExclusive.incarnation > incarnation")
   def createForCurrentTime(
       incarnation: Incarnation,
       now: Instant,

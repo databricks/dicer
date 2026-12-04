@@ -7,7 +7,7 @@ use crate::diff_assignment::DiffAssignment;
 use crate::Generation;
 
 /// The parsed and validated representation of [`SyncAssignmentStateP`].
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SyncAssignmentState {
     /// Generation of the latest assignment known to the sender. This case is used when the sender
     /// believes the remote server knows of an assignment with a higher generation or may learn of
@@ -27,31 +27,6 @@ impl SyncAssignmentState {
         match self {
             SyncAssignmentState::KnownGeneration(generation) => *generation,
             SyncAssignmentState::KnownAssignment(assignment) => assignment.generation(),
-        }
-    }
-
-    /// Parses and validates the given sync state proto.
-    pub(crate) fn from_proto(proto: &SyncAssignmentStateP) -> Result<SyncAssignmentState, Status> {
-        match &proto.state {
-            Some(State::KnownAssignment(diff_assignment_proto)) => {
-                let diff_assignment = DiffAssignment::from_proto(diff_assignment_proto)?;
-                Ok(SyncAssignmentState::KnownAssignment(diff_assignment))
-            }
-            Some(State::KnownGeneration(generation_proto)) => {
-                let generation = Generation::from_proto(generation_proto)?;
-                Ok(SyncAssignmentState::KnownGeneration(generation))
-            }
-            Some(State::KnownSerializedAssignment(serialized_assignment)) => {
-                let diff_assignment_proto: DiffAssignmentP =
-                    DiffAssignmentP::decode(serialized_assignment.as_slice()).map_err(|e| {
-                        Status::invalid_argument(format!(
-                            "Failed to parse DiffAssignmentP from KnownSerializedAssignment: {e}"
-                        ))
-                    })?;
-                let diff_assignment = DiffAssignment::from_proto(&diff_assignment_proto)?;
-                Ok(SyncAssignmentState::KnownAssignment(diff_assignment))
-            }
-            None => Err(Status::invalid_argument("SyncAssignmentStateP state must not be empty")),
         }
     }
 
@@ -83,5 +58,30 @@ impl SyncAssignmentState {
             state: Some(State::KnownSerializedAssignment(serialized_bytes)),
         };
         (structured, serialized)
+    }
+
+    /// Parses and validates the given sync state proto.
+    pub(crate) fn from_proto(proto: &SyncAssignmentStateP) -> Result<SyncAssignmentState, Status> {
+        match &proto.state {
+            Some(State::KnownAssignment(diff_assignment_proto)) => {
+                let diff_assignment = DiffAssignment::from_proto(diff_assignment_proto)?;
+                Ok(SyncAssignmentState::KnownAssignment(diff_assignment))
+            }
+            Some(State::KnownGeneration(generation_proto)) => {
+                let generation = Generation::from_proto(generation_proto)?;
+                Ok(SyncAssignmentState::KnownGeneration(generation))
+            }
+            Some(State::KnownSerializedAssignment(serialized_assignment)) => {
+                let diff_assignment_proto: DiffAssignmentP =
+                    DiffAssignmentP::decode(serialized_assignment.as_slice()).map_err(|e| {
+                        Status::invalid_argument(format!(
+                            "Failed to parse DiffAssignmentP from KnownSerializedAssignment: {e}"
+                        ))
+                    })?;
+                let diff_assignment = DiffAssignment::from_proto(&diff_assignment_proto)?;
+                Ok(SyncAssignmentState::KnownAssignment(diff_assignment))
+            }
+            None => Err(Status::invalid_argument("SyncAssignmentStateP state must not be empty")),
+        }
     }
 }

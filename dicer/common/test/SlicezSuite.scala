@@ -15,9 +15,16 @@ import com.databricks.instrumentation.DebugStringServletRegistry
 import com.databricks.testing.DatabricksTest
 import com.databricks.caching.util.TestUtils
 
+/**
+ * Tests the contents of the Assigner and client (Clerk and Slicelet) Slicez debug pages as clients
+ * and targets are added.
+ */
 class SlicezSuite extends DatabricksTest {
+
+  /** Logger for this suite. */
   private val log = PrefixLogger.create(this.getClass, "")
 
+  /** Expected HTML header row of the client Slicez table. */
   private val CLIENT_SLICEZ_TABLE_HEADER: String =
     "<tr style=\"background-color: PaleGreen;\">" +
     "<td><strong>Target</strong></td>" +

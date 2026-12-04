@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use caching_rust_util::watch_cell::WatchCell;
@@ -62,9 +63,10 @@ impl AssignmentGenerator {
         }
     }
 
-    /// Returns a reference to the latest assignment.
-    pub fn assignment(&self) -> watch_cell::Ref<Assignment> {
-        self.assignment_cell.get()
+    /// Returns the latest assignment. Callers can keep it for any length of
+    /// time, including across `.await` points.
+    pub fn assignment(&self) -> Arc<Assignment> {
+        self.assignment_cell.get().into_arc()
     }
 
     /// Blocks until an assignment with generation greater than

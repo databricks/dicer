@@ -161,6 +161,22 @@ object TargetMetricsUtils {
   }
 
   /**
+   * Gets the attempted k8s target watching gauge for `target`, which is 1 once a generator of
+   * `target` has attempted to watch it. Returns None when the gauge has no such series.
+   */
+  def getAssignmentGeneratorAttemptingToWatchTargetOpt(target: Target): Option[Double] = {
+    MetricUtils.getMetricValueOpt(
+      registry,
+      metric = "dicer_assigner_generator_attempted_target_watching",
+      Map(
+        "targetType" -> target.getTargetTypeLabel,
+        "targetName" -> target.getTargetNameLabel,
+        "targetInstanceId" -> target.getTargetInstanceIdLabel
+      )
+    )
+  }
+
+  /**
    * Gets the number of distributed assignments for `source` of `target`.
    *
    * @param source The source of the assignment distribution, can be either "Store", "Clerk", or

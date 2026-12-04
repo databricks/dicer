@@ -22,20 +22,20 @@ class FakeKubernetesTargetWatcherFactory extends KubernetesTargetWatcher.Factory
   private val lock = new ReentrantLock()
 
   /**
-   * Map from KubernetesWatchTarget to KubernetesTargetWatcher. We maintain this to trigger
+   * Map from WatchTarget.Kubernetes to TargetWatcher. We maintain this to trigger
    * termination handlers for a target.
    */
   @GuardedBy("lock")
   private val targetWatcherMap =
-    new mutable.HashMap[KubernetesWatchTarget, FakeKubernetesTargetWatcher]()
+    new mutable.HashMap[WatchTarget.Kubernetes, FakeKubernetesTargetWatcher]()
 
   /**
-   * Fake [[KubernetesTargetWatcher]] for a specific watch target (see [[KubernetesWatchTarget]]).
+   * Fake [[TargetWatcher]] for a specific watch target (see [[WatchTarget.Kubernetes]]).
    * The invalidation callback it was started with doubles as the "is started" flag: it is present
    * iff the watch is currently started.
    */
   @ThreadSafe
-  private class FakeKubernetesTargetWatcher extends KubernetesTargetWatcher {
+  private class FakeKubernetesTargetWatcher extends TargetWatcher {
 
     /** The full set of target pod UUIDs that are currently terminating. */
     @GuardedBy("lock")
@@ -63,7 +63,7 @@ class FakeKubernetesTargetWatcherFactory extends KubernetesTargetWatcher.Factory
     }
   }
 
-  override def create(kubernetesWatchTarget: KubernetesWatchTarget): KubernetesTargetWatcher =
+  override def create(kubernetesWatchTarget: WatchTarget.Kubernetes): TargetWatcher =
     withLock(lock) {
       targetWatcherMap.getOrElseUpdate(
         kubernetesWatchTarget,
@@ -72,7 +72,8 @@ class FakeKubernetesTargetWatcherFactory extends KubernetesTargetWatcher.Factory
     }
 
   /**
-   * Simulates Kubernetes marking `podUuid` as terminating for `kubernetesWatchTarget`.
+   * Simulates Kubernetes marking `podUuid` as terminating for `kubernetesWatchTarget`. The other
+   * pods in the terminating set stay terminating.
    *
    * NOTE: It is OK for the callback to be invoked multiple times for the same podUuid.
    */
@@ -80,9 +81,39 @@ class FakeKubernetesTargetWatcherFactory extends KubernetesTargetWatcher.Factory
     "if no watch on kubernetesWatchTarget has been established, or the watch is not started"
   )
   def simulateTerminationSignal(
-      kubernetesWatchTarget: KubernetesWatchTarget,
+      kubernetesWatchTarget: WatchTarget.Kubernetes,
       podUuid: UUID): Unit = {
-    // Record the terminating pod and read the callback under the lock. We invoke the callback ONLY
+    updateTerminatingPods(kubernetesWatchTarget) { terminatingPods: Set[UUID] =>
+      terminatingPods + podUuid
+    }
+  }
+
+  /**
+   * Simulates Kubernetes reporting that exactly `podUuids` are terminating for
+   * `kubernetesWatchTarget`. Pods that are not in `podUuids` are no longer terminating, as when
+   * Kubernetes deletes them.
+   */
+  @throws[IllegalArgumentException](
+    "if no watch on kubernetesWatchTarget has been established, or the watch is not started"
+  )
+  def simulateTerminatingPods(
+      kubernetesWatchTarget: WatchTarget.Kubernetes,
+      podUuids: Set[UUID]): Unit = {
+    updateTerminatingPods(kubernetesWatchTarget) { _: Set[UUID] =>
+      podUuids
+    }
+  }
+
+  /**
+   * Replaces the terminating set of the watcher for `kubernetesWatchTarget` with the result of
+   * `update`, and then invokes the watcher's invalidation callback.
+   */
+  @throws[IllegalArgumentException](
+    "if no watch on kubernetesWatchTarget has been established, or the watch is not started"
+  )
+  private def updateTerminatingPods(kubernetesWatchTarget: WatchTarget.Kubernetes)(
+      update: Set[UUID] => Set[UUID]): Unit = {
+    // Update the terminating pods and read the callback under the lock. We invoke the callback ONLY
     // after releasing the lock, since we should never invoke callbacks under the lock (and also k8s
     // watchers make no guarantees about serial execution of callbacks).
     val invalidationCallback: () => Unit = withLock(lock) {
@@ -100,8 +131,8 @@ class FakeKubernetesTargetWatcherFactory extends KubernetesTargetWatcher.Factory
         )
       )
 
-      // Record the pod as terminating so the watch's getTerminatingPods() reports it.
-      targetWatcher.terminatingResourceUuids = targetWatcher.terminatingResourceUuids + podUuid
+      // Record the new set so the watch's getTerminatingPods() reports it.
+      targetWatcher.terminatingResourceUuids = update(targetWatcher.terminatingResourceUuids)
       callback
     } // lock released
 

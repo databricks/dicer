@@ -20,7 +20,6 @@ rust_test(
     deps = [
         ":examples_lib",
         "//caching/rust/util/testing:testing_lib",
-        "//caching/rust/util:util_lib",
         "@crates//:tokio",
     ],
 )

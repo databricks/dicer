@@ -19,6 +19,11 @@ public class ResourceAddress implements Comparable<ResourceAddress> {
     this.scalaResourceAddress = com.databricks.dicer.external.ResourceAddress.apply(uri);
   }
 
+  /**
+   * Returns the address for the resource, used to route messages to it.
+   *
+   * @see com.databricks.dicer.external.ResourceAddress#uri()
+   */
   public URI uri() {
     return scalaResourceAddress.uri();
   }

@@ -76,7 +76,19 @@ import scala.util.Random
  *                        operations than threads in the pool.
  * @param sec The [[SequentialExecutionContext]] that protects the state of the [[Assigner]].
  * @param conf assigner configuration
+ * @param preferredAssignerDriver Determines which assigner is the preferred one and informs this
+ *                                assigner of its role. The Assigner starts it on startup and sends
+ *                                it a termination notice on shutdown.
  * @param storeFactory when applied, returns a [[Store]] for assignment storage.
+ * @param kubernetesTargetWatcherFactory Creates the watchers that track the Kubernetes pods of each
+ *                                       target this assigner generates assignments for.
+ * @param healthWatcherFactory Creates the [[HealthWatcher]] that tracks resource health for each
+ *                             target this assigner generates assignments for.
+ * @param configProvider Supplies the latest target configurations and notifies the Assigner when
+ *                       they change.
+ * @param uuid Uniquely identifies this assigner instance among all assigners.
+ * @param hostName The host name at which other assigners and clients can reach this assigner's
+ *                 RPC server.
  * @param assignerClusterUri The URI of the Assigner cluster. This is used to normalize targets.
  * @param minAssignmentGenerationInterval See remarks for [[AssignmentGenerator.config.
  *                                        minAssignmentGenerationInterval]]. Will be used for the
@@ -240,9 +252,20 @@ class Assigner private (
         case AssignerRole.Standby =>
           // If the current assigner is a standby, redirect the watch request to the preferred
           // assigner.
+          //
+          // A standby has no assignment. Reporting the empty generation tells a client with an
+          // assignment that this server is behind. Clients reach standbys through the Service
+          // address, so the client's next request through the Service (for example, a retry
+          // after the preferred Assigner fails to answer) then carries its whole assignment, and
+          // usually reaches a standby again. So, unless `standbyEchoesClientGeneration` is
+          // disabled, the standby echoes the client's own generation instead, and only the
+          // preferred Assigner asks clients for their assignments.
+          val reportedGeneration: Generation =
+            if (conf.standbyEchoesClientGeneration) request.getKnownGeneration
+            else Generation.EMPTY
           Future.successful(
             ClientResponse(
-              syncState = KnownGeneration(Generation.EMPTY),
+              syncState = KnownGeneration(reportedGeneration),
               suggestedRpcTimeout = getSuggestedWatchRpcTimeout(request),
               redirect = outboundRedirect
             ).toProto
@@ -285,17 +308,6 @@ class Assigner private (
     getAssignerInfoSync
   }
 
-  /**
-   * Synchronously returns the [[AssignerInfo]] identifying this Assigner to skip an executor hop in
-   * cases we know we're on [[sec]].
-   *
-   * PRECONDITION: Must be called on [[sec]].
-   */
-  private[this] def getAssignerInfoSync: AssignerInfo = {
-    sec.assertCurrentContext()
-    assignerInfo
-  }
-
   /** Starts the RPC server, dynamic config watch, etc. */
   protected def start(): Unit = sec.run {
     server = createAndStartDatabricksServer()
@@ -330,6 +342,18 @@ class Assigner private (
       }
   }
 
+  /**
+   * Synchronously returns the [[AssignerInfo]] identifying this Assigner to skip an executor hop in
+   * cases we know we're on [[sec]].
+   *
+   * PRECONDITION: Must be called on [[sec]].
+   */
+  @GuardedBy("sec")
+  private[this] def getAssignerInfoSync: AssignerInfo = {
+    sec.assertCurrentContext()
+    assignerInfo
+  }
+
   /** Terminates the preferred assigner driver on SIGTERM. */
   private[this] def onAssignerTerminating(): Unit = {
     // Currently we don't have an integration test using a real Kubernetes environment, but we
@@ -344,6 +368,7 @@ class Assigner private (
    *
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def createAndStartDatabricksServer(): DatabricksServerWrapper = {
     sec.assertCurrentContext()
     val serviceBuilder: GenericRpcServiceBuilder = GenericRpcServiceBuilder.create()
@@ -427,6 +452,7 @@ class Assigner private (
    *
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def onPreferredAssignerConfigChange(newConfig: PreferredAssignerConfig): Unit = {
     sec.assertCurrentContext()
     newConfig.role match {
@@ -450,6 +476,7 @@ class Assigner private (
    * DANGER: Do not call this while there's an outstanding iterator over [[activeTargetManagers]],
    * as it will be invalidated!
    */
+  @GuardedBy("sec")
   private[this] def removeManager(target: Target, reason: GeneratorShutdownReason): Unit = {
     sec.assertCurrentContext()
     for (manager: TargetManager <- activeTargetManagers.remove(target)) {
@@ -505,6 +532,7 @@ class Assigner private (
    * PRECONDITION: The current assigner must be preferred.
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def handleWatchAsPreferredAssigner(
       rpcContext: RPCContext,
       request: ClientRequest,
@@ -546,6 +574,7 @@ class Assigner private (
    *
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def useAlternativeTargetEnabled(target: Target): Boolean = {
     sec.assertCurrentContext()
     val targetName: TargetName = TargetName.forTarget(target)
@@ -586,6 +615,7 @@ class Assigner private (
     "if use_alternative_target is enabled but the request omits alternative_target or names a " +
     "different target"
   )
+  @GuardedBy("sec")
   private[this] def replaceWithAlternativeTarget(request: ClientRequest): ClientRequest = {
     sec.assertCurrentContext()
     if (!useAlternativeTargetEnabled(request.target)) {
@@ -642,6 +672,7 @@ class Assigner private (
    *
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def getTargetManager(target: Target): Option[TargetManager] = {
     sec.assertCurrentContext()
     // If a target state already exists in the map, it is returned directly. Otherwise, if a
@@ -699,7 +730,7 @@ class Assigner private (
     // later due to missing target config, and this behavior preserves the better error message.
     for (authorizer: Authorizer <- authorizerOpt) {
       try {
-        authorizer.checkAuthorized(
+        authorizer.checkWatchAuthorization(
           target,
           rpcContext,
           clientType,
@@ -726,6 +757,7 @@ class Assigner private (
    *
    * PRECONDITION: Must be called on [[sec]].
    */
+  @GuardedBy("sec")
   private[this] def cleanupInactiveTargets(): Unit = {
     sec.assertCurrentContext()
     val currentTime: TickerTime = sec.getClock.tickerTime()
@@ -766,6 +798,7 @@ class Assigner private (
       server.stopAsync().toScala.map(_ => ())(sec)
     }
 
+    /** Returns the [[TargetUnmarshaller]] this Assigner uses to read targets from requests. */
     def getTargetUnmarshaller: TargetUnmarshaller = targetUnmarshaller
 
     /** Returns this Assigner's current view of the preferred assigner. */
@@ -796,7 +829,7 @@ class Assigner private (
         getSuggestedClerkRpcTimeoutFn = () => conf.getAssignerSuggestedClerkWatchTimeout,
         suggestedSliceletRpcTimeout = conf.watchServerSuggestedRpcTimeout,
         SubscriberHandler.Location.Assigner,
-        maxSubscribersPromptedForAssignmentRecovery = conf.maxClientsPromptedForAssignmentRecovery
+        assignmentRequestsPerSecond = conf.assignmentRequestsPerSecond
       )
     }
 
@@ -947,6 +980,7 @@ class Assigner private (
      * Stops the active generator and clears the internal state so that the next watch request for
      * the target will create a new generator.
      */
+    @GuardedBy("sec")
     private def stopGenerator(reason: GeneratorShutdownReason): Unit = {
       sec.assertCurrentContext()
       for (generator: AssignmentGeneratorDriver <- generatorOpt) {
@@ -960,6 +994,7 @@ class Assigner private (
     /**
      * Returns the current active generator for the target, or creates a new one if none exists.
      */
+    @GuardedBy("sec")
     private def getGenerator(): AssignmentGeneratorDriver = {
       sec.assertCurrentContext()
       generatorOpt match {
@@ -1025,6 +1060,10 @@ object Assigner {
    */
   trait StoreFactory {
 
+    /**
+     * Returns a [[Store]] for one target's assignment generator. Depending on the factory, the
+     * store may be a new instance or one shared with other callers.
+     */
     def getStore(): Store
   }
 
@@ -1032,6 +1071,9 @@ object Assigner {
 
   /** The [[EtcdClient]] namespace suffix in which preferred Assigner records are written. */
   private[dicer] val PREFERRED_ASSIGNER_ETCD_NAMESPACE_SUFFIX = "preferred-assigner"
+
+  /** The [[EtcdClient]] namespace suffix in which Assigner membership records are written. */
+  private[dicer] val ASSIGNER_MEMBERSHIP_ETCD_NAMESPACE_SUFFIX = "assigner-membership"
 
   /**
    * The priority at which to register the Assigner shutdown hook, which triggers the Assigner to
@@ -1223,11 +1265,19 @@ object Assigner {
    */
   private[dicer] def getPreferredAssignerEtcdNamespace(
       conf: DicerAssignerConf): EtcdClient.KeyNamespace = {
+    getEtcdNamespace(conf, PREFERRED_ASSIGNER_ETCD_NAMESPACE_SUFFIX)
+  }
+
+  /** Returns the etcd namespace containing this deployment's Assigner membership records. */
+  private[dicer] def getAssignerMembershipEtcdNamespace(
+      conf: DicerAssignerConf): EtcdClient.KeyNamespace = {
+    getEtcdNamespace(conf, ASSIGNER_MEMBERSHIP_ETCD_NAMESPACE_SUFFIX)
+  }
+
+  /** Combines the deployment's store prefix with an etcd namespace suffix. */
+  private def getEtcdNamespace(conf: DicerAssignerConf, suffix: String): EtcdClient.KeyNamespace = {
     val prefixSeparator: String = if (conf.storeNamespacePrefix.isEmpty) "" else "-"
-    EtcdClient.KeyNamespace(
-      s"${conf.storeNamespacePrefix}$prefixSeparator" +
-      PREFERRED_ASSIGNER_ETCD_NAMESPACE_SUFFIX
-    )
+    EtcdClient.KeyNamespace(s"${conf.storeNamespacePrefix}$prefixSeparator$suffix")
   }
 
   /**

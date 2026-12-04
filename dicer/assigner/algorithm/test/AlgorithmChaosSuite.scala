@@ -17,6 +17,7 @@ import com.databricks.dicer.assigner.config.InternalTargetConfig.{
   KeyReplicationConfig,
   LoadBalancingMetricConfig
 }
+import com.databricks.dicer.assigner.config.InternalTargetConfig.ReplicationThresholdOverride
 import com.databricks.dicer.common.Assignment
 import com.databricks.dicer.common.SliceKeyHelper.RichSliceKey
 import com.databricks.dicer.common.testing.SliceTestUtils.{
@@ -80,45 +81,79 @@ class AlgorithmChaosSuite extends AlgorithmSuiteBase {
    *        maximum resource load can deviate from the average resource load.
    * @param sizeLimitScenarioOpt When defined, each round configures a size limit and a random size
    *        map as described by the scenario.
+   * @param replicationThresholdOverride The replication threshold override the Assigner runs with.
+   *        The randomized scenarios are identical across overrides; only the threshold used to
+   *        decide when to replicate a key differs.
    */
   private case class ChaosTestCase(
       churnConfig: ChurnConfig,
       minToAvgImbalanceRatioIcdfBound: DiscreteInverseCdf,
       avgToMaxImbalanceRatioIcdfBound: DiscreteInverseCdf,
       sizeLimitScenarioOpt: Option[SizeLimitChaosScenario],
+      replicationThresholdOverride: ReplicationThresholdOverride
   )
 
   /** The parameters for the chaos test. */
   private val chaosTestCases: Seq[ChaosTestCase] = {
+    // Relaxes a DiscreteInverseCdf of imbalance ratios by adding a 10% buffer to the original
+    // bounds and rounding them up to a 2-digit decimal number. The buffer is 10% of the magnitude,
+    // so that negative bounds (size overshoot at low percentiles) loosen rather than tighten.
+    def relax(original: DiscreteInverseCdf): DiscreteInverseCdf = {
+      DiscreteInverseCdf(
+        points = original.points.mapValues { originalValue: Double =>
+          Math.ceil((originalValue + 0.1 * Math.abs(originalValue)) * 100) / 100
+        }
+      )
+    }
 
-    // The hard-coded values of ICDF bounds of imbalance ratio below are collected from running the
-    // Algorithm many times. Note these numbers are meaningful only based on the fact that the chaos
-    // test is using TIGHT imbalance tolerance config.
+    // The hard-coded values of ICDF bounds of imbalance ratio below are collected from an
+    // experiment where the Algorithm is run for 1 million times, and are then applied to `relax()`
+    // function to make sure the test is non-flaky. Note these numbers are meaningful only based on
+    // the fact that the chaos test is using TIGHT imbalance tolerance config.
     Seq(
       ChaosTestCase(
         churnConfig = ChurnConfig.DEFAULT,
-        // The imbalance ratio bounds for DEFAULT churn config.
-        minToAvgImbalanceRatioIcdfBound = DiscreteInverseCdf(
-          points = SortedMap(
-            0.10 -> 0.01,
-            0.50 -> 0.02,
-            0.90 -> 0.03,
-            0.95 -> 0.04,
-            0.99 -> 0.15,
-            1.00 -> 0.30
+        // The imbalance ratio bounds for DEFAULT churn config. As a theoretical justification of
+        // these numbers, consider the Algorithm is run with configured imbalance tolerance being
+        // 2.5%, and the max churn penalty ratio being 25%. Let Lavg be the average resource load,
+        // AdjustedLoadHint be the adjusted max load hint (the maximum between max load hint and
+        // Lavg), we can compute the actual imbalance tolerance ratio we should use to account for
+        // a worst case scenario to be bounded above by 0.22:
+        // ImbalanceRatioMinToAvg = (Lavg - EffectiveMinDesiredLoad) / AdjustedLoadHint
+        //                        = (Lavg - (MinDesiredLoad / 1.25)) / AdjustedLoadHint
+        //                        = (Lavg - ((AdjustedLoadHint * 0.975) / 1.25)) / AdjustedLoadHint
+        //                       <= 1.0 - (AdjustedLoadHint / AdjustedLoadHint) * (0.975 / 1.25)
+        //                        = 1.0 - 0.975 / 1.25
+        //                        = 0.22
+        // And note the actual maximum imbalance tolerance ratio we measured is 19%, which is
+        // roughly consistent with the theoretical analysis. Similar reasoning applies to
+        // `avgToMaxImbalanceRatioIcdfBound` below.
+        minToAvgImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.10 -> 0.014879,
+              0.50 -> 0.051279,
+              0.90 -> 0.110634,
+              0.95 -> 0.127504,
+              0.99 -> 0.154700,
+              1.00 -> 0.187780
+            )
           )
         ),
-        avgToMaxImbalanceRatioIcdfBound = DiscreteInverseCdf(
-          points = SortedMap(
-            0.10 -> 0.01,
-            0.50 -> 0.02,
-            0.90 -> 0.03,
-            0.95 -> 0.04,
-            0.99 -> 0.35,
-            1.00 -> 0.70
+        avgToMaxImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.10 -> 0.015682,
+              0.50 -> 0.051687,
+              0.90 -> 0.117491,
+              0.95 -> 0.135936,
+              0.99 -> 0.163192,
+              1.00 -> 0.206915
+            )
           )
         ),
-        sizeLimitScenarioOpt = None
+        sizeLimitScenarioOpt = None,
+        replicationThresholdOverride = ReplicationThresholdOverride.MaxDesiredLoadBased
       ),
       ChaosTestCase(
         churnConfig = ConfigTestUtils.ZERO_PENALTY_CHURN_CONFIG,
@@ -128,23 +163,195 @@ class AlgorithmChaosSuite extends AlgorithmSuiteBase {
         // the actual maximum imbalance ratio can be high above 2.5%, so we see the p100 imbalance
         // ratio we measured is more than 7%. Similar reasoning applies to
         // `avgToMaxImbalanceRatioIcdfBound` below.
-        minToAvgImbalanceRatioIcdfBound = DiscreteInverseCdf(
-          points = SortedMap(
-            0.10 -> 0.01,
-            0.50 -> 0.02,
-            0.99 -> 0.15,
-            1.00 -> 0.30
+        minToAvgImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.10 -> 0.000554,
+              0.50 -> 0.011322,
+              0.99 -> 0.024884,
+              1.00 -> 0.073433
+            )
           )
         ),
-        avgToMaxImbalanceRatioIcdfBound = DiscreteInverseCdf(
-          points = SortedMap(
-            0.10 -> 0.01,
-            0.50 -> 0.02,
-            0.99 -> 0.35,
-            1.00 -> 0.70
+        avgToMaxImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.10 -> 0.005380,
+              0.50 -> 0.011299,
+              0.99 -> 0.024903,
+              1.00 -> 0.108964
+            )
           )
         ),
-        sizeLimitScenarioOpt = None
+        sizeLimitScenarioOpt = None,
+        replicationThresholdOverride = ReplicationThresholdOverride.MaxDesiredLoadBased
+      ),
+      // A max-load-hint-based replication threshold test case.
+      ChaosTestCase(
+        churnConfig = ConfigTestUtils.ZERO_PENALTY_CHURN_CONFIG,
+        // Same randomized scenarios as the ZERO_PENALTY_CHURN_CONFIG case above, but with the
+        // max-load-hint-based replication threshold. Because that threshold (at least
+        // 0.6 * maxLoadHint) is higher than the average-load-based one, hot keys are replicated
+        // less aggressively, so the imbalance ratios are larger and heavier-tailed. As with the
+        // ZERO_PENALTY_CHURN_CONFIG case, we bound only the 10th, 50th, 99th and 100th percentiles.
+        // These bounds are the worst value observed at each percentile across 1,000 independent
+        // runs of 1,000 assignment generations, rounded up to six decimal places. `relax()` then
+        // buffers them by a further 10%.
+        minToAvgImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.10 -> 0.002726,
+              0.50 -> 0.013682,
+              0.99 -> 0.083836,
+              1.00 -> 0.102329
+            )
+          )
+        ),
+        avgToMaxImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.10 -> 0.002767,
+              0.50 -> 0.014280,
+              0.99 -> 0.208611,
+              1.00 -> 0.438409
+            )
+          )
+        ),
+        sizeLimitScenarioOpt = None,
+        replicationThresholdOverride = ReplicationThresholdOverride.MaxLoadHintBased
+      ),
+      // Size-limit test cases. Balancing heat rather than load costs some load balance, so the load
+      // imbalance bounds are higher than above. Each round of the algorithm gets a new random size
+      // map, so the algorithm has a single round to converge on size.
+      // These bounds are the worst value observed at each percentile across 120 independent runs,
+      // which `relax()` then buffers by a further 10%.
+      // DEFAULT churn penalty, sizes independent of load.
+      ChaosTestCase(
+        churnConfig = ChurnConfig.DEFAULT,
+        minToAvgImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.1 -> 0.015954,
+              0.5 -> 0.059791,
+              0.9 -> 0.14555,
+              0.95 -> 0.188965,
+              0.99 -> 0.280336,
+              1.0 -> 0.456278
+            )
+          )
+        ),
+        avgToMaxImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.1 -> 0.016221,
+              0.5 -> 0.056821,
+              0.9 -> 0.173731,
+              0.95 -> 0.24277,
+              0.99 -> 0.327915,
+              1.0 -> 0.420079
+            )
+          )
+        ),
+        sizeLimitScenarioOpt = Some(
+          SizeLimitChaosScenario(
+            SizeCorrelation.Independent,
+            sizeOvershootRatioIcdfBound = relax(
+              DiscreteInverseCdf(
+                points = SortedMap(
+                  0.1 -> -0.795106,
+                  0.5 -> -0.154754,
+                  0.9 -> 0.252446,
+                  0.95 -> 0.307752,
+                  0.99 -> 0.369135,
+                  1.0 -> 0.426708
+                )
+              )
+            )
+          )
+        ),
+        replicationThresholdOverride = ReplicationThresholdOverride.MaxDesiredLoadBased
+      ),
+      // Zero churn penalty, sizes independent of load.
+      ChaosTestCase(
+        churnConfig = ConfigTestUtils.ZERO_PENALTY_CHURN_CONFIG,
+        minToAvgImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.1 -> 0.002791,
+              0.5 -> 0.016352,
+              0.99 -> 0.327223,
+              1.0 -> 0.469334
+            )
+          )
+        ),
+        avgToMaxImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.1 -> 0.002607,
+              0.5 -> 0.015975,
+              0.99 -> 0.263106,
+              1.0 -> 0.305799
+            )
+          )
+        ),
+        sizeLimitScenarioOpt = Some(
+          SizeLimitChaosScenario(
+            SizeCorrelation.Independent,
+            sizeOvershootRatioIcdfBound = relax(
+              DiscreteInverseCdf(
+                points = SortedMap(
+                  0.1 -> -0.807889,
+                  0.5 -> -0.172728,
+                  0.9 -> 0.169473,
+                  0.99 -> 0.238844,
+                  1.0 -> 0.273631
+                )
+              )
+            )
+          )
+        ),
+        replicationThresholdOverride = ReplicationThresholdOverride.MaxDesiredLoadBased
+      ),
+      // Zero churn penalty, sizes proportional to load.
+      ChaosTestCase(
+        churnConfig = ConfigTestUtils.ZERO_PENALTY_CHURN_CONFIG,
+        minToAvgImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.1 -> 0.002644,
+              0.5 -> 0.01551,
+              0.99 -> 0.264666,
+              1.0 -> 0.291508
+            )
+          )
+        ),
+        avgToMaxImbalanceRatioIcdfBound = relax(
+          DiscreteInverseCdf(
+            points = SortedMap(
+              0.1 -> 0.002944,
+              0.5 -> 0.015257,
+              0.99 -> 0.257913,
+              1.0 -> 0.302221
+            )
+          )
+        ),
+        sizeLimitScenarioOpt = Some(
+          SizeLimitChaosScenario(
+            SizeCorrelation.ProportionalToLoad,
+            sizeOvershootRatioIcdfBound = relax(
+              DiscreteInverseCdf(
+                points = SortedMap(
+                  0.1 -> -0.819878,
+                  0.5 -> -0.188971,
+                  0.9 -> 0.158988,
+                  0.99 -> 0.22723,
+                  1.0 -> 0.237555
+                )
+              )
+            )
+          )
+        ),
+        replicationThresholdOverride = ReplicationThresholdOverride.MaxDesiredLoadBased
       )
     )
   }
@@ -303,13 +510,16 @@ class AlgorithmChaosSuite extends AlgorithmSuiteBase {
         uniformLoadReservationHint = pickUniformLoadReservationHintP
       )
       val targetConfig = baseConfig.copy(
+        loadBalancingConfig = baseConfig.loadBalancingConfig.copy(
+          replicationThresholdOverride = chaosTestCase.replicationThresholdOverride
+        ),
         keyReplicationConfig =
           pickKeyReplicationConfig(resources.availableResources.size, hasHotKey)
       )
       // For size-limit scenarios, configure the size limit and pick a random size map.
       val sizeMapOpt: Option[SizeMap] = chaosTestCase.sizeLimitScenarioOpt.map {
         scenario: SizeLimitChaosScenario =>
-          // The total size of the size map. Each replica holds a full copy, so the total assignment
+          // The total size of the size map. Each replica holds a full copy, so the total target
           // size is up to `minReplicas` times larger; dividing by it keeps that total within 120%
           // of the hint across all resources.
           val totalSize: Double = rng.nextDouble() * 1.2 * sizeLimitHint *
@@ -337,6 +547,12 @@ class AlgorithmChaosSuite extends AlgorithmSuiteBase {
       }
       val sizedTargetConfig: InternalTargetConfig =
         if (sizeMapOpt.isDefined) withSizeLimit(targetConfig, sizeLimitHint) else targetConfig
+      // Advance the fakeClock by a random duration between 1 and the churn duration so that slices
+      // moved in the previous round have some churn decay.
+      val churnDurationSeconds: Int = chaosTestCase.churnConfig.duration.toSeconds.toInt
+      if (churnDurationSeconds > 0) {
+        fakeClock.advanceBy((1 + rng.nextInt(churnDurationSeconds)).seconds)
+      }
       val newAssignment: Assignment = generateAssignmentWithSizes(
         target,
         sizedTargetConfig,

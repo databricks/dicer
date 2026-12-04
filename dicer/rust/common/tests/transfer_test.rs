@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use tonic::Status;
+use dicer_common_proto_common_proto::dicer::diff_assignment_p::TransferP;
 use dicer_friend_proto_friend_proto_library::dicer::friend::SquidP;
 use dicer_rust_common::{ResourceProtoBuilder, Transfer};
 use dicer_rust_friend::Squid;
@@ -16,7 +17,7 @@ fn test_proto_round_tripping() {
 
     // Convert the transfer to a proto.
     let mut resource_builder = ResourceProtoBuilder::new();
-    let proto = transfer.to_proto(&mut resource_builder);
+    let proto: TransferP = transfer.to_proto(&mut resource_builder);
     let resource_protos: Vec<SquidP> = resource_builder.to_protos();
 
     // Parse the proto, and verify that it matches the original transfer.
@@ -36,7 +37,7 @@ fn test_proto_round_tripping() {
 #[test]
 fn test_proto_validity() {
     // Test Plan: Verify that `Transfer::from_proto` fails for invalid protos.
-    let resources = [Arc::new(test_squid(0))];
+    let resources: [Arc<Squid>; 1] = [Arc::new(test_squid(0))];
     for test_case in &TRANSFER_TEST_DATA.proto_validity_test_cases {
         let expected_error: &str = test_case.expected_error.as_ref().unwrap();
         let error: Status =

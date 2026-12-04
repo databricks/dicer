@@ -1,3 +1,4 @@
+use tonic::Status;
 use dicer_common_proto_common_proto::dicer::target_p::Type;
 use dicer_common_proto_common_proto::dicer::TargetP;
 use dicer_rust_common::{
@@ -14,7 +15,7 @@ use dicer_rust_testing::test_data::{
 };
 /// Example of valid Kubernetes cluster URIs.
 const VALID_CLUSTER_URIS: [Option<&str>; 3] = [
-    Some("kubernetes-cluster:prod/cloud1/public/region1/clustertype2/01"), // homegrown CP cluster
+    Some("kubernetes-cluster:prod/cloud1/public/region1/clustertype2/01"), // CP cluster
     Some("kubernetes-cluster:prod/cloud1/public/region1/clustertype3/01"), // general cluster
     None,                                                       // empty cluster URI is valid
 ];
@@ -30,14 +31,14 @@ fn test_target_from_proto_for_invalid_input() {
     // Case 1: Valid name, but invalid cluster URI.
     for name in &TARGET_TEST_DATA.valid_target_names {
         for invalid_cluster_uri_case in &TARGET_TEST_DATA.invalid_uri_test_cases {
-            let cluster_uri = invalid_cluster_uri_case.cluster_uri.as_ref().unwrap();
+            let cluster_uri: &String = invalid_cluster_uri_case.cluster_uri.as_ref().unwrap();
             let proto = TargetP {
                 name: Some(name.to_string()),
                 kubernetes_cluster_uri: Some(cluster_uri.to_string()),
                 target_type: Some(Type::Kubernetes.into()),
                 instance_id: None,
             };
-            let result = target_from_proto(&proto);
+            let result: Result<Target, Status> = target_from_proto(&proto);
             assert!(result.is_err(), "Expected error for invalid cluster URI: {cluster_uri:?}");
         }
     }
@@ -51,7 +52,7 @@ fn test_target_from_proto_for_invalid_input() {
                 target_type: Some(Type::Kubernetes.into()),
                 instance_id: None,
             };
-            let result = target_from_proto(&proto);
+            let result: Result<Target, Status> = target_from_proto(&proto);
             assert!(
                 result.is_err(),
                 "Expected error for invalid name: {name:?}, cluster URI: {cluster_uri:?}"
@@ -61,7 +62,7 @@ fn test_target_from_proto_for_invalid_input() {
 
     // Case 3: Invalid name and invalid cluster URI.
     for invalid_cluster_uri_case in &TARGET_TEST_DATA.invalid_uri_test_cases {
-        let cluster_uri = invalid_cluster_uri_case.cluster_uri.as_ref().unwrap();
+        let cluster_uri: &String = invalid_cluster_uri_case.cluster_uri.as_ref().unwrap();
         for name in &TARGET_TEST_DATA.invalid_target_names {
             let proto = TargetP {
                 name: Some(name.to_string()),
@@ -69,7 +70,7 @@ fn test_target_from_proto_for_invalid_input() {
                 target_type: Some(Type::Kubernetes.into()),
                 instance_id: None,
             };
-            let result = target_from_proto(&proto);
+            let result: Result<Target, Status> = target_from_proto(&proto);
             assert!(
                 result.is_err(),
                 "Expected error for invalid name: {name:?}, invalid cluster URI: \
@@ -91,8 +92,8 @@ fn test_target_from_proto_to_proto_roundtrip_kubernetes() {
                 target_type: Some(Type::Kubernetes.into()),
                 instance_id: None,
             };
-            let target = target_from_proto(&proto).unwrap();
-            let round_tripped_proto = target_to_proto(&target);
+            let target: Target = target_from_proto(&proto).unwrap();
+            let round_tripped_proto: TargetP = target_to_proto(&target);
             // Verify that the round-tripped proto matches the original proto.
             assert_eq!(round_tripped_proto, proto);
         }
@@ -150,8 +151,8 @@ fn test_target_from_proto_with_unspecified_type() {
                 target_type: Some(Type::Kubernetes.into()),
                 instance_id: None,
             };
-            let target = target_from_proto(&proto).unwrap();
-            let round_tripped_proto = target_to_proto(&target);
+            let target: Target = target_from_proto(&proto).unwrap();
+            let round_tripped_proto: TargetP = target_to_proto(&target);
             // Verify that the round-tripped proto matches the expected proto with
             // `Type::Kubernetes`.
             assert_eq!(round_tripped_proto, expected_proto);
@@ -172,8 +173,8 @@ fn test_target_from_proto_to_proto_roundtrip_app() {
                 target_type: Some(Type::App.into()),
                 instance_id: Some(instance_id.to_string()),
             };
-            let target = target_from_proto(&proto).unwrap();
-            let round_tripped_proto = target_to_proto(&target);
+            let target: Target = target_from_proto(&proto).unwrap();
+            let round_tripped_proto: TargetP = target_to_proto(&target);
             // Verify that the round-tripped proto matches the original proto.
             assert_eq!(round_tripped_proto, proto);
         }

@@ -24,7 +24,7 @@ import com.databricks.dicer.assigner.config.{
   TargetConfigProviderFactory
 }
 import com.databricks.dicer.assigner.config.TargetConfigProvider.DEFAULT_INITIAL_POLL_TIMEOUT
-import com.databricks.dicer.common.{AppIdentifier, AssignerServiceInfo, Incarnation}
+import com.databricks.dicer.common.{AssignerServiceInfo, DicerAppIdentifier, Incarnation}
 
 /** The production Dicer Assigner entry point. */
 object AssignerMain extends DatabricksMain("dicer-assigner") {
@@ -148,8 +148,8 @@ object AssignerMain extends DatabricksMain("dicer-assigner") {
     // of assigner service info in the metric.
     // TODO(<internal bug>): Make required once validated all Assigners have valid service info.
     val assignerServiceInfoOpt: Option[AssignerServiceInfo] = try {
-      AppIdentifier.getFromEnv match {
-        case Some(appIdentifier: AppIdentifier) =>
+      DicerAppIdentifier.getFromEnv match {
+        case Some(appIdentifier: DicerAppIdentifier) =>
           val serviceInfo = AssignerServiceInfo(
             appIdentifier.name,
             appIdentifier.instanceId

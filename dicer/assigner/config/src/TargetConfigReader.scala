@@ -101,6 +101,10 @@ object TargetConfigReader {
    *                       scope, in which case default configs are used.
    * @note `new java.io.File` only throws if a null path argument is provided.
    */
+  @throws[IllegalArgumentException](
+    "if a config path is not a directory, an advanced config has no target config, target " +
+    "names are duplicated, or any config cannot be read, parsed or validated"
+  )
   def readScopeConfigMapFromDirectories(
       configScopeOpt: Option[ClusterConfigScope],
       targetConfigDirectory: File,
@@ -153,6 +157,9 @@ object TargetConfigReader {
    *
    * @note `new java.io.File` only throws if a null path argument is provided.
    */
+  @throws[IllegalArgumentException](
+    "if any config is unreadable or invalid, or a scope is duplicated in overrides"
+  )
   def readFullConfigMapFromDirectories(
       targetConfigDirectory: File,
       advancedTargetConfigDirectory: File): Map[TargetName, TargetDefaultAndOverride] = {
@@ -173,17 +180,22 @@ object TargetConfigReader {
    * Returns the map of [[Target]] name to owning team from the configs in `targetConfigDirectory`.
    * It is also used in the `dicer/tools` to generate owner team name mappings.
    */
+  @throws[IllegalArgumentException](
+    "if `targetConfigDirectory` is not a directory, target names are duplicated, or a config " +
+    "cannot be read or parsed"
+  )
   def readConfigOwners(targetConfigDirectory: File): Map[TargetName, String] =
     readTargetConfigProtos(TargetConfigP, targetConfigDirectory)
       .mapValues(_.getOwnerTeamName)
       .toMap
 
   /**
-   * REQUIRES: All advanced configs should have corresponding target configs.
-   *
    * Reads and parses configuration files from the target and advanced target directories,
    * constructs a mapping from [[Target]] names to corresponding config objects.
    */
+  @throws[IllegalArgumentException](
+    "if an advanced config has no corresponding target config, or the configs cannot be read"
+  )
   private def readConfigMap(targetConfigDirectory: File, advancedTargetConfigDirectory: File)
       : Map[TargetName, (TargetConfigP, AdvancedTargetConfigP)] = {
     logger.info(s"Reading target configuration in $targetConfigDirectory.")
@@ -370,8 +382,6 @@ object TargetConfigReader {
   }
 
   /**
-   * REQUIRES: the overrides do not include duplicated scopes.
-   *
    * Generates a mapping from all the scopes to their corresponding target or advance target
    * overrides.
    *
@@ -383,6 +393,7 @@ object TargetConfigReader {
    * @tparam FieldsP   Type of the field proto message, which is typically
    *                   [[TargetConfigFieldsP]] and [[AdvancedTargetConfigFieldsP]]
    */
+  @throws[IllegalArgumentException]("if a scope appears in more than one override")
   private def getScopeToOverrideMap[
       OverrideP <: scalapb.Message[OverrideP],
       FieldsP <: scalapb.Message[FieldsP]](

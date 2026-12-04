@@ -13,8 +13,10 @@ import java.net.URI
 
 import com.databricks.api.proto.dicer.common.TargetP
 
+/** Tests for [[Target]] name validation, parsing, proto conversion, equality and metric labels. */
 class TargetSuite extends DatabricksTest {
 
+  /** Shared, language-neutral test data for [[Target]], from target_test_data.textproto. */
   private val TEST_DATA: TargetTestDataP =
     loadTestData[TargetTestDataP]("dicer/common/test/data/target_test_data.textproto")
 

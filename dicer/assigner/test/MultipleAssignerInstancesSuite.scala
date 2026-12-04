@@ -263,7 +263,7 @@ private object MultipleAssignerInstancesSuite {
         target: Target,
         initialAssignerIndex: Int,
         branchOpt: Option[String]): Clerk[ResourceAddress] = {
-      val assignerPort = testAssigners(initialAssignerIndex).localUri.getPort
+      val assignerPort: Int = testAssigners(initialAssignerIndex).localUri.getPort
       val directClerkConf: ClerkConf =
         TestClientUtils.createTestDirectClerkConf(
           assignerPort,

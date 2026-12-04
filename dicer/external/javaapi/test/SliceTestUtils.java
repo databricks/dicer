@@ -12,6 +12,7 @@ public final class SliceTestUtils {
     // Prevent instantiation.
   }
 
+  /** A single zero byte, appended to a key's bytes to compute its successor. */
   private static final ByteString ZERO = ByteString.copyFrom(new byte[] {0});
 
   /**

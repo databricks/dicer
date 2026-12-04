@@ -17,6 +17,7 @@ import com.databricks.dicer.external.{SliceKey, Target}
 import com.databricks.testing.DatabricksTest
 import scalatags.Text.TypedTag
 
+/** Tests the shared [[TargetSlicezData]] HTML and key-search helpers. */
 class CommonSlicezSuite extends DatabricksTest {
 
   /** To verify the methods defined in the abstract class [[TargetSlicezData]]. */

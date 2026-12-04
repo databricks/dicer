@@ -35,7 +35,7 @@ scala_library(
     srcs = ["src/GenericRpcServiceBuilder.scala"],
     deps = [
         "//wrappers/rpc:rpc_context",
-        "@maven//:io_grpc_grpc_api",
+        "@scala_proto_rules_grpc_api",
     ],
 )
 
@@ -225,6 +225,7 @@ scala_test(
     srcs = ["test/UnixTimeVersionSuite.scala"],
     timeout = "short",
     deps = [
+        ":test_utils",
         ":unix_time_version",
         "//wrappers/util:async_test_helpers",
         "//wrappers/util:databricks-test",
@@ -253,6 +254,7 @@ scala_test(
 scala_library(
     name = "cancellable",
     srcs = ["src/Cancellable.scala"],
+    visibility = ["//caching:all_caching"],
     deps = [
         "@com_google_protobuf_protobuf_java",
         "@maven//:com_google_code_findbugs_jsr305",
@@ -312,11 +314,30 @@ scala_library(
 )
 
 scala_test(
-    name = "ewma_counter_test",
-    srcs = [
-        "test/EwmaAccumulatorSuite.scala",
-        "test/EwmaCounterSuite.scala",
+    name = "ewma-accumulator-ewma-counter-test",
+    srcs = ["test/EwmaAccumulatorSuite.scala"],
+    data = ["//caching/util/test/data"],
+    timeout = "short",
+    deps = [
+        ":assert_macros",
+        ":ewma_counter",
+        ":test_utils",
+        "//caching/util/test/proto:test_data_proto_scala_lib",
+        "//wrappers/util:async_test_helpers",
+        "//wrappers/util:databricks-test",
+        "@com_google_protobuf_protobuf_java",
+        "@maven//:com_google_code_findbugs_jsr305",
+        "@maven//:com_google_guava_guava",
+        "@scala_proto_rules_grpc_api",
+        "@scala_proto_rules_grpc_netty",
+        "@scala_proto_rules_grpc_stub",
+        "@scala_proto_rules_scalapb_runtime",
     ],
+)
+
+scala_test(
+    name = "ewma-counter-ewma-counter-test",
+    srcs = ["test/EwmaCounterSuite.scala"],
     data = ["//caching/util/test/data"],
     timeout = "short",
     deps = [
@@ -991,7 +1012,7 @@ scala_library(
         "//wrappers/util:async_test_helpers",
         "//wrappers/util:databricks-test",
         "@maven//:com_typesafe_config",
-        "@maven//:io_grpc_grpc_api",
+        "@scala_proto_rules_grpc_api",
     ],
 )
 
@@ -1013,6 +1034,16 @@ scala_library(
         "@scala_proto_rules_grpc_netty",
         "@scala_proto_rules_grpc_stub",
         "@scala_proto_rules_scalapb_runtime",
+    ],
+)
+
+scala_test(
+    name = "comparison_test_utils_suite",
+    srcs = ["test/ComparisonTestUtilsSuite.scala"],
+    deps = [
+        ":test_utils",
+        "//wrappers/util:async_test_helpers",
+        "//wrappers/util:databricks-test",
     ],
 )
 
@@ -1300,6 +1331,7 @@ scala_library(
     name = "watch_cell",
     srcs = ["src/WatchCell.scala"],
     deps = [
+        ":assert_macros",
         ":lock",
         ":sequential_execution_context",
         "@com_google_protobuf_protobuf_java",
@@ -1805,7 +1837,6 @@ scala_test(
         "@maven//:com_google_guava_guava",
         "@maven//:io_etcd_jetcd_core",
         "@maven//:io_etcd_jetcd_grpc",
-        "@maven//:io_grpc_grpc_api",
         "@maven//:io_prometheus_simpleclient",
         "@scala_proto_rules_grpc_api",
         "@scala_proto_rules_grpc_netty",

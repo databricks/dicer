@@ -23,6 +23,7 @@ import com.databricks.caching.util.EtcdClient.{
   GlobalLogEntry,
   JetcdWrapper,
   JetcdWrapperImpl,
+  NamespaceReadResponse,
   ReadResponse,
   Version,
   VersionedValue,
@@ -1215,9 +1216,7 @@ class EtcdClientSuite extends DatabricksTest {
     // Test plan: Verify that both components of the 128-bit version must be positive when
     // interpreted individually.
     Version(41, 42)
-    assertThrow[IllegalArgumentException](
-      "Version high and low bits must be non-negative"
-    ) {
+    assertThrow[IllegalArgumentException]("Unix time version must be non-negative") {
       Version(41, -42)
     }
     assertThrow[IllegalArgumentException](
@@ -1225,9 +1224,7 @@ class EtcdClientSuite extends DatabricksTest {
     ) {
       Version(-41, 42)
     }
-    assertThrow[IllegalArgumentException](
-      "Version high and low bits must be non-negative"
-    ) {
+    assertThrow[IllegalArgumentException]("Unix time version must be non-negative") {
       Version(-41, -42)
     }
   }
@@ -1269,6 +1266,155 @@ class EtcdClientSuite extends DatabricksTest {
     // Test plan: Verify that `read` returns the expected error when it encounters a malformed
     // global log key.
     testReadMalformedKey(true)
+  }
+
+  test("Namespace read returns no values from an empty namespace") {
+    // Test plan: Read before and after watermark initialization to verify that metadata is
+    // excluded and initialization is not required for reading.
+    val client: EtcdClient = etcd.createEtcdClient(EtcdClient.Config(NAMESPACE))
+    val before: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
+    assert(before.values == Map.empty)
+    assert(before.revision > 0)
+
+    Await.result(client.initializeVersionHighWatermarkUnsafe(Version.MIN), Duration.Inf)
+    val after: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
+    assert(after.values == Map.empty)
+    assert(after.revision > 0)
+  }
+
+  test("Namespace read returns all values in one request") {
+    // Test plan: Write three values using incremental and non-incremental writes, then verify
+    // that the namespace snapshot includes all three values.
+    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
+    awaitSuccessfulWrite(
+      client,
+      "incremental",
+      Version(3, 1),
+      "initial",
+      None,
+      isIncremental = false
+    )
+    awaitSuccessfulWrite(
+      client,
+      "incremental",
+      Version(3, 2),
+      "update",
+      Some(Version(3, 1)),
+      isIncremental = true
+    )
+    awaitSuccessfulWrite(client, "other", Version(5, 1), "other value", None, isIncremental = false)
+    assert(
+      Await.result(client.readNamespace(), Duration.Inf).values == Map(
+        "incremental" -> Seq(
+          VersionedValue(Version(3, 1), bytes("initial")),
+          VersionedValue(Version(3, 2), bytes("update"))
+        ),
+        "other" -> Seq(VersionedValue(Version(5, 1), bytes("other value")))
+      )
+    )
+  }
+
+  test("Namespace read returns only keys in the specified namespace") {
+    // Test plan: Write one value in each of two neighboring namespaces and verify that reading
+    // one namespace returns only its row, with the original key and binary value preserved.
+    val namespace = EtcdClient.KeyNamespace("namespace:/%")
+    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(namespace))
+    val key = "key:/%雪"
+    val value = ByteString.copyFrom(Array[Byte](0, -1, 42))
+    val version = Version(3, 1)
+    Await.result(
+      client.write(key, version, value, None, isIncremental = false),
+      Duration.Inf
+    )
+    val neighbor = EtcdClient.KeyNamespace("namespace:/%/child")
+    val neighborClient: EtcdClient =
+      etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(neighbor))
+    awaitSuccessfulWrite(neighborClient, key, version, "other", None, isIncremental = false)
+    assert(
+      Await.result(client.readNamespace(), Duration.Inf).values ==
+      Map(key -> Seq(VersionedValue(version, value)))
+    )
+  }
+
+  test("Namespace snapshot revisions agree across clients and advance for writes and deletes") {
+    // Test plan: Read the same namespace through independent clients and verify equal snapshots.
+    // Create, update, and delete keys, and verify that revisions advance with each change.
+    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
+    val otherClient: EtcdClient = etcd.createEtcdClient(EtcdClient.Config(NAMESPACE))
+    val initial: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
+    assert(Await.result(otherClient.readNamespace(), Duration.Inf) == initial)
+
+    awaitSuccessfulWrite(client, "key", Version(3, 1), "initial", None, isIncremental = false)
+    val created: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
+    assert(created.revision > initial.revision)
+    assert(created.values == Map("key" -> Seq(VersionedValue(Version(3, 1), bytes("initial")))))
+    assert(Await.result(otherClient.readNamespace(), Duration.Inf) == created)
+
+    awaitSuccessfulWrite(
+      client,
+      "key",
+      Version(3, 2),
+      "updated",
+      Some(Version(3, 1)),
+      isIncremental = false
+    )
+    val updated: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
+    assert(updated.revision > created.revision)
+    assert(updated.values == Map("key" -> Seq(VersionedValue(Version(3, 2), bytes("updated")))))
+
+    awaitSuccessfulWrite(client, "newer", Version(5, 1), "newer", None, isIncremental = false)
+    val both: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
+    assert(both.revision > updated.revision)
+    assert(
+      both.values == updated.values + ("newer" -> Seq(
+        VersionedValue(Version(5, 1), bytes("newer"))
+      ))
+    )
+
+    etcd.deleteAllWithPrefix(byteSequence(s"$NAMESPACE/newer/").getBytes)
+    val deleted: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
+    assert(deleted.revision > both.revision)
+    assert(deleted.values == updated.values)
+    assert(Await.result(otherClient.readNamespace(), Duration.Inf) == deleted)
+  }
+
+  test("Namespace snapshot revision includes unrelated writes without changing values") {
+    // Test plan: Write outside the namespace and compare the next snapshot's revision to the
+    // write's authoritative etcd revision. Verify that namespace contents stay unchanged.
+    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
+    awaitSuccessfulWrite(client, "key", Version(3, 1), "value", None, isIncremental = false)
+    val before: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
+    val unrelatedRevision: Long = jetcdClient.getKVClient
+      .put(byteSequence("other-namespace/key"), byteSequence("other value"))
+      .get()
+      .getHeader
+      .getRevision
+    val after: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
+    assert(after.revision == unrelatedRevision)
+    assert(after.revision > before.revision)
+    assert(after.values == before.values)
+  }
+
+  test("Namespace read reports malformed keys as DATA_LOSS") {
+    // Test plan: Insert malformed data and log keys, invalid UTF-8, and unknown row shapes one
+    // at a time. Verify that namespace reads fail rather than silently omitting corrupt rows.
+    val client: EtcdClient = etcd.createEtcdClient(EtcdClient.Config(NAMESPACE))
+    val malformedKeys: Seq[ByteSequence] =
+      Seq("unknown", "key/unknown", "key/1/2/3/4").map { suffix: String =>
+        byteSequence(s"$NAMESPACE/$suffix")
+      } ++ Seq(false, true).flatMap { isGlobalLogKey: Boolean =>
+        generateMalformedVersionedKeys(NAMESPACE, isGlobalLogKey).map {
+          case (_, key) => key
+        }
+      }
+    for (key: ByteSequence <- malformedKeys) {
+      etcd.deleteAll()
+      jetcdClient.getKVClient.put(key, byteSequence("opaque value")).get()
+      val exception = assertThrow[StatusException]("Data corruption: malformed key") {
+        Await.result(client.readNamespace(), Duration.Inf)
+      }
+      assert(exception.getStatus.getCode == Status.Code.DATA_LOSS)
+    }
   }
 
   test("Watch watches values") {

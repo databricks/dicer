@@ -584,7 +584,7 @@ object ProposedAssignment {
       return false // previous load is zero, so any change is not within threshold.
     }
     val proposedLoad: Double = proposedLoadOpt.get
-    val changeRatio = Math.abs(proposedLoad - previousLoad) / previousLoad
+    val changeRatio: Double = Math.abs(proposedLoad - previousLoad) / previousLoad
     changeRatio <= threshold
   }
 }

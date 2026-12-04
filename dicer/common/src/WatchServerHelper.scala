@@ -71,11 +71,10 @@ object WatchServerHelper {
     )
 
   /**
-   * REQUIRES: `watchRpcTimeout` is at least 500 milliseconds
-   *
    * Validates the timeout for a watch request. Exposed as separate method for the sake of the
    * `ClientResponse` and `InternalClientConfig` which both validate this timeout.
    */
+  @throws[IllegalArgumentException]("if watchRpcTimeout < 500 milliseconds")
   def validateWatchRpcTimeout(watchRpcTimeout: FiniteDuration): Unit = {
     require(
       watchRpcTimeout >= 500.milliseconds,

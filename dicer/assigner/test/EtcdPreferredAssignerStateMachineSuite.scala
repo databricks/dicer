@@ -53,6 +53,7 @@ class EtcdPreferredAssignerStateMachineSuite extends DatabricksTest {
     new URI("http://other-assigner:5678")
   )
 
+  /** Fake clock that drives the state machine's ticker and wall times in all tests. */
   private val clock = new FakeTypedClock
 
   /**
@@ -1128,6 +1129,7 @@ class EtcdPreferredAssignerStateMachineSuite extends DatabricksTest {
   private def generation(clock: TypedClock): Generation =
     Generation(STORE_INCARNATION, clock.tickerTime().nanos)
 
+  /** Returns the cumulative number of preferred assigner writes recorded for `valueSource`. */
   private def getWriteCount(valueSource: ValueSource): Int = {
     MetricUtils
       .getMetricValue(
@@ -1138,6 +1140,7 @@ class EtcdPreferredAssignerStateMachineSuite extends DatabricksTest {
       .toInt
   }
 
+  /** Returns the cumulative number of successful standby heartbeats. */
   private def getHeartbeatSuccessCount: Int = {
     MetricUtils
       .getMetricValue(
@@ -1148,6 +1151,7 @@ class EtcdPreferredAssignerStateMachineSuite extends DatabricksTest {
       .toInt
   }
 
+  /** Returns the cumulative number of failed standby heartbeats. */
   private def getHeartbeatFailureCount: Int = {
     MetricUtils
       .getMetricValue(

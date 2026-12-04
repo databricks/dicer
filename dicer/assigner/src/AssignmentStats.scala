@@ -246,8 +246,7 @@ object AssignmentStats {
       val loadBySliceBuilder = Map.newBuilder[Slice, Double]
       loadBySliceBuilder.sizeHint(sliceAssignments.size)
 
-      // States used to calculate key locality measures how many distinct resources serve keys
-      // sharing an 8-byte prefix.
+      // Track how many distinct resources serve keys sharing an 8-byte prefix.
       //
       // Keep the union of resources for just the current prefix we are visiting and retain the
       // maximum count; once the prefix changes, its resource set can be cleared without losing the
@@ -274,7 +273,7 @@ object AssignmentStats {
           sliceCountPerResource(resourceIndex) += 1
         }
 
-        // Maintain the states to calculate key locolity.
+        // Maintain the state used to calculate key locality.
         val lowKey: ByteString = slice.lowInclusive.toRawBytes
         val prefix: ByteString =
           lowKey.substring(0, lowKey.size().min(KEY_LOCALITY_PREFIX_LENGTH_BYTES))

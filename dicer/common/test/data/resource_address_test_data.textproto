@@ -19,3 +19,20 @@ equality_groups: [
     uris: "http://foo.bar"
   }
 ]
+
+# In increasing order under strict equality, which compares the exact strings, so uppercase sorts
+# before lowercase and ports compare lexicographically (8080 < 9 < 90) rather than numerically.
+strict_eq_distinct_uris: [
+  "HTTP://foo.bar",
+  "a",
+  "http://FOO.BAR",
+  "http://foo.bar",
+  "http://foo.bar/",
+  "http://foo.bar:8080",
+  "http://foo.bar:9",
+  "http://foo.bar:90",
+  "https://host:443",
+  "https://host:443/",
+  "https://host:443/?query",
+  "https://host:443?query"
+]

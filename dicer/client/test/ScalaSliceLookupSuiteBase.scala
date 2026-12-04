@@ -50,18 +50,6 @@ abstract class ScalaSliceLookupSuiteBase(watchFromDataPlane: Boolean)
   /** The shared [[WatchStubManager]]s, keyed by name, each built on first use. */
   private val sharedWatchStubManagers: mutable.Map[String, WatchStubManager] = mutable.Map.empty
 
-  /** Creates a test DicerClientProtoLogger using the given config. */
-  private def createTestLogger(
-      clientType: ClientType,
-      protoLoggerConf: DicerClientProtoLoggerConf,
-      ownerName: String): DicerClientProtoLogger = {
-    DicerClientProtoLogger.create(
-      clientType = clientType,
-      conf = protoLoggerConf,
-      ownerName = ownerName
-    )
-  }
-
   override protected def withLookup(
       testAssigner: TestAssigner,
       enableRateLimiting: Boolean,
@@ -179,6 +167,18 @@ abstract class ScalaSliceLookupSuiteBase(watchFromDataPlane: Boolean)
     MetricUtils.getMetricValuesSum(CollectorRegistry.defaultRegistry, metricName, labels.toMap)
   }
 
+  /** Creates a test DicerClientProtoLogger using the given config. */
+  private def createTestLogger(
+      clientType: ClientType,
+      protoLoggerConf: DicerClientProtoLoggerConf,
+      ownerName: String): DicerClientProtoLogger = {
+    DicerClientProtoLogger.create(
+      clientType = clientType,
+      conf = protoLoggerConf,
+      ownerName = ownerName
+    )
+  }
+
   /**
    * Returns the shared [[WatchStubManager]] named `name`, building it from `config` if this is the
    * first caller to name it.
@@ -187,6 +187,27 @@ abstract class ScalaSliceLookupSuiteBase(watchFromDataPlane: Boolean)
       name: String,
       config: WatchStubManagerConfig): WatchStubManager = {
     sharedWatchStubManagers.getOrElseUpdate(name, new WatchStubManager(config))
+  }
+
+  gridTest("repeated cancellation decrements the active lookup gauge once")(Seq(false, true)) {
+    started =>
+      // Test plan: Verify that repeated cancellation leaves the active gauge at zero for started
+      // and unstarted lookups, while the cumulative creation counter remains one.
+      val lookup: SliceLookupHarness =
+        createUnstartedSliceLookup(singleAssignerTestEnv.testAssigner, ClientType.Clerk)
+      if (started) {
+        lookup.start()
+        lookup.start()
+        TestUtils.awaitResult(sec.call(()), Duration.Inf)
+        assert(
+          readSliceLookupMetric("dicer_client_num_active_slice_lookups", ClientType.Clerk) == 1
+        )
+      }
+      lookup.cancel()
+      lookup.cancel()
+      TestUtils.awaitResult(sec.call(()), Duration.Inf)
+      assert(readSliceLookupMetric("dicer_client_num_active_slice_lookups", ClientType.Clerk) == 0)
+      assert(readSliceLookupMetric("dicer_client_num_slice_lookups_total", ClientType.Clerk) == 1)
   }
 
   // This test case is not exercised for Rust, because the Rust implementation currently (as of

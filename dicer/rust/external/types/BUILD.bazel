@@ -14,9 +14,10 @@ rust_library(
     visibility = ["//dicer:internal"],
     deps = [
         "//caching/rust/util:util_lib",
+        "//wrappers/rust/farmhash",
+        "//wrappers/rust/static_flag",
         "@crates//:anyhow",
         "@crates//:derive_more",
-        "@crates//:farmhash",
         "@crates//:http",
         "@crates//:smallvec",
         "@crates//:static_assertions",
@@ -64,10 +65,14 @@ rust_test(
     name = "resource_address_test",
     srcs = ["tests/resource_address_test.rs"],
     crate_features = ["test"],
+    env = {
+        "RUST_TEST_THREADS": "1"
+    },
     deps = [
         ":types_lib",
         "//caching/rust/util/testing:testing_lib",
         "//dicer/rust/testing:testing_lib",
+        "//wrappers/rust/static_flag/testing",
         "@crates//:tonic",
     ],
 )

@@ -114,8 +114,15 @@ import com.databricks.dicer.friend.Squid
  * Slice).
  *
  * Invariants: See [[MetricMeasurement.requireValidMeasurement]].
+ *
+ * @throws IllegalArgumentException If `generation` is empty.
+ * @throws IllegalArgumentException If the subslice annotations are invalid: annotated to a resource
+ *                                  that does not own the Slice, empty, newer than `generation`,
+ *                                  not ordered and disjoint within the Slice, or transferring
+ *                                  state from a resource to itself.
+ * @throws IllegalArgumentException If `primaryRateLoadOpt` is not a valid measurement.
  */
-case class SliceAssignment(
+case class SliceAssignment @throws[IllegalArgumentException]()(
     sliceWithResources: SliceWithResources,
     generation: Generation,
     subsliceAnnotationsByResource: Map[Squid, Vector[SubsliceAnnotation]],
@@ -136,12 +143,12 @@ case class SliceAssignment(
   val resources: Vector[Squid] = resourcesSet.toVector
 
   /**
-   * REQUIRES: `generation` must be less than or equal to `assignmentGeneration` and must be in the
-   *           same incarnation.
-   *
    * Checks requirements for this Slice assignment in the context of an assignment with the given
    * generation.
    */
+  @throws[IllegalArgumentException](
+    "if the slice generation is in a different incarnation or greater than assignmentGeneration"
+  )
   def checkAssignmentGeneration(assignmentGeneration: Generation): Unit = {
     require(
       generation.incarnation == assignmentGeneration.incarnation,
@@ -285,13 +292,15 @@ object SliceAssignment {
 }
 
 /**
- * REQUIRES: [[resources]] must be non-empty.
- *
  * A simple container associating a `slice` with a Set of `resources`.
  *
  * This is useful for composing in higher level structures, e.g. a spanning, disjoint assignment
  * of slices to resources can be expressed as a `SliceMap[SliceWithResources]`.
+ *
+ * @throws IllegalArgumentException If `resources` is empty.
  */
-case class SliceWithResources(slice: Slice, resources: Set[Squid]) {
+case class SliceWithResources @throws[IllegalArgumentException]()(
+    slice: Slice,
+    resources: Set[Squid]) {
   require(resources.nonEmpty, "The assigned resources must be non-empty")
 }

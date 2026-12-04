@@ -22,8 +22,10 @@ import com.databricks.dicer.external.{Slice, SliceKey}
 import com.databricks.dicer.friend.Squid
 import com.databricks.testing.DatabricksTest
 
+/** Tests for the DPage view-proto helpers `generationToViewProto` and `getAssignmentViewProto`. */
 class DPageViewHelpersSuite extends DatabricksTest {
 
+  /** Shared test data for the DPage view helpers, from dpage_view_helpers_test_data.textproto. */
   private val TEST_DATA: DpageViewHelpersTestDataP =
     loadTestData[DpageViewHelpersTestDataP](
       "dicer/common/test/data/dpage_view_helpers_test_data.textproto"

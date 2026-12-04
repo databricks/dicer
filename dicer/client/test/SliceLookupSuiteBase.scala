@@ -85,7 +85,7 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
   private val log = PrefixLogger.create(this.getClass, "")
 
   // Use an assigner that sends a lower timeout value to the client for tests.
-  private val LOW_RPC_TIMEOUT = 1.second
+  private val LOW_RPC_TIMEOUT: FiniteDuration = 1.second
 
   private val lowRpcTimeoutAssignerConfig =
     TestAssigner.Config.create(
@@ -114,6 +114,27 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
    * [[watchFromDataPlane]] is true.
    */
   protected val fakeS2SProxy: FakeProxy = FakeProxy.createAndStart(FakeS2SProxyMetadataHandler)
+
+  override def beforeEach(): Unit = {
+    // Reset replies so they don't pollute other tests.
+    singleAssignerTestEnv.testAssigner.setReplyType(AssignerReplyType.Normal)
+
+    // In the multi assigner test environment, simulate that the first assigner is initially the
+    // preferred assigner by having all of the assigners redirect to it.
+    // TODO(<internal bug>): Remove the manual redirect overrides when we have integrated the preferred
+    // assigner mechanism.
+    val redirectToAssigner1: AssignerReplyType.OverwriteRedirect = createRedirectReply(
+      Some(multiAssignerTestEnv.testAssigners.head.localUri)
+    )
+    for (assigner <- multiAssignerTestEnv.testAssigners) {
+      assigner.setReplyType(redirectToAssigner1)
+    }
+  }
+
+  override def afterAll(): Unit = {
+    singleAssignerTestEnv.stop()
+    multiAssignerTestEnv.stop()
+  }
 
   /** TLS options to use for the assigners in the test environments. */
   protected def assignerTlsOptionOverride: Option[TLSOptions] = None
@@ -151,27 +172,6 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
   protected def watchAddressFor(testAssigner: TestAssigner): WatchAddress = {
     val scheme: String = if (useSsl) "https" else "http"
     WatchAddress.fromAddress(s"$scheme://localhost:${portToConnectTo(testAssigner)}")
-  }
-
-  override def beforeEach(): Unit = {
-    // Reset replies so they don't pollute other tests.
-    singleAssignerTestEnv.testAssigner.setReplyType(AssignerReplyType.Normal)
-
-    // In the multi assigner test environment, simulate that the first assigner is initially the
-    // preferred assigner by having all of the assigners redirect to it.
-    // TODO(<internal bug>): Remove the manual redirect overrides when we have integrated the preferred
-    // assigner mechanism.
-    val redirectToAssigner1: AssignerReplyType.OverwriteRedirect = createRedirectReply(
-      Some(multiAssignerTestEnv.testAssigners.head.localUri)
-    )
-    for (assigner <- multiAssignerTestEnv.testAssigners) {
-      assigner.setReplyType(redirectToAssigner1)
-    }
-  }
-
-  override def afterAll(): Unit = {
-    singleAssignerTestEnv.stop()
-    multiAssignerTestEnv.stop()
   }
 
   /**
@@ -280,6 +280,37 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
   }
 
   /**
+   * Reads and returns the value of the Prometheus metric with the given name and labels.
+   *
+   * For histograms, append "_count" or "_sum" to the metric name as needed.
+   *
+   * Returns zero if the metric has never been recorded with this set of label values.
+   */
+  protected def readPrometheusMetric(metricName: String, labels: Vector[(String, String)]): Double
+
+  /** Reads a lookup metric for this test's target and the given client type. */
+  protected def readSliceLookupMetric(metricName: String, clientType: ClientType): Double = {
+    readPrometheusMetric(
+      metricName,
+      labels = Vector(
+        "targetCluster" -> target.getTargetClusterLabel,
+        "targetName" -> target.getTargetNameLabel,
+        "targetInstanceId" -> target.getTargetInstanceIdLabel,
+        "clientType" -> clientType.toString
+      )
+    )
+  }
+
+  /**
+   * Returns the sum of all metric series with the given name, containing the given labels, or zero
+   * if no series matches. Use this to read a metric whose other labels differ between the Scala and
+   * Rust clients.
+   */
+  protected def readPrometheusMetricSum(
+      metricName: String,
+      labels: Vector[(String, String)]): Double
+
+  /**
    * Reads and returns the value of the watch request outcome Prometheus counter for a single
    * `requestState`/`responseOutcome` bucket.
    */
@@ -302,24 +333,6 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
       )
     )
   }
-
-  /**
-   * Reads and returns the value of the Prometheus metric with the given name and labels.
-   *
-   * For histograms, append "_count" or "_sum" to the metric name as needed.
-   *
-   * Returns zero if the metric has never been recorded with this set of label values.
-   */
-  protected def readPrometheusMetric(metricName: String, labels: Vector[(String, String)]): Double
-
-  /**
-   * Returns the sum of all metric series with the given name, containing the given labels, or zero
-   * if no series matches. Use this to read a metric whose other labels differ between the Scala and
-   * Rust clients.
-   */
-  protected def readPrometheusMetricSum(
-      metricName: String,
-      labels: Vector[(String, String)]): Double
 
   /** The watch address expected in Slicez data when watching `assigner`. */
   private def expectedSlicezWatchAddressSubstring(assigner: TestAssigner): String = {
@@ -359,7 +372,7 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
     withLookup(singleAssignerTestEnv.testAssigner) {
       (_: SliceLookupHarness, callback: LoggingStreamCallback[Assignment]) =>
         val proposal: SliceMap[ProposedSliceAssignment] = sampleProposal()
-        val numInitialElements = callback.numElements
+        val numInitialElements: Int = callback.numElements
         val assignment: Assignment =
           TestUtils.awaitResult(
             singleAssignerTestEnv.setAndFreezeAssignment(target, proposal),
@@ -395,7 +408,7 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
     withLookup(singleAssignerTestEnv.testAssigner) {
       (_: SliceLookupHarness, callback: LoggingStreamCallback[Assignment]) =>
         val proposal: SliceMap[ProposedSliceAssignment] = sampleProposal()
-        val numInitialElements = callback.numElements
+        val numInitialElements: Int = callback.numElements
         var assignment: Assignment =
           TestUtils.awaitResult(
             singleAssignerTestEnv.setAndFreezeAssignment(target, proposal),
@@ -444,7 +457,7 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
       (_: SliceLookupHarness, callback: LoggingStreamCallback[Assignment]) =>
         // Set the assignment and wait for the first assignment to be received.
         val proposal: SliceMap[ProposedSliceAssignment] = sampleProposal()
-        val numInitialElements = callback.numElements
+        val numInitialElements: Int = callback.numElements
         var assignment: Assignment =
           TestUtils.awaitResult(
             singleAssignerTestEnv.setAndFreezeAssignment(target, proposal),
@@ -501,7 +514,7 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
         }
 
         // Now the assigner gets its first assignment - ensure that the watcher receives it.
-        val numInitialElements = callback.numElements
+        val numInitialElements: Int = callback.numElements
         val proposal: SliceMap[ProposedSliceAssignment] = sampleProposal()
         TestUtils.awaitResult(
           singleAssignerTestEnv.testAssigner.unblockAssignment(target),
@@ -594,7 +607,7 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
     withLookup(singleAssignerTestEnv.testAssigner) {
       (_: SliceLookupHarness, callback: LoggingStreamCallback[Assignment]) =>
         val proposal: SliceMap[ProposedSliceAssignment] = sampleProposal()
-        val numInitialElements = callback.numElements
+        val numInitialElements: Int = callback.numElements
         val assignment: Assignment =
           TestUtils.awaitResult(
             singleAssignerTestEnv.setAndFreezeAssignment(target, proposal),
@@ -643,7 +656,7 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
       )
     withLookup(singleAssignerTestEnv.testAssigner) {
       (lookup: SliceLookupHarness, callback: LoggingStreamCallback[Assignment]) =>
-        val numInitialElements = callback.numElements
+        val numInitialElements: Int = callback.numElements
 
         // Send an invalid assignment, i.e., fails validation.
         singleAssignerTestEnv.testAssigner.setReplyType(AssignerReplyType.InvalidProto)
@@ -674,7 +687,7 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
       )
     withLookup(singleAssignerTestEnv.testAssigner) {
       (_: SliceLookupHarness, callback: LoggingStreamCallback[Assignment]) =>
-        val numInitialElements = callback.numElements
+        val numInitialElements: Int = callback.numElements
 
         // Send an unparseable assignment.
         LogCapturer.withCapturer(new Regex("ABORTED")) { capturer =>
@@ -820,8 +833,8 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
     // on the assigners or a different way of distinguishing which assigner the lookup received its
     // assignment from.)
 
-    val assigner1 = multiAssignerTestEnv.testAssigners(0)
-    val assigner2 = multiAssignerTestEnv.testAssigners(1)
+    val assigner1: TestAssigner = multiAssignerTestEnv.testAssigners(0)
+    val assigner2: TestAssigner = multiAssignerTestEnv.testAssigners(1)
 
     withLookup(assigner1) { (lookup: SliceLookupHarness, _: LoggingStreamCallback[Assignment]) =>
       val proposal: SliceMap[ProposedSliceAssignment] = sampleProposal()
@@ -947,8 +960,8 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
     // Then inject a redirect into the Assigners, and verify that the lookup receives a new
     // assignment from the new Assigner. Then fail requests from the new Assigner, verify the
     // lookup enters backoff, and then verify it falls back to the original Assigner.
-    val assigner1 = multiAssignerTestEnv.testAssigners(0)
-    val assigner2 = multiAssignerTestEnv.testAssigners(1)
+    val assigner1: TestAssigner = multiAssignerTestEnv.testAssigners(0)
+    val assigner2: TestAssigner = multiAssignerTestEnv.testAssigners(1)
 
     withLookup(
       assigner1,
@@ -1062,50 +1075,53 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
     }
   }
 
-  test("createUnstarted increments metric") {
-    // Test plan: verify that creating SliceLookups increments the expected metric.
-    def getNumSliceLookupsMetric(target: Target, clientType: ClientType): Long = {
-      readPrometheusMetric(
-        "dicer_client_num_slice_lookups_total",
-        labels = Vector(
-          "targetCluster" -> target.getTargetClusterLabel,
-          "targetName" -> target.getTargetNameLabel,
-          "targetInstanceId" -> target.getTargetInstanceIdLabel,
-          "clientType" -> clientType.toString
-        )
-      ).toLong
+  gridTest("SliceLookup metrics track creation and cancellation")(Seq(false, true)) { started =>
+    // Test plan: Verify that creation increments the cumulative counter and startup increments
+    // the active gauge. Cancellation decrements the gauge only for started lookups.
+    def verifyMetrics(clientType: ClientType, created: Long, active: Long): Unit = {
+      AssertionWaiter("SliceLookup lifecycle metrics").await {
+        assert(readSliceLookupMetric("dicer_client_num_slice_lookups_total", clientType) == created)
+        assert(readSliceLookupMetric("dicer_client_num_active_slice_lookups", clientType) == active)
+      }
     }
 
-    // No lookups for the target: metric should be 0.
-    val initialClerkLookups: Long = getNumSliceLookupsMetric(target, ClientType.Clerk)
-    val initialSliceletLookups: Long = getNumSliceLookupsMetric(target, ClientType.Slicelet)
+    verifyMetrics(ClientType.Clerk, created = 0, active = 0)
+    verifyMetrics(ClientType.Slicelet, created = 0, active = 0)
 
-    assert(initialClerkLookups == 0)
-    assert(initialSliceletLookups == 0)
+    val clerkLookup1: SliceLookupHarness =
+      createUnstartedSliceLookup(singleAssignerTestEnv.testAssigner, ClientType.Clerk)
+    verifyMetrics(ClientType.Clerk, created = 1, active = 0)
+    verifyMetrics(ClientType.Slicelet, created = 0, active = 0)
 
-    createUnstartedSliceLookup(
-      singleAssignerTestEnv.testAssigner,
-      ClientType.Clerk
-    )
+    val sliceletLookup: SliceLookupHarness =
+      createUnstartedSliceLookup(singleAssignerTestEnv.testAssigner, ClientType.Slicelet)
+    verifyMetrics(ClientType.Clerk, created = 1, active = 0)
+    verifyMetrics(ClientType.Slicelet, created = 1, active = 0)
 
-    assert(getNumSliceLookupsMetric(target, ClientType.Clerk) == initialClerkLookups + 1)
-    assert(getNumSliceLookupsMetric(target, ClientType.Slicelet) == initialSliceletLookups)
+    val clerkLookup2: SliceLookupHarness =
+      createUnstartedSliceLookup(singleAssignerTestEnv.testAssigner, ClientType.Clerk)
+    verifyMetrics(ClientType.Clerk, created = 2, active = 0)
+    verifyMetrics(ClientType.Slicelet, created = 1, active = 0)
 
-    createUnstartedSliceLookup(
-      singleAssignerTestEnv.testAssigner,
-      ClientType.Slicelet
-    )
+    if (started) {
+      clerkLookup1.start()
+      sliceletLookup.start()
+      clerkLookup2.start()
+      verifyMetrics(ClientType.Clerk, created = 2, active = 2)
+      verifyMetrics(ClientType.Slicelet, created = 1, active = 1)
+    }
 
-    assert(getNumSliceLookupsMetric(target, ClientType.Clerk) == initialClerkLookups + 1)
-    assert(getNumSliceLookupsMetric(target, ClientType.Slicelet) == initialSliceletLookups + 1)
+    clerkLookup1.cancel()
+    verifyMetrics(ClientType.Clerk, created = 2, active = (if (started) 1 else 0))
+    verifyMetrics(ClientType.Slicelet, created = 1, active = (if (started) 1 else 0))
 
-    createUnstartedSliceLookup(
-      singleAssignerTestEnv.testAssigner,
-      ClientType.Clerk
-    )
+    sliceletLookup.cancel()
+    verifyMetrics(ClientType.Clerk, created = 2, active = (if (started) 1 else 0))
+    verifyMetrics(ClientType.Slicelet, created = 1, active = 0)
 
-    assert(getNumSliceLookupsMetric(target, ClientType.Clerk) == initialClerkLookups + 2)
-    assert(getNumSliceLookupsMetric(target, ClientType.Slicelet) == initialSliceletLookups + 1)
+    clerkLookup2.cancel()
+    verifyMetrics(ClientType.Clerk, created = 2, active = 0)
+    verifyMetrics(ClientType.Slicelet, created = 1, active = 0)
   }
 
   test("A second SliceLookup handed the same WatchStubManager opens no new watch channel") {
@@ -1202,8 +1218,8 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
     )
 
     // Setup: assigner1 is the redirect target (configured by beforeEach).
-    val assigner1 = multiAssignerTestEnv.testAssigners(0)
-    val assigner2 = multiAssignerTestEnv.testAssigners(1)
+    val assigner1: TestAssigner = multiAssignerTestEnv.testAssigners(0)
+    val assigner2: TestAssigner = multiAssignerTestEnv.testAssigners(1)
 
     val clientName: String = s"dicer-${ClientType.Clerk}-${target.name}"
     val watchChannelsCreatedTracker = ChangeTracker[Double](
@@ -1502,7 +1518,7 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
         val pod1: Squid = createTestSquid("Pod1")
         assert(lookup.isAssignedKey(fp("Kili"), pod1).contains(true))
 
-        val generation = lookup.assignmentOpt.get.generation
+        val generation: Generation = lookup.assignmentOpt.get.generation
         assert(generation == assignment.generation)
         val slices: SliceSetImpl = lookup.getSliceSetForResource(pod1)
 
@@ -1517,7 +1533,7 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
     // an assigner restart by redirecting the lookup to connect to a different assigner instance and
     // verify that the new Assigner learns about the assignment from the lookup.
 
-    val assigner1 = multiAssignerTestEnv.testAssigners(0)
+    val assigner1: TestAssigner = multiAssignerTestEnv.testAssigners(0)
     val assigner2: TestAssigner = multiAssignerTestEnv.testAssigners(1)
 
     withLookup(assigner1) { (lookup: SliceLookupHarness, _: LoggingStreamCallback[Assignment]) =>
@@ -1542,7 +1558,7 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
       // themselves). Check that the expected metric is incremented and that the new Assigner
       // has the expected assignment.
       AssertionWaiter("Assigner2 learning about new assignment").await {
-        val numDistributedAssignments = TargetMetricsUtils
+        val numDistributedAssignments: Long = TargetMetricsUtils
           .getNumDistributedAssignments(target, "Clerk")
         assert(numDistributedAssignments > 0)
         val assigner2Assignment: Option[Assignment] =
@@ -1578,14 +1594,14 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
     }
 
     // Get initial metric values
-    val initialCount = getHistogramCount(target)
-    val initialSum = getHistogramSum(target)
+    val initialCount: Double = getHistogramCount(target)
+    val initialSum: Double = getHistogramSum(target)
 
     withLookup(singleAssignerTestEnv.testAssigner) {
       (lookup: SliceLookupHarness, callback: LoggingStreamCallback[Assignment]) =>
         // Create and send an assignment
         val proposal: SliceMap[ProposedSliceAssignment] = sampleProposal()
-        val numInitialElements = callback.numElements
+        val numInitialElements: Int = callback.numElements
         val assignment: Assignment =
           Await.result(
             singleAssignerTestEnv.setAndFreezeAssignment(target, proposal),
@@ -1596,8 +1612,8 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
         waitForGeneration(callback, assignment.generation, numInitialElements)
 
         // Verify the histogram was incremented
-        val finalCount = getHistogramCount(target)
-        val finalSum = getHistogramSum(target)
+        val finalCount: Double = getHistogramCount(target)
+        val finalSum: Double = getHistogramSum(target)
 
         assert(finalCount == initialCount + 1, "Histogram count should increment by 1")
         assert(finalSum > initialSum, "Histogram sum should increase")

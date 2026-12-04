@@ -1,5 +1,6 @@
 use std::time::{Duration, SystemTime};
 
+use rand::rngs::ThreadRng;
 use rand::Rng;
 use caching_rust_util::Clock;
 use caching_rust_util_testing::fake_clock::FakeClock;
@@ -65,7 +66,7 @@ async fn test_tracker_functionality() {
         .record_watch_request("slicelet-2".to_string(), slicelet_info_2.clone())
         .is_none());
 
-    let expected_subscribers_1 = vec![
+    let expected_subscribers_1: Vec<(String, SubscriberInfo)> = vec![
         ("clerk-1".to_string(), clerk_info_1.clone()),
         ("clerk-2".to_string(), clerk_info_2.clone()),
         ("slicelet-1".to_string(), slicelet_info_1.clone()),
@@ -73,14 +74,16 @@ async fn test_tracker_functionality() {
     ];
 
     // Verify all subscribers are present and have correct info.
-    let active_subscribers = get_sorted_active_subscribers(&mut tracker);
+    let active_subscribers: Vec<(String, SubscriberInfo)> =
+        get_sorted_active_subscribers(&mut tracker);
     assert_eq!(active_subscribers.len(), 4);
     assert_eq!(active_subscribers, expected_subscribers_1);
 
     // Step 3: Advance time by 5 seconds (less than expiration) and verify subscribers are still
     // present.
     fake_clock.advance(Duration::from_secs(5));
-    let active_subscribers = get_sorted_active_subscribers(&mut tracker);
+    let active_subscribers: Vec<(String, SubscriberInfo)> =
+        get_sorted_active_subscribers(&mut tracker);
     assert_eq!(active_subscribers.len(), 4);
     assert_eq!(active_subscribers, expected_subscribers_1);
 
@@ -110,9 +113,10 @@ async fn test_tracker_functionality() {
     // Step 5: Advance time by another 6 seconds (total 11 seconds, exceeding expiration) and
     // verify that only the refreshed and new subscribers are present.
     fake_clock.advance(Duration::from_secs(6));
-    let active_subscribers = get_sorted_active_subscribers(&mut tracker);
+    let active_subscribers: Vec<(String, SubscriberInfo)> =
+        get_sorted_active_subscribers(&mut tracker);
     assert_eq!(active_subscribers.len(), 4);
-    let expected_subscribers_2 = vec![
+    let expected_subscribers_2: Vec<(String, SubscriberInfo)> = vec![
         ("clerk-1".to_string(), clerk_info_1),
         ("clerk-3".to_string(), clerk_info_3),
         ("slicelet-1".to_string(), slicelet_info_1),
@@ -133,7 +137,7 @@ async fn test_random_access() {
     let mut tracker = RecentSubscribersTracker::new(clock, Duration::from_mins(10));
 
     // Generate 1000 random numbers from 0 to 9999 and collect them into a vec.
-    let mut rng = rand::rng();
+    let mut rng: ThreadRng = rand::rng();
     let random_numbers: Vec<u32> = (0..1000).map(|_| rng.random_range(0..10000)).collect();
 
     // Create subscriber debug names and info based on the random numbers.
@@ -141,13 +145,13 @@ async fn test_random_access() {
         .into_iter()
         .map(|num| {
             if num % 2 == 0 {
-                let debug_name = format!("clerk-{}", num);
+                let debug_name: String = format!("clerk-{}", num);
                 let info = SubscriberInfo::ClerkInfo {
                     version: num as i64,
                 };
                 (debug_name, info)
             } else {
-                let debug_name = format!("slicelet-{}", num);
+                let debug_name: String = format!("slicelet-{}", num);
                 let info = SubscriberInfo::SliceletInfo {
                     version: num as i64,
                     address: format!("10.0.0.{}:{}", num % 255, 8000 + (num % 1000)),

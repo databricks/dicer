@@ -24,9 +24,14 @@ class DicerTestEnvironmentSuite extends BaseDicerTestEnvironmentSuite {
   override def afterAll(): Unit = env.stop()
 }
 
+/**
+ * [[DicerTestEnvironment]] tests shared by the variant that instantiates the environment directly
+ * and the variant that gets it through a mixin.
+ *
+ * For the Dicer team - this code must not use any internal Dicer code or utilities so that
+ * customers can see how to use Dicer using only Dicer's public interfaces.
+ */
 abstract class BaseDicerTestEnvironmentSuite extends DatabricksTest with TestUtils.TestName {
-  // For the Dicer team - this code must not use any internal Dicer code or utilities so that
-  // customers can see how to use Dicer using only Dicer's public interfaces.
 
   /** The test environment used for all tests. */
   protected val env: DicerTestEnvironment

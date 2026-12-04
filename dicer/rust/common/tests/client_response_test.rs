@@ -1,21 +1,26 @@
 use rand::Rng;
+use tonic::Status;
 use caching_rust_util::unwrap_ref_or_default::UnwrapRefOrDefault;
 use dicer_common_proto_common_proto::dicer::sync_assignment_state_p::State;
 use dicer_common_proto_common_proto::dicer::{ClientResponseP, SyncAssignmentStateP};
+use dicer_common_test_proto_test_data_proto::dicer::test::client_response_test_data_p::{
+    InvalidClientResponseTestCaseP,
+    RoundTrippingTestCaseP,
+};
 use dicer_rust_common::{ClientResponse, DiffAssignment, SyncAssignmentState};
 use dicer_rust_testing::test_data::CLIENT_RESPONSE_TEST_DATA;
 
 #[test]
 fn test_invalid_client_response() {
     // Test plan: Verify that invalid client response protos result in parsing errors.
-    let test_cases = &CLIENT_RESPONSE_TEST_DATA.invalid_cases;
+    let test_cases: &Vec<InvalidClientResponseTestCaseP> = &CLIENT_RESPONSE_TEST_DATA.invalid_cases;
 
     for test_case in test_cases {
-        let test_name = test_case
+        let test_name: &String = test_case
             .case_name
             .as_ref()
             .expect("expect a name for each test case");
-        let expected_error_msg = test_case
+        let expected_error_msg: &String = test_case
             .expected_error_message
             .as_ref()
             .expect("expect a non-empty error message");
@@ -27,7 +32,7 @@ fn test_invalid_client_response() {
                 panic!("Expected test case '{}' to fail, but it succeeded.", test_name);
             }
             Err(error) => {
-                let error_message = error.to_string();
+                let error_message: String = error.to_string();
                 assert!(
                     error_message.contains(expected_error_msg),
                     "Test case '{}' expected error message '{}', but got: '{}'",
@@ -43,10 +48,10 @@ fn test_invalid_client_response() {
 #[test]
 fn test_client_response_roundtripping() {
     // Test plan: Ensure that the client response class and the proto roundtrip for valid objects.
-    let test_cases = &CLIENT_RESPONSE_TEST_DATA.round_tripping_cases;
+    let test_cases: &Vec<RoundTrippingTestCaseP> = &CLIENT_RESPONSE_TEST_DATA.round_tripping_cases;
 
     for test_case in test_cases {
-        let test_name = test_case
+        let test_name: &String = test_case
             .case_name
             .as_ref()
             .expect("expect a name for each test case");
@@ -79,8 +84,8 @@ fn test_client_response_parses_known_serialized_assignment() {
         .round_tripping_cases
         .iter()
         .filter_map(|tc| {
-            let proto = tc.client_response.as_ref()?;
-            let state = proto.sync_assignment_state.as_ref()?.state.as_ref()?;
+            let proto: &ClientResponseP = tc.client_response.as_ref()?;
+            let state: &State = proto.sync_assignment_state.as_ref()?.state.as_ref()?;
             matches!(state, State::KnownAssignment(_)).then_some(proto)
         })
         .collect();
@@ -88,8 +93,8 @@ fn test_client_response_parses_known_serialized_assignment() {
         !assignment_cases.is_empty(),
         "Expected at least one roundtripping case with KnownAssignment"
     );
-    let idx = rand::rng().random_range(0..assignment_cases.len());
-    let response_proto = assignment_cases[idx];
+    let idx: usize = rand::rng().random_range(0..assignment_cases.len());
+    let response_proto: &ClientResponseP = assignment_cases[idx];
 
     // Extract the diff assignment from the client response and use it to build the serialized
     // proto representation.
@@ -99,7 +104,7 @@ fn test_client_response_parses_known_serialized_assignment() {
         SyncAssignmentState::KnownAssignment(diff) => diff.clone(),
         _ => unreachable!("We only pick cases with KnownAssignment"),
     };
-    let (_structured, serialized_sync_state_p) =
+    let (_structured, serialized_sync_state_p): (SyncAssignmentStateP, SyncAssignmentStateP) =
         SyncAssignmentState::known_assignment_to_cached_protos(diff_assignment);
 
     // Clone the response and swap in the serialized variant.
@@ -131,7 +136,7 @@ fn test_client_response_rejects_malformed_serialized_assignment() {
 
     let result = ClientResponse::from_proto(&client_response_proto);
     assert!(result.is_err(), "Expected parsing to fail for malformed KnownSerializedAssignment");
-    let error = result.unwrap_err();
+    let error: Status = result.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
     assert!(error
         .message()

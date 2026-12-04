@@ -119,19 +119,28 @@ class InternalDicerTestEnvironment private (
       featureRolloutFlagOpt: Option[DicerClientFeatureRolloutFlag] = None,
       enableRateLimitingOverrideOpt: Option[Boolean] = Some(false)
   ): Clerk[ResourceAddress] = withLock(lock) {
-    val target: Target = slicelet.impl.target
-    val clerkConf: ClerkConf =
-      TestClientUtils
-        .createTestClerkConf(
-          slicelet.impl.forTest.sliceletPort,
-          tlsFilePathsOpt,
-          featureRolloutFlagOpt,
-          enableRateLimitingOverrideOpt
-        )
-    val clerk: Clerk[ResourceAddress] = TestClientUtils.createClerk(target, clerkConf)
-    val clerks = clerkMap.getOrElseUpdate(target, new ArrayBuffer[Clerk[ResourceAddress]])
-    clerks.append(clerk)
-    clerk
+    createClerkInternal(
+      slicelet.impl.target,
+      slicelet.impl.forTest.sliceletPort,
+      featureRolloutFlagOpt,
+      enableRateLimitingOverrideOpt
+    )
+  }
+
+  /**
+   * REQUIRES: A Slicelet listening at `localhost:$sliceletPort`.
+   *
+   * Like `createClerk(slicelet, featureRolloutFlagOpt, enableRateLimitingOverrideOpt)`, but the
+   * Clerk watches the Slicelet on `localhost:$sliceletPort` for `target`. This allows the Clerk to
+   * watch Slicelets that this environment did not create, such as a Rust Slicelet.
+   */
+  def createClerk(target: Target, sliceletPort: Int): Clerk[ResourceAddress] = withLock(lock) {
+    createClerkInternal(
+      target,
+      sliceletPort,
+      featureRolloutFlagOpt = None,
+      enableRateLimitingOverrideOpt = Some(false)
+    )
   }
 
   /**
@@ -235,22 +244,31 @@ class InternalDicerTestEnvironment private (
    * Stops and clears all the test Assigners, Slicelets, and Clerks within this test environment;
    * clears the data in dockerized etcd if defined.
    */
-  def clear(): Unit = withLock(lock) {
-    for (clerk: Clerk[ResourceAddress] <- clerkMap.values.flatten) {
+  def clear(): Unit = {
+    // Detach the components under the lock but stop them and reset etcd outside it, so the lock
+    // is not held across shutdown and etcd I/O.
+    val (clerks, slicelets, assigners): (
+        Vector[Clerk[ResourceAddress]],
+        Vector[Slicelet],
+        Vector[TestAssigner]) = withLock(lock) {
+      val clerks: Vector[Clerk[ResourceAddress]] = clerkMap.values.flatten.toVector
+      clerkMap.clear()
+      val slicelets: Vector[Slicelet] = sliceletMap.values.flatten.toVector
+      sliceletMap.clear()
+      val assigners: Vector[TestAssigner] = assignerWithConfs.map(_.assigner).toVector
+      assignerWithConfs.clear()
+      (clerks, slicelets, assigners)
+    }
+
+    for (clerk: Clerk[ResourceAddress] <- clerks) {
       clerk.forTest.stop()
     }
-    clerkMap.clear()
-
-    for (slicelet: Slicelet <- sliceletMap.values.flatten) {
+    for (slicelet: Slicelet <- slicelets) {
       slicelet.forTest.stop()
     }
-    sliceletMap.clear()
-
-    for (assignerWithConf: AssignerWithConf <- assignerWithConfs) {
-      assignerWithConf.assigner.stop(InterposingEtcdPreferredAssignerDriver.ShutdownOption.ABRUPT)
+    for (assigner: TestAssigner <- assigners) {
+      assigner.stop(InterposingEtcdPreferredAssignerDriver.ShutdownOption.ABRUPT)
     }
-    assignerWithConfs.clear()
-
     for (dockerizedEtcd: EtcdTestEnvironment <- dockerizedEtcdOpt) {
       dockerizedEtcd.deleteAll()
       dockerizedEtcd.initializeStore(Assigner.getPreferredAssignerEtcdNamespace(assignerConf))
@@ -261,7 +279,7 @@ class InternalDicerTestEnvironment private (
    * Stops the test environment, including all the test Assigners, Slicelets, and Clerks, and
    * waits until it is fully shut down.
    */
-  def stop(): Unit = withLock(lock) {
+  def stop(): Unit = {
     clear()
     for (dockerizedEtcd: EtcdTestEnvironment <- dockerizedEtcdOpt) {
       dockerizedEtcd.close()
@@ -409,6 +427,9 @@ class InternalDicerTestEnvironment private (
         assignerClusterUri,
         dPageNamespaceOpt = dPageNamespaceOpt
       )
+    // Acquire the lock only after starting the Assigner so the lock is not held across server
+    // startup I/O. Startup reads only immutable constructor fields, so no guarded state is touched
+    // before this point.
     withLock(lock) {
       assignerWithConfs.append(AssignerWithConf(newTestAssigner, config))
       (newTestAssigner, assignerWithConfs.length - 1)
@@ -523,11 +544,13 @@ class InternalDicerTestEnvironment private (
   }
 
   /**
+   * PRECONDITION: `lock` is held by the current thread.
    * REQUIRES: There is exactly one test Assigner.
    *
    * Returns the sole test Assigner in the test environment.
    */
-  private def testAssignerInternal: TestAssigner = withLock(lock) {
+  private def testAssignerInternal: TestAssigner = {
+    iassert(lock.isHeldByCurrentThread, "lock must be held")
     assert(
       assignerWithConfs.length == 1,
       "testAssigner can only be used if there is exactly one assigner."
@@ -546,6 +569,30 @@ class InternalDicerTestEnvironment private (
         dockerizedEtcdOpt
       )
     )
+
+  /**
+   * Creates a Clerk for `target` that watches the Slicelet on `localhost:$sliceletPort`, and
+   * records it so that [[clear]] stops it. See [[createClerk]] for the other parameters.
+   *
+   * PRECONDITION: [[lock]] must be held by the current thread.
+   */
+  private def createClerkInternal(
+      target: Target,
+      sliceletPort: Int,
+      featureRolloutFlagOpt: Option[DicerClientFeatureRolloutFlag],
+      enableRateLimitingOverrideOpt: Option[Boolean]): Clerk[ResourceAddress] = {
+    iassert(lock.isHeldByCurrentThread, "lock must be held")
+    val clerkConf: ClerkConf = TestClientUtils.createTestClerkConf(
+      sliceletPort,
+      tlsFilePathsOpt,
+      featureRolloutFlagOpt,
+      enableRateLimitingOverrideOpt
+    )
+    val clerk: Clerk[ResourceAddress] = TestClientUtils.createClerk(target, clerkConf)
+    val clerks = clerkMap.getOrElseUpdate(target, new ArrayBuffer[Clerk[ResourceAddress]])
+    clerks.append(clerk)
+    clerk
+  }
 
   /** See [[InternalDicerTestEnvironment.restartAssigner]]. */
   private def restartAssignerInternal(index: Int, newConfig: TestAssigner.Config): Unit = {
@@ -597,7 +644,7 @@ object InternalDicerTestEnvironment {
    * are re-polled and observed by Slicelets promptly, rather than after the multi-second
    * production default.
    */
-  private val TEST_PSM_POLL_INTERVAL_MS = 50L
+  private val TEST_PROBE_STATUS_MANAGER_POLL_INTERVAL_MS = 50L
 
   /**
    * Test-only wrapper that makes [[getClusterScoped]] return a default config for targets absent
@@ -672,14 +719,16 @@ object InternalDicerTestEnvironment {
    * @param dPageNamespaceOpt When specified, this namespace is used for DPage registration.
    *                          Each assigner instance uses this to register under a unique DAction
    *                          name. When None, each assigner's UUID is used as the namespace.
-   * @param readinessSourceOpt The process-wide readiness source to register when starting PSM.
-   *                           If absent, preserves an existing source, or defaults to always-OK
-   *                           if PSM is not started. Tests that need readiness transitions must
-   *                           supply and control this source. Creation never waits for readiness.
+   * @param readinessSourceOpt The process-wide readiness source to register when starting
+   *                           ProbeStatusManager. If absent, preserves an existing source, or
+   *                           defaults to always-OK if ProbeStatusManager is not started. Tests
+   *                           that need readiness transitions must supply and control this source.
+   *                           Creation never waits for readiness.
    *
-   * PRECONDITION: If `readinessSourceOpt` is supplied, PSM must not already be started.
-   * PRECONDITION: PSM is not concurrently started or reset while this method executes, and is not
-   *               reset while an environment is in use.
+   * PRECONDITION: If `readinessSourceOpt` is supplied, ProbeStatusManager must not already be
+   *               started.
+   * PRECONDITION: ProbeStatusManager is not concurrently started or reset while this method
+   *               executes, and is not reset while an environment is in use.
    */
   def create(
       config: TestAssigner.Config = TestAssigner.Config.create(),
@@ -704,12 +753,15 @@ object InternalDicerTestEnvironment {
     // Standalone tests default to ready so Slicelets can receive assignments without requiring
     // a service to drive readiness.
     if (ProbeStatusManager.isStarted) {
-      iassert(readinessSourceOpt.isEmpty, "Cannot replace an existing PSM readiness source")
+      iassert(
+        readinessSourceOpt.isEmpty,
+        "Cannot replace an existing ProbeStatusManager readiness source"
+      )
     } else {
       val alwaysOk: ProbeStatusSource = new ProbeStatusSource {
         override def getStatus: ProbeStatus = ProbeStatuses.ok("dicer-test")
       }
-      ProbeStatusManager.withPollIntervalMsForTesting(TEST_PSM_POLL_INTERVAL_MS) {
+      ProbeStatusManager.withPollIntervalMsForTesting(TEST_PROBE_STATUS_MANAGER_POLL_INTERVAL_MS) {
         ProbeStatusManager.start(
           startup = alwaysOk,
           readiness = readinessSourceOpt.getOrElse(alwaysOk),
@@ -771,8 +823,6 @@ object InternalDicerTestEnvironment {
   )
 
   /**
-   * REQUIRES: No assignments can reference the same key or overlapping keys.
-   *
    * Completes the input sorted [[ProposedSliceAssignment]]s. Any keys that have
    * not been added will be assigned to http://192.0.2.0:8080, which is a black hole
    * (documentation only) address.
@@ -780,6 +830,7 @@ object InternalDicerTestEnvironment {
    * Unit tests in DicerTestEnvironmentSuite.
    * Tested via DicerTestEnvironment.TestAssignment.build().
    */
+  @throws[IllegalArgumentException]("if any slice assignments reference overlapping keys")
   private[dicer] def sliceAssigmentsToSliceMap(
       sliceAssignments: Seq[ProposedSliceAssignment]
   ): SliceMap[ProposedSliceAssignment] = {

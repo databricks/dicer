@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use caching_rust_util_testing::test_utils::check_rel_ops;
 use dicer_rust_external_types::{
     HighSliceKey,
@@ -9,7 +11,16 @@ use dicer_rust_external_types::{
     SliceKeySegmentedFingerprintBuilder,
 };
 use dicer_rust_testing::data_helpers::check_equality;
-use dicer_rust_testing::test_data::SLICE_KEY_TEST_DATA;
+use dicer_rust_testing::test_data::slice_key_segmented_fingerprint_builder_test_data_p::{
+    operation_p::Operation as SegmentedBuilderOperation,
+    OperationP,
+    TestCaseP,
+};
+use dicer_rust_testing::test_data::slice_key_test_data_p::farmhash_builder_test_case_p::builder_operation_p::Operation;
+use dicer_rust_testing::test_data::{
+    SLICE_KEY_SEGMENTED_FINGERPRINT_BUILDER_TEST_DATA,
+    SLICE_KEY_TEST_DATA,
+};
 use dicer_rust_testing::test_slice_utils::{
     high_slice_key_from_proto,
     identity_bytes,
@@ -24,6 +35,95 @@ fn ordered_high_slice_keys() -> Vec<HighSliceKey> {
         .iter()
         .map(high_slice_key_from_proto)
         .collect()
+}
+
+/// Returns `builder` with the put operations applied to its open segment, in order.
+///
+/// PRECONDITION: Each operation is set and is a put operation.
+fn apply_put_operations<const N: usize>(
+    mut builder: SliceKeySegmentedFingerprintBuilder<N>,
+    operations: &[OperationP],
+) -> SliceKeySegmentedFingerprintBuilder<N> {
+    for operation in operations {
+        builder = match operation.operation.as_ref().expect("operation must be set") {
+            SegmentedBuilderOperation::PutLong(value) => builder.put_long(*value),
+            SegmentedBuilderOperation::PutString(value) => builder.put_string(value),
+            SegmentedBuilderOperation::PutBytes(value) => builder.put_bytes(value),
+            SegmentedBuilderOperation::NextFingerprint(_) => {
+                panic!("segment operations must not contain next_fingerprint")
+            }
+        };
+    }
+    builder
+}
+
+/// Builds a key by applying `operations` in order to a new segmented fingerprint builder.
+///
+/// PRECONDITION: Each operation is set.
+/// PRECONDITION: `operations` contains at most seven `next_fingerprint` operations.
+fn build_segmented_key(operations: &[OperationP]) -> SliceKey {
+    let mut operations_by_segment: VecDeque<&[OperationP]> = operations
+        .split(|operation| {
+            matches!(operation.operation, Some(SegmentedBuilderOperation::NextFingerprint(_)))
+        })
+        .collect();
+    assert!(operations_by_segment.len() <= 8, "at most eight segments are supported");
+
+    // Each next_fingerprint call changes the builder's type, so these stages cannot be a loop.
+    let builder: SliceKeySegmentedFingerprintBuilder<1> = apply_put_operations(
+        SliceKey::fingerprint_builder(),
+        operations_by_segment.pop_front().unwrap(),
+    );
+    if operations_by_segment.is_empty() {
+        return builder.build();
+    }
+    let builder: SliceKeySegmentedFingerprintBuilder<2> = apply_put_operations(
+        builder.next_fingerprint(),
+        operations_by_segment.pop_front().unwrap(),
+    );
+    if operations_by_segment.is_empty() {
+        return builder.build();
+    }
+    let builder: SliceKeySegmentedFingerprintBuilder<3> = apply_put_operations(
+        builder.next_fingerprint(),
+        operations_by_segment.pop_front().unwrap(),
+    );
+    if operations_by_segment.is_empty() {
+        return builder.build();
+    }
+    let builder: SliceKeySegmentedFingerprintBuilder<4> = apply_put_operations(
+        builder.next_fingerprint(),
+        operations_by_segment.pop_front().unwrap(),
+    );
+    if operations_by_segment.is_empty() {
+        return builder.build();
+    }
+    let builder: SliceKeySegmentedFingerprintBuilder<5> = apply_put_operations(
+        builder.next_fingerprint(),
+        operations_by_segment.pop_front().unwrap(),
+    );
+    if operations_by_segment.is_empty() {
+        return builder.build();
+    }
+    let builder: SliceKeySegmentedFingerprintBuilder<6> = apply_put_operations(
+        builder.next_fingerprint(),
+        operations_by_segment.pop_front().unwrap(),
+    );
+    if operations_by_segment.is_empty() {
+        return builder.build();
+    }
+    let builder: SliceKeySegmentedFingerprintBuilder<7> = apply_put_operations(
+        builder.next_fingerprint(),
+        operations_by_segment.pop_front().unwrap(),
+    );
+    if operations_by_segment.is_empty() {
+        return builder.build();
+    }
+    let builder: SliceKeySegmentedFingerprintBuilder<8> = apply_put_operations(
+        builder.next_fingerprint(),
+        operations_by_segment.pop_front().unwrap(),
+    );
+    builder.build()
 }
 
 #[test]
@@ -141,8 +241,6 @@ fn test_fingerprint_builder() {
     // Test plan: Verify that the farmhash fingerprint64 builder produces the expected results
     // using test cases from shared proto test data.
 
-    use dicer_rust_testing::test_data::slice_key_test_data_p::farmhash_builder_test_case_p::builder_operation_p::Operation;
-
     for test_case in &SLICE_KEY_TEST_DATA.farmhash_builder_test_cases {
         let description: &str = test_case.description.as_ref().unwrap();
         let expected_raw_bytes: Vec<u8> = test_case
@@ -183,86 +281,31 @@ fn test_fingerprint_builder() {
 }
 
 #[test]
-fn test_segment_builder_multiple_segments() {
-    // Test plan: Verify that a SliceKeySegmentedFingerprintBuilder with `next_fingerprint` calls
-    // produces the concatenation of the fingerprints of each segment, in order. Do this by building
-    // a three-segment key and comparing it against the concatenated raw bytes of single-segment
-    // keys built from the same key parts.
-    let segment1: SliceKey = SliceKey::fingerprint_builder()
-        .put_bytes(b"Balin")
-        .put_long(42)
-        .build();
-    let segment2: SliceKey = SliceKey::fingerprint_builder().put_string("Dwalin").build();
-    let segment3: SliceKey = SliceKey::fingerprint_builder()
-        .put_long(-7)
-        .put_string("Fili")
-        .build();
+fn test_segmented_builder_golden_bytes() {
+    // Test plan: Verify that the builder produces the expected key bytes for each test case. Verify
+    // this by applying the operations in order to a new builder and comparing the complete key
+    // with the expected bytes, including fingerprints for empty segments.
 
-    let key: SliceKey = SliceKey::fingerprint_builder()
-        .put_bytes(b"Balin")
-        .put_long(42)
-        .next_fingerprint()
-        .put_string("Dwalin")
-        .next_fingerprint()
-        .put_long(-7)
-        .put_string("Fili")
-        .build();
-
-    let expected_raw_bytes: Vec<u8> = [segment1, segment2, segment3]
-        .iter()
-        .flat_map(|segment: &SliceKey| segment.to_raw_bytes().to_vec())
-        .collect();
-    assert_eq!(key.to_raw_bytes(), expected_raw_bytes.as_slice());
-    assert_eq!(key.to_raw_bytes().len(), 24);
+    let test_cases: &[TestCaseP] = &SLICE_KEY_SEGMENTED_FINGERPRINT_BUILDER_TEST_DATA.test_cases;
+    assert!(!test_cases.is_empty(), "Segmented builder golden test data must not be empty");
+    for test_case in test_cases {
+        let key: SliceKey = build_segmented_key(&test_case.operations);
+        let expected_raw_bytes: Vec<u8> = test_case
+            .expected_raw_bytes
+            .iter()
+            .map(|&byte| byte as u8)
+            .collect();
+        assert_eq!(
+            key.to_raw_bytes(),
+            expected_raw_bytes.as_slice(),
+            "{}",
+            test_case.description()
+        );
+    }
 }
 
-#[test]
-fn test_segment_builder_segment_boundaries_affect_key() {
-    // Test plan: Verify that the same key parts split differently across segments produce different
-    // SliceKeys. Do this by building keys from an identical sequence of key parts with boundaries
-    // in different positions, and verifying that the resulting SliceKeys are different.
-    let unsplit: SliceKey = SliceKey::fingerprint_builder()
-        .put_string("Kili")
-        .put_string("Oin")
-        .build();
-    let split_after_kili: SliceKey = SliceKey::fingerprint_builder()
-        .put_string("Kili")
-        .next_fingerprint()
-        .put_string("Oin")
-        .build();
-    let split_after_ki: SliceKey = SliceKey::fingerprint_builder()
-        .put_string("Ki")
-        .next_fingerprint()
-        .put_string("liOin")
-        .build();
-
-    assert_ne!(unsplit, split_after_kili);
-    assert_ne!(split_after_kili, split_after_ki);
-}
-
-#[test]
-fn test_segment_builder_empty_segments() {
-    // Test plan: Verify that `next_fingerprint` closes the current segment and appends a new
-    // fingerprint value to the SliceKey even if no bytes were put for the current segment.
-    let test_key: SliceKey = SliceKey::fingerprint_builder()
-        .put_string("Gloin")
-        .next_fingerprint()
-        // Closes an empty segment.
-        .next_fingerprint()
-        .put_string("Gloin")
-        .build();
-
-    let key_from_empty: SliceKey = SliceKey::fingerprint_builder().build();
-    let key_from_gloin: SliceKey = SliceKey::fingerprint_builder().put_string("Gloin").build();
-    let expected_raw_bytes: Vec<u8> = [
-        key_from_gloin.to_raw_bytes(),
-        key_from_empty.to_raw_bytes(),
-        key_from_gloin.to_raw_bytes(),
-    ]
-    .concat();
-    assert_eq!(test_key.to_raw_bytes(), expected_raw_bytes.as_slice());
-}
-
+// Not in the shared test data because it checks the builder's `N` type parameter, which has no
+// Scala equivalent.
 #[test]
 fn test_segment_builder_builds_exactly_n_segments() {
     // Test plan: Verify that a SliceKeySegmentedFingerprintBuilder<N> builds a SliceKey with

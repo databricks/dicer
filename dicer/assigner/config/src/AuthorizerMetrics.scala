@@ -32,19 +32,19 @@ object AuthorizerMetrics {
      */
     case object INVALID_TARGET_SLICELET_NO_HEADERS extends WatchError
 
-    /**
-     * The target was invalid because the client is a Slicelet and the Assigner was configured to
-     * validate the request with App Identifier headers, but the App Name header did not
-     * match the target name.
-     */
-    case object INVALID_TARGET_SLICELET_NAME_MISMATCH extends WatchError
+    /** The request supplied only one of the two App Identifier headers. */
+    case object INVALID_TARGET_INCOMPLETE_IDENTITY_HEADERS extends WatchError
 
     /**
-     * The target was invalid because the client is a Slicelet and the Assigner was configured to
-     * validate the request with App Identifier headers, but the App Instance ID header
-     * did not match the target instance ID.
+     * The target was invalid because the App Name header did not match the target name.
      */
-    case object INVALID_TARGET_SLICELET_INSTANCE_ID_MISMATCH extends WatchError
+    case object INVALID_TARGET_APP_NAME_MISMATCH extends WatchError
+
+    /**
+     * The target was invalid because the App Instance ID header did not match the target instance
+     * ID.
+     */
+    case object INVALID_TARGET_APP_INSTANCE_ID_MISMATCH extends WatchError
 
     /**
      * The target was invalid because the client is a Clerk with App Identifier headers
@@ -55,9 +55,9 @@ object AuthorizerMetrics {
 
     /**
      * The target was invalid because the configured [[Authorizer]] rejected a watch request whose
-     * App Name did not match the target name.
+     * App Name header matched neither the target name nor the configured app name.
      */
-    case object INVALID_TARGET_SLICELET_UNAUTHORIZED extends WatchError
+    case object INVALID_TARGET_APP_NAME_UNAUTHORIZED extends WatchError
   }
 
   private val numTargetWatchErrors: Counter = Counter

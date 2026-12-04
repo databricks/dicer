@@ -74,9 +74,17 @@ use_repo(
     scala_deps,
     "com_google_protobuf_protobuf_java",
     "scala_proto_rules_grpc_api",
+    "scala_proto_rules_grpc_context",
+    "scala_proto_rules_grpc_core",
     "scala_proto_rules_grpc_netty",
+    "scala_proto_rules_grpc_protobuf",
+    "scala_proto_rules_grpc_protobuf_lite",
     "scala_proto_rules_grpc_stub",
+    "scala_proto_rules_grpc_util",
     "scala_proto_rules_netty_handler",
+    "scala_proto_rules_opencensus_api",
+    "scala_proto_rules_opencensus_contrib_grpc_metrics",
+    "scala_proto_rules_proto_google_common_protos",
     "scala_proto_rules_scalapb_runtime",
 )
 
@@ -161,13 +169,18 @@ maven.install(
         "io.etcd:jetcd-core:0.8.2",
         "io.etcd:jetcd-grpc:0.8.2",
 
+        # jetcd needs these, and rules_scala has no jar for them. Keep them at the rules_scala gRPC
+        # and protobuf versions.
+        "com.google.protobuf:protobuf-java-util:4.30.2",
+        "io.grpc:grpc-grpclb:1.72.0",
+
         # Java test utilities
         "org.assertj:assertj-core:3.24.2",
 
-        # OpenCensus ZPages (used for observability and debugging)
+        # OpenCensus ZPages (used for observability and debugging). rules_scala gives the other
+        # OpenCensus jars, so keep ZPages at the rules_scala OpenCensus version.
         "com.lihaoyi:scalatags_2.12:0.13.1",
-        "io.opencensus:opencensus-contrib-grpc-metrics:0.31.1",
-        "io.opencensus:opencensus-contrib-zpages:0.31.1",
+        "io.opencensus:opencensus-contrib-zpages:0.22.1",
     ],
     # Fail to build if the artifacts list above is updated without updating the lockfile.
     fail_if_repin_required = True,
@@ -181,6 +194,69 @@ maven.install(
     # the latest version, which can cause incompatibilities with components that depend on
     # specific library versions (e.g., Guava for Dicer).
     version_conflict_policy = "pinned",
+)
+
+# Maven libraries such as jetcd, the Kubernetes client, and OpenCensus ZPages depend on gRPC,
+# protobuf, and OpenCensus. Point those dependencies at the rules_scala jars, so that the build uses
+# one version of each library.
+maven.override(
+    coordinates = "com.google.api.grpc:proto-google-common-protos",
+    target = "@scala_proto_rules_proto_google_common_protos",
+)
+
+maven.override(
+    coordinates = "com.google.protobuf:protobuf-java",
+    target = "@com_google_protobuf_protobuf_java",
+)
+
+maven.override(
+    coordinates = "io.grpc:grpc-api",
+    target = "@scala_proto_rules_grpc_api",
+)
+
+maven.override(
+    coordinates = "io.grpc:grpc-context",
+    target = "@scala_proto_rules_grpc_context",
+)
+
+maven.override(
+    coordinates = "io.grpc:grpc-core",
+    target = "@scala_proto_rules_grpc_core",
+)
+
+maven.override(
+    coordinates = "io.grpc:grpc-netty",
+    target = "@scala_proto_rules_grpc_netty",
+)
+
+maven.override(
+    coordinates = "io.grpc:grpc-protobuf",
+    target = "@scala_proto_rules_grpc_protobuf",
+)
+
+maven.override(
+    coordinates = "io.grpc:grpc-protobuf-lite",
+    target = "@scala_proto_rules_grpc_protobuf_lite",
+)
+
+maven.override(
+    coordinates = "io.grpc:grpc-stub",
+    target = "@scala_proto_rules_grpc_stub",
+)
+
+maven.override(
+    coordinates = "io.grpc:grpc-util",
+    target = "@scala_proto_rules_grpc_util",
+)
+
+maven.override(
+    coordinates = "io.opencensus:opencensus-api",
+    target = "@scala_proto_rules_opencensus_api",
+)
+
+maven.override(
+    coordinates = "io.opencensus:opencensus-contrib-grpc-metrics",
+    target = "@scala_proto_rules_opencensus_contrib_grpc_metrics",
 )
 
 # Reexport `contrib_rules_jvm_deps` from `contrib_rules_jvm`, so that we use the same version of

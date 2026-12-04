@@ -245,33 +245,6 @@ impl Assignment {
         resources
     }
 
-    /// Returns whether `lookup_resource` is considered to be assigned a slice given the slice's
-    /// currently assigned resources (see `is_resource_assignment_compatible` for how resources
-    /// are matched).
-    fn is_resource_assigned(
-        &self,
-        assigned_resources: &HashSet<Arc<Squid>>,
-        lookup_resource: &Squid,
-    ) -> bool {
-        assigned_resources
-            .iter()
-            .any(|assigned_resource: &Arc<Squid>| {
-                self.is_resource_assignment_compatible(assigned_resource, lookup_resource)
-            })
-    }
-
-    /// Determines whether `lookup_resource` is considered equivalent to `assigned_resource` for an
-    /// assignment lookup. Only the resource address is compared, not the full SQUID, so that
-    /// resource restarts (which change the SQUID but not the address) do not invalidate assignments
-    /// -- keeping the Assigner's availability less critical to the sharded service's availability.
-    fn is_resource_assignment_compatible(
-        &self,
-        assigned_resource: &Squid,
-        lookup_resource: &Squid,
-    ) -> bool {
-        assigned_resource.resource_address() == lookup_resource.resource_address()
-    }
-
     /// Creates a diff including only Slices that have changed since `diff_generation`. The diff is
     /// full (i.e., contains all Slice assignments) in several cases:
     ///
@@ -337,7 +310,7 @@ impl Assignment {
     /// Returns either the full assignment or an error if the diff cannot be used.
     pub fn from_diff(
         known_assignment_opt: Option<&Assignment>,
-        diff: DiffAssignment,
+        diff: &DiffAssignment,
     ) -> Result<Assignment, Status> {
         if let Some(known_assignment) = known_assignment_opt {
             #[allow(clippy::comparison_chain)] // Basic comparison operators are more readable here.
@@ -350,14 +323,7 @@ impl Assignment {
             }
         }
 
-        // Capture the fields from the diff before we consume the diff to get its slice map by
-        // value.
-        let is_frozen: bool = diff.is_frozen();
-        let generation: Generation = diff.generation();
-        let assigner_service_info_opt: Option<AssignerServiceInfo> =
-            diff.assigner_service_info_opt().cloned();
-
-        let slice_map: SliceMap<InternalSliceAssignment> = match diff.into_slice_map() {
+        let slice_map: SliceMap<InternalSliceAssignment> = match diff.slice_map() {
             DiffAssignmentSliceMap::Partial {
                 diff_generation,
                 slice_map,
@@ -366,19 +332,46 @@ impl Assignment {
                     // We can't create an assignment from a diff when there is no known assignment.
                     Status::invalid_argument("Can't use diff because there is no known assignment")
                 })?;
-                full_slice_map_from_partial_diff(known_assignment, diff_generation, slice_map)?
+                full_slice_map_from_partial_diff(known_assignment, *diff_generation, slice_map)?
             }
 
             // If we have a full assignment, pass it through.
-            DiffAssignmentSliceMap::Full(slice_map) => slice_map,
+            DiffAssignmentSliceMap::Full(slice_map) => slice_map.clone(),
         };
 
         Ok(Assignment {
-            is_frozen,
-            generation,
+            is_frozen: diff.is_frozen(),
+            generation: diff.generation(),
             slice_map,
-            assigner_service_info_opt,
+            assigner_service_info_opt: diff.assigner_service_info_opt().cloned(),
         })
+    }
+
+    /// Returns whether `lookup_resource` is considered to be assigned a slice given the slice's
+    /// currently assigned resources (see `is_resource_assignment_compatible` for how resources
+    /// are matched).
+    fn is_resource_assigned(
+        &self,
+        assigned_resources: &HashSet<Arc<Squid>>,
+        lookup_resource: &Squid,
+    ) -> bool {
+        assigned_resources
+            .iter()
+            .any(|assigned_resource: &Arc<Squid>| {
+                self.is_resource_assignment_compatible(assigned_resource, lookup_resource)
+            })
+    }
+
+    /// Determines whether `lookup_resource` is considered equivalent to `assigned_resource` for an
+    /// assignment lookup. Only the resource address is compared, not the full SQUID, so that
+    /// resource restarts (which change the SQUID but not the address) do not invalidate assignments
+    /// -- keeping the Assigner's availability less critical to the sharded service's availability.
+    fn is_resource_assignment_compatible(
+        &self,
+        assigned_resource: &Squid,
+        lookup_resource: &Squid,
+    ) -> bool {
+        assigned_resource.resource_address() == lookup_resource.resource_address()
     }
 }
 
@@ -389,7 +382,7 @@ impl Assignment {
 fn full_slice_map_from_partial_diff(
     known_assignment: &Assignment,
     diff_generation: Generation,
-    diff_slice_map: SliceMap<Option<InternalSliceAssignment>>,
+    diff_slice_map: &SliceMap<Option<InternalSliceAssignment>>,
 ) -> Result<SliceMap<InternalSliceAssignment>, Status> {
     if known_assignment.generation < diff_generation {
         // We don't have enough information to decode the assignment.
@@ -400,7 +393,7 @@ fn full_slice_map_from_partial_diff(
     type IntersectionSliceMap<'a> =
         SliceMap<IntersectionEntry<'a, InternalSliceAssignment, Option<InternalSliceAssignment>>>;
     let intersected: IntersectionSliceMap =
-        SliceMap::intersect(&known_assignment.slice_map, &diff_slice_map);
+        SliceMap::intersect(&known_assignment.slice_map, diff_slice_map);
 
     let mut new_slice_map_builder: SliceMapBuilder<InternalSliceAssignment> = SliceMap::builder();
     for entry in &intersected {
@@ -777,28 +770,6 @@ impl InternalSliceAssignment {
         Ok(())
     }
 
-    /// Validates the generation number requirements for this slice assignment in the context of an
-    /// assignment with the given generation.
-    fn check_assignment_generation(&self, assignment_generation: Generation) -> Result<(), Status> {
-        if self.generation.incarnation() != assignment_generation.incarnation() {
-            return Err(Status::invalid_argument(format!(
-                "Slice generation {:?} must be in the same incarnation as the assignment \
-                 generation {:?}.",
-                self.generation, assignment_generation
-            )));
-        }
-
-        if self.generation > assignment_generation {
-            return Err(Status::invalid_argument(format!(
-                "Slice generation {:?} must be less than or equal to the assignment generation \
-                 {:?}.",
-                self.generation, assignment_generation
-            )));
-        }
-
-        Ok(())
-    }
-
     /// Parses the given slice assignment proto and returns the details of the slice assignment as
     /// well as the slice that it applies to.
     ///
@@ -846,6 +817,28 @@ impl InternalSliceAssignment {
                 .collect::<Result<_, _>>()?,
         )?;
         Ok((slice, slice_assignment))
+    }
+
+    /// Validates the generation number requirements for this slice assignment in the context of an
+    /// assignment with the given generation.
+    fn check_assignment_generation(&self, assignment_generation: Generation) -> Result<(), Status> {
+        if self.generation.incarnation() != assignment_generation.incarnation() {
+            return Err(Status::invalid_argument(format!(
+                "Slice generation {:?} must be in the same incarnation as the assignment \
+                 generation {:?}.",
+                self.generation, assignment_generation
+            )));
+        }
+
+        if self.generation > assignment_generation {
+            return Err(Status::invalid_argument(format!(
+                "Slice generation {:?} must be less than or equal to the assignment generation \
+                 {:?}.",
+                self.generation, assignment_generation
+            )));
+        }
+
+        Ok(())
     }
 }
 

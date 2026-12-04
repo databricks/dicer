@@ -436,6 +436,114 @@ class WatchCellSuite extends DatabricksTest {
    * Creates a [[WatchCell]] with the given name (for debugging) and new ExecutionContext. Returns
    * it along with a stream callback that can be used by a watcher for watching this cell.
    */
+  test("compute sets a value from the latest value") {
+    // Test plan: verify that `compute` passes the latest value to `f`, sets the value that `f`
+    // returns, notifies watchers, and returns the result of `f`. Call `compute` on an empty cell,
+    // then on a cell with a value.
+    val (cell, callback) = createCell("compute sets value")
+    cell.watch(callback)
+
+    val firstResult: Int = cell.compute { latestOpt: Option[String] =>
+      assert(latestOpt.isEmpty)
+      (Some("first"), 1)
+    }
+    assert(firstResult == 1)
+    callback.waitForPredicate(_ == "first", 0)
+
+    val secondResult: String = cell.compute { latestOpt: Option[String] =>
+      (Some(latestOpt.get + "-second"), "done")
+    }
+    assert(secondResult == "done")
+    callback.waitForPredicate(_ == "first-second", 1)
+    assert(cell.getLatestValueOpt.contains("first-second"))
+  }
+
+  test("compute that keeps the value does not notify watchers") {
+    // Test plan: verify that when `f` returns `None`, `compute` keeps the value and does not
+    // notify watchers. Set a value, call `compute` with `f` returning `None`, then set another
+    // value and check that the watcher saw only the two set values.
+    val (cell, callback) = createCell("compute keeps value")
+    cell.watch(callback)
+    cell.setValue("kept")
+    callback.waitForPredicate(_ == "kept", 0)
+
+    val result: Boolean = cell.compute { _: Option[String] =>
+      (None, true)
+    }
+    assert(result)
+    assert(cell.getLatestValueOpt.contains("kept"))
+
+    cell.setValue("next")
+    callback.waitForPredicate(_ == "next", 1)
+    assert(callback.numElements == 2)
+  }
+
+  test("compute that throws keeps the value") {
+    // Test plan: verify that when `f` throws, the exception propagates, the cell keeps its value,
+    // and the cell can still be updated afterwards (the lock was released).
+    val cell = new WatchValueCell[String]
+    cell.setValue("before")
+    assertThrow[IllegalStateException]("compute failure") {
+      cell.compute[Unit] { _: Option[String] =>
+        throw new IllegalStateException("compute failure")
+      }
+    }
+    assert(cell.getLatestValueOpt.contains("before"))
+    cell.setValue("after")
+    assert(cell.getLatestValueOpt.contains("after"))
+  }
+
+  test("compute after an error") {
+    // Test plan: verify that after an error, `compute` throws if `f` returns a new value, and
+    // returns the result if `f` keeps the value. The latest value is preserved in both cases.
+    val cell = new WatchCell[String]
+    cell.setValue("value")
+    cell.setErrorStatus(Status.ABORTED)
+    assertThrow[IllegalStateException]("Setting value when an error already exists") {
+      cell.compute { _: Option[String] =>
+        (Some("new"), ())
+      }
+    }
+    val result: Option[String] = cell.compute { latestOpt: Option[String] =>
+      (None, latestOpt)
+    }
+    assert(result.contains("value"))
+    assert(cell.getLatestValueOpt.contains("value"))
+  }
+
+  test("Concurrent compute calls lose no updates") {
+    // Test plan: run several threads that each increment the value with `compute`. Each increment
+    // reads the latest value and sets the next one. The final value must equal the total number
+    // of increments, which would fail if a read and the following write were not atomic.
+    val cell = new WatchValueCell[Int]
+    cell.setValue(0)
+    val numThreads: Int = 8
+    val incrementsPerThread: Int = 1000
+    val startLatch = new CountDownLatch(1)
+    val threads: Vector[Thread] = Vector.tabulate(numThreads) { threadIndex: Int =>
+      val thread = new Thread(
+        new Runnable {
+          override def run(): Unit = {
+            startLatch.await()
+            for (_ <- 0 until incrementsPerThread) {
+              cell.compute { latestOpt: Option[Int] =>
+                (Some(latestOpt.get + 1), ())
+              }
+            }
+          }
+        },
+        s"watch-cell-compute-$threadIndex"
+      )
+      thread.start()
+      thread
+    }
+    startLatch.countDown()
+    for (thread: Thread <- threads) {
+      thread.join()
+    }
+    assert(cell.getLatestValueOpt.contains(numThreads * incrementsPerThread))
+  }
+
   private def createCell(name: String): (WatchCell[String], LoggingStreamCallback[String]) = {
     val sec = SequentialExecutionContext.createWithDedicatedPool(
       name = "Context-" + name,

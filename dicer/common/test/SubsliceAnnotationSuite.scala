@@ -41,6 +41,9 @@ class SubsliceAnnotationSuite extends DatabricksTest {
     assertThrow[IllegalArgumentException]("Resource index 2 out of range.") {
       SubsliceAnnotation.fromProto(subsliceAnnotationP.withResourceId(2), resourceMap)
     }
+    assertThrow[IllegalArgumentException]("Unix time version must be non-negative") {
+      SubsliceAnnotation.fromProto(subsliceAnnotationP.withGenerationNumber(-1), resourceMap)
+    }
   }
 
   test("SubsliceAnnotation generationToTime") {

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use caching_rust_util::watch_cell::Versioned;
 use dicer_rust_common::{
     Assignment,
+    AssignmentBuilder,
     AssignmentCellValue,
     ClerkAssignment,
     ClerkAssignmentCellValue,
@@ -49,7 +50,7 @@ fn create_simple_test_assignment() -> Assignment {
 fn build_assignment(slices: Vec<(SliceKey, HighSliceKey, Vec<Arc<Squid>>)>) -> Assignment {
     let incarnation = Incarnation::new(2).unwrap();
     let generation = Generation::new(incarnation, UnixTimeVersion::from_unix_millis(100).unwrap());
-    let mut builder = new_builder(generation).unwrap();
+    let mut builder: AssignmentBuilder = new_builder(generation).unwrap();
     for (low_inclusive_key, high_exclusive_key, resources) in slices {
         builder = builder
             .add_slice_assignment(
@@ -107,7 +108,7 @@ fn test_slicelet_assignment_cell_value_default() {
 fn test_clerk_assignment_cell_value_with_assignment() {
     // Test plan: Verify the expected contents and routing metadata invariants of a
     // ClerkAssignmentCellValue with an assignment.
-    let assignment = create_simple_test_assignment();
+    let assignment: Assignment = create_simple_test_assignment();
     let cell_value = ClerkAssignmentCellValue::new(assignment.clone());
 
     // Should have an assignment
@@ -120,7 +121,7 @@ fn test_clerk_assignment_cell_value_with_assignment() {
     assert_eq!(cell_value.version(), assignment.generation());
 
     // The assignment should be the same
-    let stored_assignment = cell_value.assignment_opt().unwrap();
+    let stored_assignment: &Assignment = cell_value.assignment_opt().unwrap();
     assert_eq!(*stored_assignment, create_simple_test_assignment());
     cell_value.check_invariants_for_test().unwrap();
 }
@@ -154,8 +155,8 @@ fn test_slice_info_debug() {
 fn test_slicelet_assignment_cell_value_with_assignment() {
     // Test plan: create a SliceletAssignmentCellValue with a simple assignment and a Squid,
     // and verify the expected contents.
-    let assignment = create_simple_test_assignment();
-    let squid = test_squid(0);
+    let assignment: Assignment = create_simple_test_assignment();
+    let squid: Squid = test_squid(0);
     let cell_value = SliceletAssignmentCellValue::new(assignment.clone(), squid.clone());
     assert!(cell_value.assignment_opt().is_some());
     assert!(cell_value.assignment_and_squid_opt.is_some());
@@ -168,7 +169,7 @@ fn test_slicelet_assignment_cell_value_with_assignment() {
     assert_eq!(cell_value.version(), assignment.generation());
 
     // The assignment should be the same
-    let stored_assignment = cell_value.assignment_opt().unwrap();
+    let stored_assignment: &Assignment = cell_value.assignment_opt().unwrap();
     assert_eq!(*stored_assignment, assignment);
 }
 

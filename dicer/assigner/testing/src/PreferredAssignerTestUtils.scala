@@ -187,15 +187,20 @@ object PreferredAssignerTestUtils {
     }
   }
 
+  /**
+   * Returns a test Assigner config with the given preferred-assigner store incarnation and mode,
+   * plus `extraConfigEntries`, which override the base entries.
+   */
   def createAssignerConfig(
       preferredAssignerStoreIncarnation: Incarnation,
-      preferredAssignerEnabled: Boolean = true): TestAssigner.Config = {
+      preferredAssignerEnabled: Boolean = true,
+      extraConfigEntries: Seq[(String, Any)] = Seq.empty): TestAssigner.Config = {
     val baseConfigEntries: Seq[(String, Any)] = Seq(
-      "databricks.dicer.assigner.preferredAssigner.modeEnabled" -> preferredAssignerEnabled,
-      "databricks.dicer.assigner.preferredAssigner.storeIncarnation" ->
-      preferredAssignerStoreIncarnation.value,
-      "databricks.dicer.assigner.store.etcd.sslEnabled" -> false
-    )
+        "databricks.dicer.assigner.preferredAssigner.modeEnabled" -> preferredAssignerEnabled,
+        "databricks.dicer.assigner.preferredAssigner.storeIncarnation" ->
+        preferredAssignerStoreIncarnation.value,
+        "databricks.dicer.assigner.store.etcd.sslEnabled" -> false
+      ) ++ extraConfigEntries
     TestAssigner.Config.create(
       assignerConf = new DicerAssignerConf(Configs.parseMap(baseConfigEntries: _*))
     )

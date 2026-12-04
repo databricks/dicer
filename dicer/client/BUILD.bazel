@@ -237,7 +237,7 @@ scala_library(
         "@maven//:com_github_ben_manes_caffeine_caffeine",
         "@maven//:com_github_blemale_scaffeine_2_12",
         "@maven//:com_google_code_findbugs_jsr305",
-        "@maven//:io_grpc_grpc_api",
+        "@scala_proto_rules_grpc_api",
     ],
 )
 
@@ -271,6 +271,7 @@ scala_library(
         ":lookup",
         ":metrics",
         ":slicez",
+        ":watch",
         ":watch_address",
         "//caching/util:alert_owner_team",
         "//caching/util:assert_macros",
@@ -292,6 +293,7 @@ scala_library(
         "//dicer/external:target",
         "//dicer/friend:slice_map",
         "//dicer/friend:squid",
+        "//wrappers/conf:location",
         "//wrappers/instrumentation:scaffeine-cache-exporter",
         "//wrappers/logging",
         "//wrappers/rpc:rpc_context",
@@ -299,7 +301,7 @@ scala_library(
         "@maven//:com_github_ben_manes_caffeine_caffeine",
         "@maven//:com_github_blemale_scaffeine_2_12",
         "@maven//:com_google_code_findbugs_jsr305",
-        "@maven//:io_grpc_grpc_api",
+        "@scala_proto_rules_grpc_api",
     ],
 )
 
@@ -363,8 +365,8 @@ scala_library(
         "//wrappers/rpc:rpc_tls",
         "//wrappers/util:shutdown-hook-manager",
         "@maven//:com_google_code_findbugs_jsr305",
-        "@maven//:io_grpc_grpc_api",
         "@maven//:io_prometheus_simpleclient",
+        "@scala_proto_rules_grpc_api",
     ],
 )
 
@@ -402,8 +404,8 @@ scala_library(
         "//wrappers/rpc:rpc_context",
         "//wrappers/rpc:rpc_testing",
         "@maven//:com_typesafe_config",
-        "@maven//:io_grpc_grpc_api",
         "@maven//:io_prometheus_simpleclient",
+        "@scala_proto_rules_grpc_api",
     ],
 )
 
@@ -571,6 +573,7 @@ scala_test(
         ":slicez",
         ":test_client",
         ":testable_dicer_client_proto_logger_conf",
+        ":watch",
         ":watch_address",
         "//caching/util:assertion_waiter",
         "//caching/util:executor_util",
@@ -780,7 +783,6 @@ scala_library(
         "@maven//:com_google_guava_guava",
         "@maven//:com_typesafe_config",
         "@maven//:com_typesafe_scala_logging_scala_logging_2_12",
-        "@maven//:io_grpc_grpc_api",
         "@maven//:org_scala_lang_scala_reflect",
         "@scala_proto_rules_grpc_api",
         "@scala_proto_rules_grpc_netty",

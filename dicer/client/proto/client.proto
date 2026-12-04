@@ -1,0 +1,22 @@
+syntax = "proto2";
+
+package dicer;
+
+import "dicer/friend/proto/friend.proto";
+import "scalapb.proto";
+
+option java_package = "com.databricks.api.proto.dicer.client";
+
+option java_multiple_files = true;
+option (scalapb.options) = {
+  package_name: "com.databricks.api.proto.dicer.client",
+  flat_package: true,
+};
+
+// Proto representation of the stateful retry token, used only for serialization.
+// For usage, see the Rust RetryToken type in
+// dicer/rust/friend/external/stateful_retry/src/stateful_retry_clerk_accessor.rs.
+message RetryTokenP {
+  // Resources already tried.
+  repeated friend.SquidP picked_resources = 1;
+}

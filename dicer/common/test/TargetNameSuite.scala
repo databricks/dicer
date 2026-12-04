@@ -7,8 +7,10 @@ import com.databricks.dicer.common.test.TargetTestDataP
 import com.databricks.dicer.external.Target
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[TargetName]] validation, `forTarget` and `matches`. */
 class TargetNameSuite extends DatabricksTest {
 
+  /** Shared target-name test data, from target_test_data.textproto. */
   private val TEST_DATA: TargetTestDataP =
     loadTestData[TargetTestDataP]("dicer/common/test/data/target_test_data.textproto")
 

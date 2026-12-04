@@ -62,6 +62,18 @@ object DemoServerMain extends DatabricksMain("dicer-demo-server") {
   /** The gRPC server port for client requests. */
   private val SERVER_PORT: Int = 8080
 
+  /** The maximum number of entries in the in-memory cache. */
+  private[server] val CACHE_MAX_ENTRIES: Long = 5000
+
+  /** The load reported to Dicer for every request. */
+  private[server] val LOAD_PER_REQUEST: Int = 100
+
+  /** How long the server keeps serving after shutdown starts. */
+  private val SHUTDOWN_DELAY: FiniteDuration = 30.seconds
+
+  /** How long in-flight RPCs may take to finish once the server stops accepting new ones. */
+  private val SHUTDOWN_GRACE_PERIOD: FiniteDuration = 15.seconds
+
   override def wrappedMain(args: Array[String]): Unit = {
     val conf = new DemoServerConf("dicer-demo-server", rawConfig)
     val target = Target(DemoCommon.TARGET_NAME)
@@ -99,15 +111,15 @@ object DemoServerMain extends DatabricksMain("dicer-demo-server") {
     ShutdownHookManager.addShutdownHook(ShutdownHookManager.DEFAULT_SHUTDOWN_PRIORITY) {
       logger.info("Initiating graceful shutdown of gRPC server")
 
-      // Wait an unconditional 30 seconds for: the Slicelet to notify the Assigner that we are
+      // Wait an unconditional `SHUTDOWN_DELAY` for: the Slicelet to notify the Assigner that we are
       // shutting down, the Assigner to reassign our keys away, and the updated assignment to
       // propagate to all clients. In the meantime we still accept requests as usual.
-      Thread.sleep(30000)
+      Thread.sleep(SHUTDOWN_DELAY.toMillis)
 
       // Stop accepting new requests.
       server.shutdown()
-      // Wait for in-flight RPCs to complete (15 second grace period).
-      if (!server.awaitTermination(15, TimeUnit.SECONDS)) {
+      // Wait for in-flight RPCs to complete (`SHUTDOWN_GRACE_PERIOD`).
+      if (!server.awaitTermination(SHUTDOWN_GRACE_PERIOD.toSeconds, TimeUnit.SECONDS)) {
         logger.warn("Grace period expired, forcing shutdown")
         // shutdownNow isn't actually instantaneous, the `server.awaitTermination()` at the end of
         // `wrappedMain` gives it time to clean resources up gracefully.
@@ -141,7 +153,7 @@ class DemoServiceImpl(slicelet: Slicelet) extends DemoServiceGrpc.DemoService {
    * can have significantly different weights.
    */
   private val cache: Cache[Long, String] = Scaffeine()
-    .maximumSize(5000)
+    .maximumSize(DemoServerMain.CACHE_MAX_ENTRIES)
     .build[Long, String]()
 
   /**
@@ -162,7 +174,7 @@ class DemoServiceImpl(slicelet: Slicelet) extends DemoServiceGrpc.DemoService {
       }
 
       // Report some load to Dicer for load balancing decisions.
-      handle.incrementLoadBy(100)
+      handle.incrementLoadBy(DemoServerMain.LOAD_PER_REQUEST)
 
       thunk
     } catch {

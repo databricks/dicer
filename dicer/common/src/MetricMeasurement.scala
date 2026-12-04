@@ -10,11 +10,10 @@ object MetricMeasurement {
   val MAX_REPORTED_MEASUREMENT: Double = 1e100
 
   /**
-   * REQUIRES: `value` is non-negative, finite number.
-   *
-   * Throws [[IllegalArgumentException]] if the measured value of a metric (e.g. load or size) is
-   * invalid.
+   * Checks that the measured value of a metric (e.g. load or size) is a non-negative, finite
+   * number.
    */
+  @throws[IllegalArgumentException]("if `value` is NaN, negative, or infinite")
   def requireValidMeasurement(value: Double): Unit = {
     require(!value.isNaN, s"$value must be a number")
     require(value.signum >= 0, s"$value must be non-negative")

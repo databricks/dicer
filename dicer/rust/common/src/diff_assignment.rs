@@ -142,11 +142,6 @@ impl DiffAssignment {
         self.assigner_service_info_opt.as_ref()
     }
 
-    /// Consumes the `DiffAssignment` and returns its slice map by value.
-    pub fn into_slice_map(self) -> DiffAssignmentSliceMap {
-        self.slice_map
-    }
-
     /// Returns the proto representation of the `DiffAssignment`.
     pub fn to_proto(&self) -> DiffAssignmentP {
         let mut resource_proto_builder = ResourceProtoBuilder::new();

@@ -15,6 +15,8 @@ case class AssignerInfo(
     uuid: UUID,
     uri: URI
 ) {
+
+  /** Converts this AssignerInfo to its [[AssignerInfoP]] proto form. */
   def toProto: AssignerInfoP = {
     AssignerInfoP(
       Some(uuid.getMostSignificantBits),

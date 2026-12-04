@@ -2,6 +2,7 @@ package com.databricks.dicer.client
 
 import com.databricks.testing.DatabricksTest
 
+/** Tests for the [[WatchAddress]] factory methods. */
 class WatchAddressSuite extends DatabricksTest {
 
   /** A `fromHostPort` input and the address it should produce. */

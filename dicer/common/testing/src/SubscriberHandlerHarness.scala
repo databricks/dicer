@@ -23,7 +23,8 @@ trait SubscriberHandlerHarness {
   def setAssignment(assignment: Assignment): Unit
 
   /**
-   * Handles a watch request.
+   * Handles a watch request. Some implementations do not support redirects and throw
+   * [[UnsupportedOperationException]] when `redirectOpt` is defined.
    *
    * @param request The client request to handle.
    * @param redirectOpt Optional redirect to include in the response.

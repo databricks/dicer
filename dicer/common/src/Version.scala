@@ -5,6 +5,7 @@ import com.databricks.dicer.external.Target
 import io.prometheus.client.Gauge
 import com.databricks.dicer.common.TargetHelper.TargetOps
 
+/** Client code version constants and build-info metrics reported by Dicer clients. */
 object Version {
 
   private[this] val logger = PrefixLogger.create(this.getClass, "")
@@ -44,6 +45,7 @@ object Version {
   val UNKNOWN_VERSION: Long = 0
   val LATEST_VERSION: Long = 1761600610
 
+  /** Gauge reporting [[LATEST_VERSION]], the version of the Dicer client code in this binary. */
   private val versionGauge = {
     val gauge =
       Gauge.build().name("dicer_client_version").help("Version of the Dicer client code").register()
@@ -54,6 +56,11 @@ object Version {
   // -------------------------
   // Dicer Build/Commit Timestamp Metrics
   // -------------------------
+
+  /**
+   * Gauge that is always 1 for each target and source recorded by [[recordClientVersion]], with the
+   * client's commit timestamp and language as labels.
+   */
   private[this] val clientBuildInfoGauge = Gauge
     .build()
     .name("dicer_client_build_info")
@@ -71,6 +78,11 @@ object Version {
       "The value is always set to 1."
     )
     .register()
+
+  /**
+   * Gauge reporting, for each target and source recorded by [[recordClientVersion]], the client's
+   * commit timestamp in epoch milliseconds.
+   */
   private[this] val clientCommitTimestampGauge = Gauge
     .build()
     .name("dicer_client_commit_timestamp")
@@ -127,6 +139,10 @@ object Version {
 sealed trait AssignmentMetricsSource
 
 object AssignmentMetricsSource {
+
+  /** The metric is reported by a Clerk. */
   case object Clerk extends AssignmentMetricsSource
+
+  /** The metric is reported by a Slicelet. */
   case object Slicelet extends AssignmentMetricsSource
 }

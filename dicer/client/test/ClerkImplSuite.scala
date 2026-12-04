@@ -415,8 +415,18 @@ class ClerkImplSuite extends DatabricksTest with TestName {
       protoLogger = protoLogger,
       clerkConf,
       target,
-      DUMMY_WATCH_ADDRESS,
-      identity[ResourceAddress]
+      identity[ResourceAddress],
+      watchStubManager = new WatchStubManager(
+        WatchStubManagerConfig(
+          clientType = ClientType.Clerk,
+          targetName = target.name,
+          watchAddress = DUMMY_WATCH_ADDRESS,
+          tlsOptionsOpt = None,
+          watchFromDataPlane = true,
+          sourceIpOpt = None,
+          disableMaxNumConcurrentRequests = false
+        )
+      )
     )
   }
 

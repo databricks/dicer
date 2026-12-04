@@ -202,29 +202,13 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
       version: Long = Version.LATEST_VERSION): Long =
     getNumSubscribers(handlerTarget, "Slicelet", handlerLocation, version)
 
-  /** Helper to get the sum of serialized assignment sizes for the given target and location. */
-  private def getSerializedAssignmentSizeSum(target: Target, location: Location): Double = {
-    readPrometheusMetric(
-      "dicer_serialized_assignment_size_bytes_histogram_sum",
-      Vector(
-        "targetCluster" -> target.getTargetClusterLabel,
-        "targetName" -> target.getTargetNameLabel,
-        "targetInstanceId" -> target.getTargetInstanceIdLabel,
-        "handlerLocation" -> location.toString
-      )
-    )
-  }
-
-  /** Helper to get the sum of client response sizes for the given target and location. */
-  private def getClientResponseSizeSum(target: Target, location: Location): Double = {
-    readPrometheusMetric(
-      "dicer_client_response_size_bytes_histogram_sum",
-      Vector(
-        "targetCluster" -> target.getTargetClusterLabel,
-        "targetName" -> target.getTargetNameLabel,
-        "targetInstanceId" -> target.getTargetInstanceIdLabel,
-        "handlerLocation" -> location.toString
-      )
+  /** Labels shared by assignment and response size metrics for this target and location. */
+  private def sizeMetricLabels(target: Target, location: Location): Vector[(String, String)] = {
+    Vector(
+      "targetCluster" -> target.getTargetClusterLabel,
+      "targetName" -> target.getTargetNameLabel,
+      "targetInstanceId" -> target.getTargetInstanceIdLabel,
+      "handlerLocation" -> location.toString
     )
   }
 
@@ -951,30 +935,36 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
   }
 
   test("Response and Assignment size metrics") {
-    // Test plan: Verify that SubscriberHandler emits both response size metrics:
+    // Test plan: Verify that SubscriberHandler emits all three response size metrics:
     // 1. `dicer_client_response_size_bytes` - full `ClientResponseP` size.
     // 2. `dicer_serialized_assignment_size_bytes` - serialized assignment state size.
-    // We test with two requests: one with no known generation, one with a known generation.
+    // 3. `dicer_last_serialized_assignment_size_bytes` - the size of the last serialized
+    //    assignment state.
+    // We test with two requests for assignments of different sizes: one with no known generation,
+    // one with a known generation.
     val location = Location.Assigner
     val driver: SubscriberHandlerHarness = createDriver(location, target)
+    val labels: Vector[(String, String)] = sizeMetricLabels(target, location)
 
     // Track the known generation.
     var knownGeneration: Generation = Generation.EMPTY
 
-    for (genNumber: Long <- Seq(42L, 43L)) {
+    for (testCase <- Seq((42L, 100), (43L, 2))) {
+      val (genNumber, numSlices): (Long, Int) = testCase
       // Set an assignment with the current generation.
       val assignment: Assignment = createRandomAssignment(
         generation = Generation(Incarnation(1), genNumber),
-        Vector("pod0", "pod1")
+        Vector("pod0", "pod1"),
+        numSlices = numSlices
       )
       driver.setAssignment(assignment)
 
       // Create fresh trackers to measure the delta from this request.
       val assignmentSumTracker = MetricUtils.ChangeTracker(
-        () => getSerializedAssignmentSizeSum(target, location)
+        () => readPrometheusMetric("dicer_serialized_assignment_size_bytes_histogram_sum", labels)
       )
       val responseSumTracker = MetricUtils.ChangeTracker(
-        () => getClientResponseSizeSum(target, location)
+        () => readPrometheusMetric("dicer_client_response_size_bytes_histogram_sum", labels)
       )
 
       // Send a request with the current known generation.
@@ -993,6 +983,9 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
       // Verify that each metric recorded exactly this response's size.
       val expectedAssignmentSize: Double = responseP.syncAssignmentState.get.serializedSize.toDouble
       val expectedResponseSize: Double = responseP.serializedSize.toDouble
+      assertResult(expectedAssignmentSize) {
+        readPrometheusMetric("dicer_last_serialized_assignment_size_bytes", labels)
+      }
       assert(
         assignmentSumTracker.totalChange() == expectedAssignmentSize,
         s"genNumber=$genNumber: expected assignment size $expectedAssignmentSize bytes, " +
@@ -1009,30 +1002,35 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
     }
   }
 
-  test("Assignment size metric is not recorded for generation-only replies") {
-    // Test plan: Verify that `dicer_serialized_assignment_size_bytes` records only replies that
-    // carry an assignment. Park a subscriber that already knows the handler's assignment, advance
-    // time past the watch timeout so it receives a generation-only reply, and confirm the response
-    // size metric recorded that reply while the assignment size metric did not change.
+  test("Assignment size metrics are preserved across generation-only replies") {
+    // Test plan: Serve a full assignment followed by a generation-only reply. Check that the
+    // reply contributes to the response histogram and preserves both assignment size metrics.
     val location = Location.Assigner
     val driver: SubscriberHandlerHarness = createDriver(location, target)
+    val labels: Vector[(String, String)] = sizeMetricLabels(target, location)
     val assignment: Assignment = createRandomAssignment(
       generation = Generation(Incarnation(1), 42),
       Vector("pod0", "pod1")
     )
     driver.setAssignment(assignment)
+    val fullResponseP: ClientResponseP = TestUtils.awaitResult(
+      driver.handleWatch(createClientRequest(Generation.EMPTY, ClerkData, "subscriber"), None),
+      Duration.Inf
+    )
+    val expectedAssignmentSize: Double =
+      fullResponseP.syncAssignmentState.get.serializedSize.toDouble
     val assignmentSumTracker = MetricUtils.ChangeTracker(
-      () => getSerializedAssignmentSizeSum(target, location)
+      () => readPrometheusMetric("dicer_serialized_assignment_size_bytes_histogram_sum", labels)
     )
     val responseSumTracker = MetricUtils.ChangeTracker(
-      () => getClientResponseSizeSum(target, location)
+      () => readPrometheusMetric("dicer_client_response_size_bytes_histogram_sum", labels)
     )
 
     val fut: Future[ClientResponseP] = driver.handleWatch(
       createClientRequest(assignment.generation, ClerkData, "subscriber"),
       redirectOpt = None
     )
-    driver.waitForSubscriberHandler(target, expectedWatchCount = 1)
+    driver.waitForSubscriberHandler(target, expectedWatchCount = 2)
     driver.advanceTime(getMaxWatchRequestTimeoutWithJitter)
     val responseP: ClientResponseP = TestUtils.awaitResult(fut, Duration.Inf)
     assert(
@@ -1047,6 +1045,9 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
         assert(responseSumTracker.totalChange() == responseP.serializedSize.toDouble)
       }
     assert(assignmentSumTracker.totalChange() == 0.0)
+    assertResult(expectedAssignmentSize) {
+      readPrometheusMetric("dicer_last_serialized_assignment_size_bytes", labels)
+    }
   }
 
   test("Alerts when watch response is near or exceeding the content length limit") {

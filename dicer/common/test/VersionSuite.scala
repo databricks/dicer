@@ -8,6 +8,7 @@ import io.prometheus.client.CollectorRegistry
 import com.databricks.caching.util.MetricUtils
 import com.databricks.dicer.common.TargetHelper.TargetOps
 
+/** Tests for [[Version.recordClientVersion]] and the client build-info metrics it populates. */
 class VersionSuite extends DatabricksTest with TestName {
 
   /** The metric collector registry, used to verify metric values. */

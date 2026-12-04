@@ -58,6 +58,35 @@ object EtcdKeyValueMapper {
     f"$value%016X"
   }
 
+  /** Returns the encoded prefix shared by every etcd key in `namespace`. */
+  private[util] def getNamespacePrefixBytes(namespace: KeyNamespace): ByteSequence = {
+    KeyPath(Vector(namespace.value, "")).toEtcdKeyByteSequence
+  }
+
+  /**
+   * Parses a versioned application key as Left or a global log key as Right, returning None for
+   * client metadata.
+   *
+   * @throws IllegalArgumentException if the key has an unrecognized format or invalid UTF-8.
+   */
+  @throws[IllegalArgumentException]
+  private[util] def parseKey(
+      bytes: ByteSequence): Option[Either[ParsedVersionedKey, ParsedGlobalLogVersionedKey]] = {
+    val components: Vector[String] = KeyPath.fromEtcdKeyByteSequence(bytes).components
+    components match {
+      // Namespace metadata: namespace/__version_high_watermark.
+      case Vector(_, VERSION_HIGH_WATERMARK_KEY_STRING) => None
+      // Per-key metadata: namespace/key/version.
+      case Vector(_, _, "version") => None
+      // Application value: namespace/key/highBits/lowBits.
+      case Vector(_, _, _, _) => Some(Left(parseVersionedKey(bytes)))
+      // Global log entry: namespace/logName/highBits/lowBits/applicationKey.
+      case Vector(_, _, _, _, _) => Some(Right(parseGlobalLogVersionedKey(bytes)))
+      case _ =>
+        throw new IllegalArgumentException(s"Unrecognized etcd key: $components")
+    }
+  }
+
   /** Returns the etcd key path used to store the version high watermark. */
   private def getVersionHighWatermarkKeyPath(namespace: KeyNamespace): KeyPath = {
     val scopedKey = ScopedKey(namespace, VERSION_HIGH_WATERMARK_KEY_STRING)

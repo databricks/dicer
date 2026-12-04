@@ -24,8 +24,11 @@ import com.databricks.dicer.common.Generation
  * For more information on the preferred assigner design, see <internal link>.
  */
 sealed trait PreferredAssignerValue {
+
+  /** The generation of this value, used to compare values for freshness and for OCC checks. */
   def generation: Generation
 
+  /** Converts this value, including its generation, to its proto form. */
   def toProto: PreferredAssignerValueP
 
   /**
@@ -113,6 +116,7 @@ case class HeartbeatRequest(
     preferredAssignerValue: PreferredAssignerValue.SomeAssigner) {
   require(opId > 0, "The opId must be greater than 0.")
 
+  /** Converts this request to its proto form. */
   def toProto: HeartbeatRequestP = {
     HeartbeatRequestP.of(
       opId = Some(opId),
@@ -150,12 +154,21 @@ object HeartbeatRequest {
 case class HeartbeatResponse(opId: Long, preferredAssignerValue: PreferredAssignerValue) {
   require(opId > 0, "The opId must be greater than 0.")
 
+  /** Converts this response to its proto form. */
   def toProto: HeartbeatResponseP = {
     HeartbeatResponseP
       .of(opId = Some(opId), preferredAssignerValue = Some(preferredAssignerValue.toProto))
   }
 }
 object HeartbeatResponse {
+
+  /**
+   * Creates a [[HeartbeatResponse]] from `responseP`.
+   *
+   * @throws IllegalArgumentException if the proto is invalid, e.g. its opId is not positive or its
+   *                                  preferred assigner value is invalid.
+   */
+  @throws[IllegalArgumentException]
   def fromProto(responseP: HeartbeatResponseP): HeartbeatResponse = {
     val preferredAssignerValue =
       PreferredAssignerValue.fromProto(responseP.getPreferredAssignerValue)
@@ -199,6 +212,19 @@ case class PreferredAssignerConfig private (
 
 object PreferredAssignerConfig {
 
+  /**
+   * Returns the [[PreferredAssignerConfig]] of the Assigner identified by `currentAssignerInfo`,
+   * given the known `preferredAssignerValue`, which is retained as `knownPreferredAssigner`:
+   *
+   *  - [[PreferredAssignerValue.SomeAssigner]]: the role is [[AssignerRole.Preferred]] if the
+   *    preferred assigner's UUID equals the UUID of `currentAssignerInfo`, and
+   *    [[AssignerRole.Standby]] otherwise. The preferred assigner's URI is always returned, even
+   *    when the two URIs differ.
+   *  - [[PreferredAssignerValue.NoAssigner]]: the role is [[AssignerRole.Standby]] and there is
+   *    no preferred assigner URI.
+   *  - [[PreferredAssignerValue.ModeDisabled]]: the role is [[AssignerRole.Preferred]] and there
+   *    is no preferred assigner URI.
+   */
   def create(
       preferredAssignerValue: PreferredAssignerValue,
       currentAssignerInfo: AssignerInfo): PreferredAssignerConfig = {

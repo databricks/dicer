@@ -1,0 +1,37 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "clerk_lib",
+    srcs = [
+        "src/clerk.rs",
+        "src/lib.rs",
+    ],
+    crate_name = "dicer_rust_external_clerk",
+    visibility = ["//dicer:internal"],
+    deps = [
+        "//dicer/rust/client/feature-rollouts:feature-rollouts_lib",
+        "//dicer/rust/client:client_lib",
+        "//dicer/rust/common:common_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//wrappers/rust/tls",
+        "@crates//:anyhow",
+        "@crates//:tonic",
+    ],
+)
+
+rust_test(
+    name = "clerk_test",
+    srcs = ["tests/clerk_test.rs"],
+    crate_features = ["test"],
+    testonly = True,
+    deps = [
+        ":clerk_lib",
+        "//dicer/common/test/proto:echo_proto_prost_lib",
+        "//dicer/rust/client:client_lib",
+        "//dicer/rust/external/types:types_lib",
+        "//wrappers/rust/metrics/testing",
+        "@crates//:anyhow",
+        "@crates//:tokio",
+        "@crates//:tonic",
+    ],
+)

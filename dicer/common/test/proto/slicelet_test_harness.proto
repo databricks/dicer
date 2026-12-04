@@ -84,18 +84,25 @@ service SliceletTestHarness {
 // The fields of this proto correspond to parameters of `Slicelet::builder` and of the methods on
 // `SliceletBuilder`.
 message CreateSliceletRequestP {
+  // The target the Slicelet registers for. Passed to `Slicelet::builder`. Logically required.
   optional TestTargetP target = 6;
 
-  // OPTIONAL
+  // OPTIONAL. The hostname that clients use to connect to the Slicelet. Passed to
+  // `SliceletBuilder::set_slicelet_hostname` when set; otherwise the builder's default applies.
   optional string slicelet_hostname = 2;
 
-  // OPTIONAL
+  // OPTIONAL. The unique identifier of the Slicelet, as a UUID string. Passed to
+  // `SliceletBuilder::set_slicelet_uuid` when set; otherwise the builder's default applies. The
+  // request fails if the value is not a valid UUID.
   optional string slicelet_uuid = 3;
 
-  // OPTIONAL
+  // OPTIONAL. The Kubernetes namespace of the Slicelet host. Passed to
+  // `SliceletBuilder::set_slicelet_kubernetes_namespace` when set; otherwise the builder's default
+  // applies.
   optional string slicelet_kubernetes_namespace = 4;
 
-  // OPTIONAL
+  // OPTIONAL. Whether the Slicelet uses a fake readiness provider that tests can control with
+  // `SetReadinessStatus` and `SetReadinessProviderBlocked`. Defaults to true.
   optional bool use_fake_readiness_provider = 5;
 
   // A list of feature names that will be force-enabled by the Dicer client feature rollout flags in

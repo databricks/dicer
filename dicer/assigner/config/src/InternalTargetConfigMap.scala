@@ -82,6 +82,9 @@ object InternalTargetConfigMap {
    * @param advancedTargetConfigDirectory Contains a copy of the files at
    *                                      //universe/dicer/assigner/config/(dev|staging|prod)
    */
+  @throws[IllegalArgumentException](
+    "if the config directories contain invalid, duplicated or unparsable configs"
+  )
   def create(
       clusterConfigScopeOpt: Option[ClusterConfigScope],
       targetConfigDirectory: File,

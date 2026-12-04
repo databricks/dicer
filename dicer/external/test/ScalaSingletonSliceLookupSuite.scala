@@ -16,7 +16,9 @@ import com.databricks.dicer.client.{
   ClerkImpl,
   DicerClientProtoLogger,
   TestClientUtils,
-  WatchAddress
+  WatchAddress,
+  WatchStubManager,
+  WatchStubManagerConfig
 }
 import com.databricks.dicer.common.ClientType
 import com.databricks.dicer.client.featurerollouts.DicerClientFeatureRolloutFlag
@@ -219,8 +221,18 @@ private class ScalaSingletonSliceLookupSuite extends SingletonSliceLookupSuiteBa
         protoLogger = sharedProtoLogger,
         clerkConf,
         target,
-        assignerAddress,
-        createStubFactory()
+        createStubFactory(),
+        watchStubManager = new WatchStubManager(
+          WatchStubManagerConfig(
+            clientType = ClientType.Clerk,
+            targetName = target.name,
+            watchAddress = assignerAddress,
+            tlsOptionsOpt = None,
+            watchFromDataPlane = true,
+            sourceIpOpt = None,
+            disableMaxNumConcurrentRequests = false
+          )
+        )
       )
     }
 

@@ -46,6 +46,17 @@ object Algorithm {
   // 1 / SIZE_LIMIT_HEADROOM_RATIO (83%).
   private[assigner] val SIZE_SPLIT_THRESHOLD_RATIO: Double = 0.1
 
+  // Fraction of the adjusted max load hint at which a Slice is replicated when a target opts into
+  // max-load-hint-based replication thresholds via
+  // [[LoadBalancingConfig.replicationThresholdOverride]].
+  //
+  // This factor must be < 1, as we understand max_load_hint to be the maximum load that a pod can
+  // handle and wish to reduce the risk of overload. We consider 0.6 a large enough factor such
+  // that replication is only triggered when the hot key is using up most of the pod's resources
+  // while leaving enough headroom on the pod to not overload it. This has not been heavily
+  // validated empirically and may be subject to future tuning.
+  private[assigner] val MAX_LOAD_HINT_REPLICATE_THRESHOLD_RATIO: Double = 0.6
+
   /**
    * REQUIRES: `resources.availableResources` is not empty.
    *
@@ -79,6 +90,9 @@ object Algorithm {
    *                   replica). Used only when size limits are configured for the target. When
    *                   empty, all Slices are assumed to have zero size.
    * @param targetConfig the configuration parameters specific to the target
+   * @param phaseObserver told about the assignment as it stands after each step of the algorithm.
+   *                      Production leaves this as [[PhaseObserver.NOOP]]; tools that explain the
+   *                      algorithm use it to show what each step did.
    */
   def generateAssignment(
       instant: Instant,
@@ -87,7 +101,8 @@ object Algorithm {
       resources: Resources,
       baseAssignmentSliceMap: SliceMap[SliceAssignment],
       loadMap: LoadMap,
-      sizeMapOpt: Option[SizeMap]): AssignmentGenerationResult = {
+      sizeMapOpt: Option[SizeMap],
+      phaseObserver: PhaseObserver = PhaseObserver.NOOP): AssignmentGenerationResult = {
     val availableResourceCount: Int = resources.availableResources.size
     val (sliceAssignments, desiredLoadRangeOpt, desiredSizeLimitOpt): (
         SliceMap[SliceWithResources],
@@ -128,7 +143,7 @@ object Algorithm {
             sizeMapOpt,
             config.churnConfig
           )
-        AlgorithmExecutor.run(config, resources, assignment)
+        AlgorithmExecutor.run(config, resources, assignment, phaseObserver)
         validateAssignment(config, resources, assignment)
 
         val desiredSizeLimitOpt: Option[DesiredSizeLimit] = for {
@@ -201,6 +216,36 @@ object Algorithm {
         availableResourceCount
       )
     loadMap.withAddedUniformLoad(uniformReservedLoad)
+  }
+
+  /**
+   * Watches [[generateAssignment]] work, one step at a time, for tools that explain or compare
+   * versions of the algorithm. The steps are named by the version of the algorithm that ran (see
+   * [[AlgorithmExecutor]]), not fixed here, so a tool built against one version still works when a
+   * later version adds, removes or reorders steps.
+   *
+   * Callbacks run on the thread generating the assignment, between steps. They must only read
+   * `assignment`: changing it would change the assignment being generated.
+   */
+  private[assigner] trait PhaseObserver {
+
+    /**
+     * Called before the first step with `phaseName` [[PhaseObserver.START_PHASE_NAME]], when
+     * `assignment` is the previous assignment with the new load, size and set of healthy resources,
+     * and again after each step with the step's name.
+     */
+    def onPhaseComplete(phaseName: String, assignment: MutableAssignment): Unit
+  }
+
+  private[assigner] object PhaseObserver {
+
+    /** The name given to the state of the assignment before any step runs. */
+    val START_PHASE_NAME: String = "Start"
+
+    /** Ignores every step. */
+    val NOOP: PhaseObserver = new PhaseObserver {
+      override def onPhaseComplete(phaseName: String, assignment: MutableAssignment): Unit = ()
+    }
   }
 
   /**
@@ -294,6 +339,8 @@ object Algorithm {
 
   /**
    * REQUIRES: `splitThreshold` is positive.
+   * REQUIRES: `replicateThreshold > splitThreshold`
+   * REQUIRES: `replicateThreshold/2 > deReplicateThreshold`
    * REQUIRES: `0 < minDesiredLoadExistingResource <= maxDesiredLoad`.
    * REQUIRES: `0 < minDesiredLoadNewResource <= maxDesiredLoad`.
    *
@@ -301,6 +348,10 @@ object Algorithm {
    *
    * @param splitThreshold                 The per-replica load threshold above which a Slice must
    *                                       be split.
+   * @param replicateThreshold             The per-replica load threshold above which Slice replicas
+   *                                       must be added.
+   * @param deReplicateThreshold           The per-replica load threshold below which Slice replicas
+   *                                       must be removed.
    * @param minDesiredLoadExistingResource The minimum desired load per existing resource (assigned
    *                                       in the predecessor assignment), inclusive. Load balancing
    *                                       continues until all existing resources have load greater
@@ -316,10 +367,22 @@ object Algorithm {
    */
   private[assigner] case class DesiredLoadRange private (
       splitThreshold: Double,
+      replicateThreshold: Double,
+      deReplicateThreshold: Double,
       minDesiredLoadExistingResource: Double,
       minDesiredLoadNewResource: Double,
       maxDesiredLoad: Double) {
     require(splitThreshold > 0.0, s"splitThreshold must be positive: $splitThreshold")
+    require(
+      replicateThreshold > splitThreshold,
+      s"replicateThreshold must be greater than splitThreshold, " +
+      s"replicateThreshold=$replicateThreshold, splitThreshold=$splitThreshold"
+    )
+    require(
+      replicateThreshold / 2.0 > deReplicateThreshold,
+      "replicateThreshold must be at least twice deReplicateThreshold: " +
+      s"replicateThreshold=$replicateThreshold, deReplicateThreshold=$deReplicateThreshold"
+    )
     require(
       minDesiredLoadExistingResource > 0.0,
       s"minDesiredLoadExistingResource must be positive: $minDesiredLoadExistingResource"
@@ -372,7 +435,7 @@ object Algorithm {
 
     // When LB is enabled, we want to attempt to split Slices whenever their per-replica load
     // accounts for more than the absolute imbalance tolerance.
-    val splitThreshold = imbalanceTolerance
+    val splitThreshold: Double = imbalanceTolerance
 
     // Determine minimum and maximum desired load per resource, based on the imbalance tolerance.
     // We want no resource to be above the average load by more than the imbalance tolerance. In
@@ -394,8 +457,74 @@ object Algorithm {
       .max(minDesiredLoadExistingResource)
       .max(minDesiredLoadNewResource)
 
+    // We want the behavior of Dicer to be that it only gives up on affinity (i.e. replicates) when
+    // needed, and so prefer to split and isolate hot keys on their own pods first. By setting the
+    // replicate threshold to be equal to the max desired load, and given the fact that the
+    // splitting is conducted before adjusting replicas (and is based on a lower threshold, the
+    // imbalance tolerance), we ensure that we only choose to replicate a key when it is so hot that
+    // even if it were (or is) isolated on a pod by itself it would still cause (or is causing) that
+    // pod to be over the imbalance tolerance.
+    //
+    // Important Notes:
+    // - This is guaranteed to be greater than the splitThreshold in both replication threshold
+    //   calculation paths, whether max-load-hint-based or max-desired-load-based.
+    // - Merged Slices keep the minimum number of replicas. They are expected, but not guaranteed,
+    //   to stay below this threshold: merging stops at [[MAX_AVG_SLICE_REPLICAS]] replicas per
+    //   resource, so merged Slices are cold relative to the average load per resource (see
+    //   `MergePhase`).
+    val replicateThreshold: Double =
+      loadBalancingConfig.replicationThresholdOverride match {
+        case InternalTargetConfig.ReplicationThresholdOverride.MaxLoadHintBased =>
+          // When the average pod load is well below the max load hint, the first expression wins,
+          // as we prefer not to replicate the key until it's actively using up most of the pod's
+          // resources. As splitThreshold = imbalanceToleranceRatio * adjustedMaxLoadHint, and
+          // imbalanceToleranceRatio <= 0.4, the [[MAX_LOAD_HINT_REPLICATE_THRESHOLD_RATIO]]
+          // multiplier of 0.6 guarantees that the replication threshold is always greater than the
+          // split threshold.
+          //
+          // When the average pod load is close to or above
+          // [[MAX_LOAD_HINT_REPLICATE_THRESHOLD_RATIO]] * adjustedMaxLoadHint, replication becomes
+          // underwhelming, as the newly added replicas would still be heavily loaded, and would
+          // require costly re-computations of any local state associated with the slice. As a
+          // result, we increase the replication threshold, requiring hot keys to be more heavily
+          // unbalanced in comparison to the average per-resource load before replicating.
+          (MAX_LOAD_HINT_REPLICATE_THRESHOLD_RATIO * adjustedMaxLoadHint).max(maxDesiredLoad)
+        case InternalTargetConfig.ReplicationThresholdOverride.MaxDesiredLoadBased |
+            InternalTargetConfig.ReplicationThresholdOverride.Default =>
+          // Default behavior. maxDesiredLoad is always greater than or equal to splitThreshold, as
+          // splitThreshold = imbalanceTolerance, and maxDesiredLoad = averagePerResourceLoad +
+          // imbalanceTolerance, with averagePerResourceLoad >= 0.
+          maxDesiredLoad
+      }
+
+    // To prevent frequent changes to the number of replicas due to small/trivial changes in load,
+    // we configure a separate de-replication threshold set to be significantly less than the
+    // replication threshold.
+    //
+    // Note the inherent trade-off here between the application cost of creating replicas vs
+    // maintaining replicas. If we de-replicate too eagerly, volatility in load can cause frequent
+    // creation of new replicas and incur replication costs to the application. On the other hand,
+    // if we de-replicate too conservatively, the application will bear the cost of maintaining a
+    // higher number of replicas than necessary.
+    //
+    // The gap between the replication and de-replication thresholds is therefore chosen to be large
+    // enough to act as a low pass filter on the load signal, but not so large that we miss material
+    // opportunities to de-replicate. Here we set this to be a quarter of the replication threshold,
+    // which means that the per-replica load must decrease by at least 75% before we consider
+    // de-replicating a key.
+    //
+    // Important note: The de-replication threshold cannot be more than 50% of the replication
+    // threshold, otherwise it could cause the algorithm to oscillate between replicating and
+    // de-replicating a slice. For example, if the replicate threshold was 100 and the de-replicate
+    // threshold was 51, then a slice with 101 load would be replicated to 2 replicas for a
+    // per-replica load of 50.5, be below the de-replicate threshold, then get de-replicated back to
+    // 1 replica, and so on.
+    val deReplicateThreshold: Double = replicateThreshold / 4.0
+
     DesiredLoadRange(
       splitThreshold = splitThreshold,
+      replicateThreshold = replicateThreshold,
+      deReplicateThreshold = deReplicateThreshold,
       minDesiredLoadExistingResource = minDesiredLoadExistingResource,
       minDesiredLoadNewResource = minDesiredLoadNewResource,
       maxDesiredLoad = maxDesiredLoad
@@ -407,9 +536,9 @@ object Algorithm {
    *
    * If size limits are configured, sets the maximum desired size per resource and includes size in
    * heat (see [[MutableAssignment.enableSizeLimit]]). The maximum desired size is the size limit
-   * hint, relaxed when the total assignment size cannot fit within the hint with headroom, so that
+   * hint, relaxed when the total target size cannot fit within the hint with headroom, so that
    * it always has [[SIZE_LIMIT_HEADROOM_RATIO]] headroom over the average size per resource. Must
-   * be called after replica counts are locked, since the total assignment size depends on them.
+   * be called after replica counts are locked, since the total target size depends on them.
    */
   private[assigner] def applyDesiredSizeLimit(
       config: Config,
@@ -417,11 +546,11 @@ object Algorithm {
     iassert(assignment.numAvailableResources > 0, "assignment has no available resources")
     for (sizeLimitConfig: SizeLimitMetricConfig <- config.sizeLimitConfigOpt) {
       val averagePerResourceSize: Double =
-        assignment.currentTotalAssignmentSize / assignment.numAvailableResources
+        assignment.currentTotalTargetSize / assignment.numAvailableResources
       val maxDesiredSize: Double =
         sizeLimitConfig.sizeLimitHint.max(averagePerResourceSize * SIZE_LIMIT_HEADROOM_RATIO)
       // This also keeps normalized sizes in the same range as loads, however large or small sizes
-      // are. Let T be the total assignment size and N the number of resources. No Slice replica or
+      // are. Let T be the total target size and N the number of resources. No Slice replica or
       // resource holds more than T, and maxDesiredSize >= T / N * SIZE_LIMIT_HEADROOM_RATIO. So
       // for any size s:
       //

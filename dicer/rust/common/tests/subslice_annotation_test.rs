@@ -79,4 +79,16 @@ fn test_proto_validity() {
     let err: Status = SubsliceAnnotation::from_proto(&invalid_proto, &resources).unwrap_err();
     assert_eq!(err.code(), Code::InvalidArgument);
     assert!(err.message().contains("Resource index 2 out of range"));
+
+    let negative_generation_proto = SubsliceAnnotationP {
+        resource_id: Some(0),
+        generation_number: Some(-1),
+        ..invalid_proto
+    };
+    let err: Status =
+        SubsliceAnnotation::from_proto(&negative_generation_proto, &resources).unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(err
+        .message()
+        .contains("Unix time version must be non-negative"));
 }

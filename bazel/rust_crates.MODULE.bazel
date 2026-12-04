@@ -6,12 +6,24 @@ crate.spec(
     version = "=1.0.102",
 )
 crate.spec(
+    package = "arc-swap",
+    version = "=1.9.3",
+)
+crate.spec(
+    package = "async-stream",
+    version = "=0.3.6",
+)
+crate.spec(
     package = "async-trait",
     version = "=0.1.92",
 )
 crate.spec(
     package = "backoff",
     version = "=0.4.0",
+)
+crate.spec(
+    package = "base64",
+    version = "=0.22.1",
 )
 crate.spec(
     package = "chrono",
@@ -21,6 +33,10 @@ crate.spec(
     features = ["derive"],
     package = "clap",
     version = "=4.6.6",
+)
+crate.spec(
+    package = "convert_case",
+    version = "=0.8.0",
 )
 crate.spec(
     package = "criterion",
@@ -36,7 +52,7 @@ crate.spec(
     version = "=1.0.0",
 )
 crate.spec(
-    package = "farmhash",
+    package = "farmhash2",
     version = "=1.1.5",
 )
 crate.spec(
@@ -58,6 +74,11 @@ crate.spec(
 crate.spec(
     package = "linked-hash-map",
     version = "=0.5.6",
+)
+crate.spec(
+    features = ["sync"],
+    package = "moka",
+    version = "=0.12.16",
 )
 crate.spec(
     package = "ordered-float",
@@ -91,6 +112,11 @@ crate.spec(
 crate.spec(
     package = "regex",
     version = "=1.13.1",
+)
+crate.spec(
+    default_features = False,
+    package = "rstest",
+    version = "=0.24.0",
 )
 crate.spec(
     default_features = False,
@@ -130,6 +156,10 @@ crate.spec(
 crate.spec(
     package = "serde_with",
     version = "=3.24.0",
+)
+crate.spec(
+    package = "serial_test",
+    version = "=3.5.0",
 )
 crate.spec(
     features = ["const_new"],

@@ -51,6 +51,7 @@ public final class SliceletConfig {
     /** Base config override. When unset, fallback to {@link RawConfigSingleton}. */
     private Optional<Config> baseConfigOpt = Optional.empty();
 
+    /** Private constructor. Use {@link SliceletConfig#builder()} to create an instance. */
     private Builder() {}
 
     /**

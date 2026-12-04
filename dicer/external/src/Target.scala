@@ -133,6 +133,10 @@ private[dicer] class KubernetesTarget private[external] (
    */
   override private[dicer] def toParseableDescription: String = canonicalStringRep
 
+  /** Validates `name` and, if present, the cluster URI in `clusterOpt`. */
+  @throws[IllegalArgumentException](
+    "if `name` is not a valid RFC 1123 label or `clusterOpt` is not a valid kubernetes-cluster URI"
+  )
   private def validate(): Unit = {
     Target.validateName(name)
     for (cluster: URI <- clusterOpt) {
@@ -174,6 +178,8 @@ private[dicer] class AppTarget private[external] (val name: String, val instance
    */
   override private[dicer] def toParseableDescription: String = canonicalStringRep
 
+  /** Validates `name` and `instanceId`. */
+  @throws[IllegalArgumentException]("if `name` or `instanceId` is not a valid RFC 1123 label")
   private def validate(): Unit = {
     Target.validateName(name)
     AppTarget.validateInstanceId(instanceId)

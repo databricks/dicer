@@ -1,0 +1,16 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_library")
+
+rust_library(
+    name = "testing_lib",
+    srcs = [
+        "src/dicer_client_feature_rollout_flag_test_utils.rs",
+        "src/lib.rs",
+    ],
+    crate_name = "dicer_rust_client_feature_rollouts_testing",
+    testonly = True,
+    visibility = ["//dicer/rust/client/feature-rollouts:__pkg__"],
+    deps = [
+        "//caching/rust/util:util_lib",
+        "//wrappers/rust/whereami",
+    ],
+)

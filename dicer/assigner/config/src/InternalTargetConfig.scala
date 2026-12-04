@@ -127,6 +127,7 @@ object InternalTargetConfig {
    *                      of the advanced configuration are optional.
    * @param ownerTeamName Owning team from the enclosing target config.
    */
+  @throws[IllegalArgumentException]("if any field of `proto` or `advancedProto` is invalid")
   def fromProtos(
       proto: TargetConfigFieldsP,
       advancedProto: AdvancedTargetConfigFieldsP,
@@ -214,9 +215,6 @@ object InternalTargetConfig {
   }
 
   /**
-   * REQUIRES: `minDuration` is positive.
-   * REQUIRES: `maxAge` is positive.
-   *
    * Configuration for the load watcher. Since the load watcher is scoped to a single target, the
    * configuration is per-target.
    *
@@ -229,8 +227,9 @@ object InternalTargetConfig {
    *                    used (i.e. integrated into the load map).
    * @param useLoadDistribution whether the per-key load distribution (CDF) reported by the Slicelet
    *                            will be used (i.e. integrated into the load map).
+   * @throws IllegalArgumentException If `minDuration` or `maxAge` is not positive.
    */
-  case class LoadWatcherTargetConfig(
+  case class LoadWatcherTargetConfig @throws[IllegalArgumentException]()(
       minDuration: FiniteDuration,
       maxAge: FiniteDuration,
       useTopKeys: Boolean,
@@ -279,8 +278,6 @@ object InternalTargetConfig {
   }
 
   /**
-   * REQUIRES: `loadBalancingInterval` is positive.
-   *
    * Load-balancing configuration for a target. These parameters determine when and how load
    * balancing is performed for a particular target.
    *
@@ -297,8 +294,9 @@ object InternalTargetConfig {
    *                                     tolerance. See [[ReplicationThresholdOverride]].
    * @param primaryGaugeMetricOpt Configuration for the primary gauge (size) metric. When empty,
    *                              Dicer does not limit size.
+   * @throws IllegalArgumentException If `loadBalancingInterval` is not positive.
    */
-  case class LoadBalancingConfig(
+  case class LoadBalancingConfig @throws[IllegalArgumentException]()(
       loadBalancingInterval: FiniteDuration,
       churnConfig: ChurnConfig,
       primaryRateMetric: LoadBalancingMetricConfig,
@@ -334,8 +332,6 @@ object InternalTargetConfig {
   }
 
   /**
-   * REQUIRES: `maxLoadHint` is a positive, finite number.
-   *
    * @param maxLoadHint The maximum load that a resource can handle. See
    *                    [[LoadBalancingMetricConfigP.maxLoadHint]] for details.
    * @param imbalanceToleranceHint The tolerance for load imbalance in this metric. See
@@ -343,8 +339,9 @@ object InternalTargetConfig {
    * @param uniformLoadReservationHint Determines how much reserved load, uniformly distributed in
    *                                   the hashed key space, should be accounted for when load
    *                                   balancing. See [[ReservationHintP]] for details.
+   * @throws IllegalArgumentException If `maxLoadHint` is not a positive, finite number.
    */
-  case class LoadBalancingMetricConfig(
+  case class LoadBalancingMetricConfig @throws[IllegalArgumentException]()(
       maxLoadHint: Double,
       imbalanceToleranceHint: ImbalanceToleranceHintP = ImbalanceToleranceHintP.DEFAULT,
       uniformLoadReservationHint: ReservationHintP = ReservationHintP.NO_RESERVATION) {
@@ -415,6 +412,7 @@ object InternalTargetConfig {
   object LoadBalancingMetricConfig {
 
     /** Validates and parses `proto`. */
+    @throws[IllegalArgumentException]("if max_load_hint is missing, non-positive, NaN or infinite")
     def fromProto(proto: LoadBalancingMetricConfigP): LoadBalancingMetricConfig = {
       LoadBalancingMetricConfig(
         maxLoadHint = proto.getMaxLoadHint,
@@ -431,7 +429,7 @@ object InternalTargetConfig {
    *
    * @param sizeLimitHint The desired maximum total size per resource. A hint because it cannot be
    *                      honored when a single key exceeds it, or when the total size across all
-   *                      Slice replicas (the total assignment size) exceeds the hint times the
+   *                      Slice replicas (the total target size) exceeds the hint times the
    *                      number of resources.
    * @throws IllegalArgumentException If `sizeLimitHint` is not a positive, finite number.
    */

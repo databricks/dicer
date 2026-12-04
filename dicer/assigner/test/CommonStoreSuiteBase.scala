@@ -31,12 +31,16 @@ import com.databricks.testing.DatabricksTest
  * Common base class for [[Store]] testing - includes common test cases and test helpers.
  */
 abstract class CommonStoreSuiteBase extends DatabricksTest with TestName {
+
+  /** Pool from which the execution contexts of stores and stream callbacks are created. */
   protected val pool: SequentialExecutionContextPool =
     SequentialExecutionContextPool.create(
       poolName = "test-pool",
       numThreads = 2,
       alertOwnerTeam = AlertOwnerTeam.CACHING_TEAM_NAME
     )
+
+  /** Random number generator with a fixed seed, used to create random proposals. */
   protected val rng: Random = new Random(42)
 
   /** Returns an instance of the particular [[Store]] implementation under test. */

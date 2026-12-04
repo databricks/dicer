@@ -89,7 +89,7 @@ class AssignmentGeneratorDriver private (
   private var assignmentWatcherCancellableOpt: Option[Cancellable] = None
 
   /** Optional watcher for Kubernetes termination signals . */
-  private var kubernetesTargetWatcherOpt: Option[KubernetesTargetWatcher] = None
+  private var kubernetesTargetWatcherOpt: Option[TargetWatcher] = None
 
   /**
    * Read-only cell containing the latest assignment from the generator.
@@ -124,6 +124,14 @@ class AssignmentGeneratorDriver private (
     // cardinality or remove the SEC metrics. See the ticket for more details.
   }
 
+  /** Starts the driver. */
+  protected def start(): Unit = {
+    sec.assertCurrentContext()
+
+    // Kick-off the state machine.
+    baseDriver.start()
+  }
+
   /** Passes the event to the state machine and logs it for simulator replay. */
   private def handleEvent(event: Event): Unit = {
     sec.assertCurrentContext()
@@ -137,55 +145,24 @@ class AssignmentGeneratorDriver private (
     )
   }
 
-  /**
-   * Informs the generator of a termination signal from Kubernetes for the Slicelet with
-   * `resourceUuid`.
-   */
-  private def onTerminationSignalFromKubernetes(resourceUuid: UUID): Unit = {
-    sec.assertCurrentContext()
-    logger.info(s"Received termination signal from Kubernetes for resourceUuid: $resourceUuid")
-    handleEvent(Event.TerminationSignalFromKubernetes(resourceUuid))
-  }
-
-  /** Starts the driver. */
-  protected def start(): Unit = {
-    sec.assertCurrentContext()
-
-    // Kick-off the state machine.
-    baseDriver.start()
-  }
-
   /** Performs an action requested of this driver by the generator state machine. */
   private def performAction(action: DriverAction): Unit = {
     sec.assertCurrentContext()
     action match {
-      case DriverAction.StartKubernetesTargetWatcher(watchTarget: KubernetesWatchTarget) =>
+      case DriverAction.StartKubernetesTargetWatcher(watchTarget: WatchTarget.Kubernetes) =>
         // Start watching Kubernetes termination signals.
         iassert(kubernetesTargetWatcherOpt.isEmpty)
         logger.info(s"Starting KubernetesTargetWatcher for $watchTarget")
 
-        val kubernetesTargetWatcher: KubernetesTargetWatcher =
+        val kubernetesTargetWatcher: TargetWatcher =
           kubernetesTargetWatcherFactory.create(watchTarget)
 
-        // The last known set of terminating pods, used to perform edge detection on the levels
-        // reported by the watcher. Only accessed on `sec` (inside the callback below).
-        //
-        // TODO(<internal bug>): Remove this after maintaining the set of terminating resources from the
-        // cluster manager in the generator.
-        var knownTerminatingPods: Set[UUID] = Set.empty
-
         // The watcher invalidates our cached view whenever its terminating set may have changed;
-        // re-read the level and emit a termination event for each newly-terminating pod.
+        // re-read the level and deliver it in full.
         val invalidationCallback: () => Unit = () =>
           sec.run {
             val terminatingPods: Set[UUID] = kubernetesTargetWatcher.getTerminatingPods()
-
-            val newTerminatingPods: Set[UUID] = terminatingPods -- knownTerminatingPods
-            for (resourceUuid: UUID <- newTerminatingPods) {
-              onTerminationSignalFromKubernetes(resourceUuid)
-            }
-
-            knownTerminatingPods = terminatingPods
+            handleEvent(Event.InformClusterManagerResources(terminatingPods))
           }
 
         kubernetesTargetWatcher.start(invalidationCallback)

@@ -2,7 +2,7 @@ package com.databricks.dicer.common
 
 import com.databricks.api.proto.dicer.common.TargetP
 import com.databricks.dicer.external.{AppTarget, KubernetesTarget, Target}
-import java.net.URI
+import java.net.{URI, URISyntaxException}
 
 /** Utility methods for [[Target]] that are internal (not part of the public API). */
 private[dicer] object TargetHelper {
@@ -47,6 +47,8 @@ private[dicer] object TargetHelper {
    *
    * @param description The string representation of the target to parse.
    */
+  @throws[IllegalArgumentException]("if description names an invalid target")
+  @throws[URISyntaxException]("if the cluster part of description is not a valid URI")
   def parse(description: String): Target = {
     if (description.startsWith("appTarget:")) {
       val delimiterIndex: Int = description.indexOf(":", 10)
@@ -167,6 +169,12 @@ private[dicer] object TargetHelper {
     private[dicer] def getTargetInstanceIdLabel: String = target match {
       case _: KubernetesTarget => ""
       case appTarget: AppTarget => appTarget.instanceId
+    }
+
+    /** Returns the "targetType" label value to use in metrics. */
+    private[dicer] def getTargetTypeLabel: String = target match {
+      case _: KubernetesTarget => "KubernetesTarget"
+      case _: AppTarget => "AppTarget"
     }
 
     /** Returns a description of the target used as a prefix for related log messages. */

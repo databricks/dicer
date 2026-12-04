@@ -171,7 +171,7 @@ class EtcdPreferredAssignerStateMachine(
       case RunState.Startup(None) =>
         // Initial onAdvance call: compute a deadline to find out the identity of the preferred
         // assigner.
-        val deadline = tickerTime + config.initialPreferredAssignerTimeout
+        val deadline: TickerTime = tickerTime + config.initialPreferredAssignerTimeout
         updateRunState(RunState.Startup(Some(deadline)))
         // Following our standard pattern, we advance again because our run state has evolved. In
         // this case, this will ensure another advance call at the deadline.
@@ -311,7 +311,7 @@ class EtcdPreferredAssignerStateMachine(
       case standbyState: RunState.Standby =>
         // If running as standby, and the heartbeat is for the current request, reset the failure
         // count and ensure an advance call at the next scheduled heartbeat time.
-        val heartbeatState = standbyState.heartbeatState.withHeartbeatSuccess(opId)
+        val heartbeatState: HeartbeatState = standbyState.heartbeatState.withHeartbeatSuccess(opId)
         updateRunState(standbyState.withHeartbeatState(heartbeatState))
         PreferredAssignerMetrics.incrementHeartbeatSuccessCount()
       case _ =>
@@ -652,7 +652,7 @@ object EtcdPreferredAssignerStateMachine {
     def withNewHeartbeatRequest(
         tickerTime: TickerTime,
         heartbeatRequest: HeartbeatRequest): HeartbeatState = {
-      var newNextHeartbeatTime = nextHeartbeatTime + interval
+      var newNextHeartbeatTime: TickerTime = nextHeartbeatTime + interval
       if (tickerTime > newNextHeartbeatTime) {
         // If we're so laggy that even the next heartbeat is already late, compute the next
         // heartbeat time relative to now.

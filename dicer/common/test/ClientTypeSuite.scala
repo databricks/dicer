@@ -2,6 +2,7 @@ package com.databricks.dicer.common
 
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[ClientType]] string and metric-label rendering. */
 class ClientTypeSuite extends DatabricksTest {
 
   test("toString") {

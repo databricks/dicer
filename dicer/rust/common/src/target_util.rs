@@ -16,18 +16,18 @@ use dicer_rust_external_types::Target;
 
 /// Parses a [`Target`] from its proto representation.
 pub fn target_from_proto(proto: &TargetP) -> Result<Target, Status> {
-    let name = proto.name();
+    let name: &str = proto.name();
 
     match proto.target_type() {
         Type::Unspecified | Type::Kubernetes => {
-            let result = match &proto.kubernetes_cluster_uri {
+            let result: anyhow::Result<Target> = match &proto.kubernetes_cluster_uri {
                 Some(cluster_uri) => new_kubernetes_target(cluster_uri, name),
                 None => Target::new(name),
             };
             result.map_err(|e| Status::invalid_argument(format!("Invalid target proto: {e}")))
         }
         Type::App => {
-            let instance_id = proto.instance_id.as_ref().ok_or_else(|| {
+            let instance_id: &String = proto.instance_id.as_ref().ok_or_else(|| {
                 Status::invalid_argument("instanceId must be defined for AppTarget")
             })?;
             new_app_target(name, instance_id.as_str())
@@ -41,7 +41,8 @@ pub fn target_to_proto(target: &Target) -> TargetP {
     match target_variant(target) {
         TargetVariant::App(app_target) => app_target_to_proto(app_target),
         TargetVariant::Kubernetes(_k8s_target) => {
-            let kubernetes_cluster_uri = get_target_cluster(target).map(|uri| uri.to_string());
+            let kubernetes_cluster_uri: Option<String> =
+                get_target_cluster(target).map(|uri| uri.to_string());
             TargetP {
                 name: Some(target.name().to_string()),
                 kubernetes_cluster_uri,

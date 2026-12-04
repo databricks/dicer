@@ -25,12 +25,17 @@ import com.databricks.dicer.friend.Squid
 /** Metrics for each sharded target/sharded resource name. */
 object TargetMetrics {
 
+  /** Counts assignment generation decisions per target, labeled by decision kind and reason. */
   private val assignmentGenerationDecisions: SafeCounter = SafeCounter.create(
     metricName = "dicer_assigner_assignment_generation_decisions_total",
     help = "Number of assignment generation decisions made for a target",
     labelNames = Seq("targetCluster", "targetName", "targetInstanceId", "decision", "reason")
   )
 
+  /**
+   * Increments [[assignmentGenerationDecisions]] for `target`, labeled with whether `decision`
+   * is to generate or skip and with its reason.
+   */
   def incrementAssignmentGenerationDecisionCount(
       target: Target,
       decision: AssignmentGenerationDecision): Unit = {
@@ -56,15 +61,23 @@ object TargetMetrics {
   /** Identifies which component fed an assignment into the assigner state machine. */
   sealed trait AssignmentDistributionSource
 
+  /** The cases of [[AssignmentDistributionSource]]. */
   object AssignmentDistributionSource {
+
+    /** The assignment was read from the assignment store or committed to it by a write. */
     case object Store extends AssignmentDistributionSource
+
+    /** The assignment was synced from a Clerk's watch request. */
     case object Clerk extends AssignmentDistributionSource
+
+    /** The assignment was synced from a Slicelet's watch request. */
     case object Slicelet extends AssignmentDistributionSource
 
     /** All cases of [[AssignmentDistributionSource]], for callers that iterate. */
     val values: Vector[AssignmentDistributionSource] = Vector(Store, Clerk, Slicelet)
   }
 
+  /** Counts assignments distributed (before fanout) per target, labeled by source. */
   @SuppressWarnings(
     Array(
       "BadMethodCall-PrometheusCounterNamingConvention",
@@ -78,6 +91,7 @@ object TargetMetrics {
     .help("Number of assignments that have been distributed (pre-fanout) for a target, by source")
     .register()
 
+  /** Increments [[numDistributedAssignments]] for `target` and `source`. */
   def incrementNumDistributedAssignments(
       target: Target,
       source: AssignmentDistributionSource): Unit = {
@@ -91,6 +105,7 @@ object TargetMetrics {
       .inc()
   }
 
+  /** Number of Slices in the most recently distributed assignment of each target. */
   private val numAssignmentSlices: Gauge = Gauge
     .build()
     .name("dicer_assigner_num_assignment_slices")
@@ -98,6 +113,7 @@ object TargetMetrics {
     .help("Number of slices in an assignment that has been distributed")
     .register()
 
+  /** Sets [[numAssignmentSlices]] for `target` to `numSlices`. */
   def setNumAssignmentSlices(target: Target, numSlices: Int): Unit = {
     numAssignmentSlices
       .labels(
@@ -108,6 +124,7 @@ object TargetMetrics {
       .set(numSlices)
   }
 
+  /** Counts assignments received per target that were not used, labeled by source and reason. */
   @SuppressWarnings(
     Array(
       "BadMethodCall-PrometheusCounterNamingConvention",
@@ -123,6 +140,7 @@ object TargetMetrics {
     )
     .register()
 
+  /** Increments [[numUnusedAssignmentDiffs]] for `target`, `source` and `reason`. */
   def incrementNumUnusedAssignmentDiffs(
       target: Target,
       source: AssignmentDistributionSource,
@@ -156,6 +174,10 @@ object TargetMetrics {
     val values: Vector[IncarnationMismatchType] = Vector(ASSIGNMENT_HIGHER, ASSIGNMENT_LOWER)
   }
 
+  /**
+   * Counts assignments received per target that belong to a different store incarnation than
+   * the generator, labeled by [[IncarnationMismatchType]].
+   */
   @SuppressWarnings(
     Array(
       "BadMethodCall-PrometheusCounterNamingConvention",
@@ -172,6 +194,7 @@ object TargetMetrics {
     )
     .register()
 
+  /** Increments [[numAssignmentStoreIncarnationMismatch]] for `target` and `mismatchType`. */
   def incrementNumAssignmentStoreIncarnationMismatch(
       target: Target,
       mismatchType: IncarnationMismatchType): Unit = {
@@ -187,6 +210,11 @@ object TargetMetrics {
 
   // Note: the new isMeaningfulAssignmentChange label will cause metrics before this change to not
   // have this label.
+  /**
+   * Counts completed assignment writes per target, labeled by canonical status code and by
+   * whether the written assignment changes the Slice map of the last known assignment. OCC check
+   * failures are recorded as FAILED_PRECONDITION.
+   */
   @SuppressWarnings(
     Array(
       "BadMethodCall-PrometheusCounterNamingConvention",
@@ -210,6 +238,10 @@ object TargetMetrics {
     )
     .register()
 
+  /**
+   * Increments [[numAssignmentWrites]] for `target`, the write's status `code` and
+   * `isMeaningfulAssignmentChange`.
+   */
   def incrementNumAssignmentWrites(
       target: Target,
       code: Code,
@@ -225,6 +257,7 @@ object TargetMetrics {
       .inc()
   }
 
+  /** Number of resources per target whose Slicelets reported a given health status. */
   private val podSetSizeReported: Gauge = Gauge
     .build()
     .name("dicer_assigner_reported_health_status_podset_size")
@@ -232,6 +265,7 @@ object TargetMetrics {
     .help("Number of resources for the target whose Slicelets reported healthStatus status")
     .register()
 
+  /** Number of resources per target that the Assigner computed to have a given health status. */
   private val podSetSizeComputed: Gauge = Gauge
     .build()
     .name("dicer_assigner_podset_size")
@@ -267,6 +301,10 @@ object TargetMetrics {
       .set(computedCount)
   }
 
+  /**
+   * Counts, per target and resource, the times the health status reported by the Slicelet
+   * differs from the one computed by the Assigner.
+   */
   private val healthStatusComputedDiffersFromReported: Counter = Counter
     .build()
     .name("dicer_assigner_health_status_computed_differs_from_reported_total")
@@ -394,6 +432,11 @@ object TargetMetrics {
 
   // TODO(<internal bug>): Remove this metric once the AppTarget migration is complete and every target is
   // canonicalized, at which point clients no longer report a separate alternative_target.
+  /**
+   * Counts watch requests per incoming target, labeled by the alternative target identity the
+   * request reported before canonicalization. The alternative target labels are empty when the
+   * request reported none.
+   */
   private val reportedAlternativeTargets: Counter = Counter
     .build()
     .name("dicer_assigner_watch_requests_alternative_targets_total")
@@ -439,6 +482,7 @@ object TargetMetrics {
       .inc()
   }
 
+  /** Number of active assignment generators per target. */
   private val numActiveGenerators: Gauge = Gauge
     .build()
     .help("The number of active generators")
@@ -446,6 +490,7 @@ object TargetMetrics {
     .labelNames("targetCluster", "targetName", "targetInstanceId")
     .register()
 
+  /** Increments [[numActiveGenerators]] for `target`. */
   def incrementNumActiveGenerators(target: Target): Unit = {
     numActiveGenerators
       .labels(
@@ -464,6 +509,7 @@ object TargetMetrics {
     .labelNames("targetCluster", "targetName", "targetInstanceId", "reason")
     .register()
 
+  /** Increments [[generatorsRemovedTotal]] for `target` and `removalReason`. */
   def incrementGeneratorsRemoved(target: Target, removalReason: GeneratorShutdownReason): Unit = {
     generatorsRemovedTotal
       .labels(
@@ -473,6 +519,46 @@ object TargetMetrics {
         removalReason.toString
       )
       .inc()
+  }
+
+  /**
+   * Gauge tracking if the generate of a target has attempted to start a
+   * [[KubernetesTargetWatcher]]. It is a best-effort record of the attempt, not the watcher's
+   * current status.
+   */
+  private val assignmentGeneratorAttemptingToWatchTarget: Gauge = Gauge
+    .build()
+    .help("1 once a generator of the target attempted to start a KubernetesTargetWatcher")
+    .name("dicer_assigner_generator_attempted_target_watching")
+    .labelNames("targetType", "targetName", "targetInstanceId")
+    .register()
+
+  /**
+   * Records that a generator of `target` attempted to start a [[KubernetesTargetWatcher]].
+   *
+   * @param target The target of the generator.
+   */
+  def setAssignmentGeneratorAttemptingToWatchTarget(target: Target): Unit = {
+    assignmentGeneratorAttemptingToWatchTarget
+      .labels(
+        target.getTargetTypeLabel,
+        target.getTargetNameLabel,
+        target.getTargetInstanceIdLabel
+      )
+      .set(1)
+  }
+
+  /**
+   * Clears the gauge that a generator attempted to watch `target`.
+   *
+   * @param target The target of the generator.
+   */
+  def removeAssignmentGeneratorAttemptingToWatchTarget(target: Target): Unit = {
+    assignmentGeneratorAttemptingToWatchTarget.remove(
+      target.getTargetTypeLabel,
+      target.getTargetNameLabel,
+      target.getTargetInstanceIdLabel
+    )
   }
 
   /** Gauge tracking the current number of targets with active generators. */
@@ -597,6 +683,7 @@ object TargetMetrics {
     .labelNames("targetCluster", "targetName", "targetInstanceId")
     .register()
 
+  /** Cumulative number of crashed resources recorded per target. */
   private val numCrashedResourcesTotal: Counter = Counter
     .build()
     .name("dicer_assigner_num_crashed_resources_total")
@@ -693,6 +780,7 @@ object TargetMetrics {
       .set(numCrashedResources.toDouble)
   }
 
+  /** Increments [[numCrashedResourcesTotal]] for `target` by `numCrashed`. */
   def incrementNumCrashedResourcesTotal(target: Target, numCrashed: Int): Unit = {
     numCrashedResourcesTotal
       .labels(
@@ -703,6 +791,7 @@ object TargetMetrics {
       .inc(numCrashed.toDouble)
   }
 
+  /** Increments [[keyOfDeathStateTransitions]] for `target` and `transitionType`. */
   def incrementKeyOfDeathStateTransitions(
       target: Target,
       transitionType: KeyOfDeathTransitionType): Unit = {
@@ -718,6 +807,7 @@ object TargetMetrics {
 
   // Metrics for generation info.
 
+  /** Generation incarnation of the latest assignment written for each target. */
   private val latestWrittenAssignmentIncarnationGauge: Gauge = Gauge
     .build()
     .name("dicer_assigner_latest_written_assignment_incarnation_gauge")
@@ -725,6 +815,10 @@ object TargetMetrics {
     .labelNames("targetCluster", "targetName", "targetInstanceId")
     .register()
 
+  /**
+   * Generation number of the latest assignment written for each target, labeled by whether it
+   * changes the Slice map of the last known assignment.
+   */
   private val latestWrittenGenerationNumberGauge: Gauge = Gauge
     .build()
     .name("dicer_assigner_latest_written_assignment_generation_gauge")
@@ -735,6 +829,10 @@ object TargetMetrics {
     .labelNames("targetCluster", "targetName", "targetInstanceId", "isMeaningfulAssignmentChange")
     .register()
 
+  /**
+   * Sets [[latestWrittenAssignmentIncarnationGauge]] and [[latestWrittenGenerationNumberGauge]]
+   * for `target` to the incarnation and number of `generation`.
+   */
   def setLatestWrittenGeneration(
       target: Target,
       generation: Generation,
@@ -756,9 +854,11 @@ object TargetMetrics {
       .set(generation.number.value)
   }
 
-  // Note: This can diverge from the latest written generation when the Assigner is not the
-  // preferred Assigner or the Assigner is starting up and is notified of an assignment through the
-  // store or a slicelet.
+  /**
+   * Generation incarnation of the latest known assignment for each target. This can diverge from
+   * the latest written generation when the Assigner is not the preferred Assigner, or when it is
+   * starting up and learns of an assignment through the store or a Slicelet.
+   */
   private val latestKnownGenerationIncarnationGauge: Gauge = Gauge
     .build()
     .name("dicer_assigner_latest_known_assignment_incarnation_gauge")
@@ -766,9 +866,11 @@ object TargetMetrics {
     .labelNames("targetCluster", "targetName", "targetInstanceId")
     .register()
 
-  // Note: This can diverge from the latest written generation when the Assigner is not the
-  // preferred Assigner or the Assigner is starting up and is notified of an assignment through the
-  // store or a slicelet.
+  /**
+   * Generation number of the latest known assignment for each target. This can diverge from the
+   * latest written generation when the Assigner is not the preferred Assigner, or when it is
+   * starting up and learns of an assignment through the store or a Slicelet.
+   */
   private val latestKnownGenerationGauge: Gauge = Gauge
     .build()
     .name("dicer_assigner_latest_known_assignment_generation_gauge")
@@ -776,6 +878,10 @@ object TargetMetrics {
     .labelNames("targetCluster", "targetName", "targetInstanceId")
     .register()
 
+  /**
+   * Sets [[latestKnownGenerationIncarnationGauge]] and [[latestKnownGenerationGauge]] for
+   * `target` to the incarnation and number of `generation`.
+   */
   def setLatestKnownGeneration(target: Target, generation: Generation): Unit = {
     latestKnownGenerationIncarnationGauge
       .labels(
@@ -822,6 +928,7 @@ object TargetMetrics {
     }
   }
 
+  /** Churn ratio due to removed resources, for the most recent and all assignments of a target. */
   private val removalChurnRatio: ChurnRatioMetric = ChurnRatioMetric(
     Gauge
       .build()
@@ -845,6 +952,7 @@ object TargetMetrics {
     }
   )
 
+  /** Churn ratio due to added resources, for the most recent and all assignments of a target. */
   private val additionChurnRatio: ChurnRatioMetric = ChurnRatioMetric(
     Gauge
       .build()
@@ -868,6 +976,7 @@ object TargetMetrics {
     }
   )
 
+  /** Churn ratio due to load balancing, for the most recent and all assignments of a target. */
   private val loadBalancingChurnRatio: ChurnRatioMetric = ChurnRatioMetric(
     Gauge
       .build()
@@ -915,6 +1024,10 @@ object TargetMetrics {
       .labelNames("targetCluster", "targetName", "targetInstanceId", "resourceHash")
       .register()
 
+  /**
+   * Per-resource load, at generation time, of a hypothetical assignment that assigns the same
+   * number of keys to each resource.
+   */
   private val staticPerResourceLoadAtGeneration =
     Gauge
       .build()
@@ -926,8 +1039,10 @@ object TargetMetrics {
       .labelNames("targetCluster", "targetName", "targetInstanceId", "resourceHash")
       .register()
 
-  // Track the maximum and minimum desired load for the current assignment at the time it is
-  // generated.
+  /**
+   * Maximum desired load per resource for the current assignment of each target, at the time it
+   * was generated.
+   */
   private val maxDesiredLoadAtGeneration = Gauge
     .build()
     .name("dicer_assigner_max_desired_load_at_generation")
@@ -937,6 +1052,10 @@ object TargetMetrics {
     .labelNames("targetCluster", "targetName", "targetInstanceId")
     .register()
 
+  /**
+   * Minimum desired load per resource for the current assignment of each target, at the time it
+   * was generated.
+   */
   private val minDesiredLoadAtGeneration = Gauge
     .build()
     .name("dicer_assigner_min_desired_load_at_generation")
@@ -946,9 +1065,11 @@ object TargetMetrics {
     .labelNames("targetCluster", "targetName", "targetInstanceId")
     .register()
 
-  // How far the size limit was relaxed when the current assignment was generated, as a fraction of
-  // the size limit hint: 0 when the hint is honored, positive when the maximum desired size per
-  // resource is above it (see<internal link>). Only reported for targets with size limits.
+  /**
+   * How far the size limit was relaxed when the current assignment was generated, as a fraction
+   * of the size limit hint: 0 when the hint is honored, positive when the maximum desired size per
+   * resource is above it (see<internal link>). Only reported for targets with size limits.
+   */
   private val sizeLimitRelaxationRatioAtGeneration = Gauge
     .build()
     .name("dicer_assigner_size_limit_relaxation_ratio_at_generation")
@@ -956,6 +1077,28 @@ object TargetMetrics {
       "How far the maximum desired size per resource exceeds the size limit hint, as a fraction " +
       "of the hint, for the current assignment at the time it is generated."
     )
+    .labelNames("targetCluster", "targetName", "targetInstanceId")
+    .register()
+
+  /**
+   * Replication threshold for the current assignment of each target, at the time it was
+   * generated. A Slice replica whose per-replica load exceeds this threshold is a candidate for
+   * replication.
+   */
+  private val replicateThresholdAtGeneration = Gauge
+    .build()
+    .name("dicer_assigner_replication_threshold_at_generation")
+    .help(
+      "Replication threshold for the current assignment at the time it is generated."
+    )
+    .labelNames("targetCluster", "targetName", "targetInstanceId")
+    .register()
+
+  /** Tracks key locality in the last reported reassignment. */
+  private val maxResourcesPer8BytePrefix = Gauge
+    .build()
+    .name("dicer_assigner_max_resources_per_8_byte_prefix")
+    .help("Maximum number of distinct resources assigned keys sharing an 8-byte prefix.")
     .labelNames("targetCluster", "targetName", "targetInstanceId")
     .register()
 
@@ -980,8 +1123,12 @@ object TargetMetrics {
    *    `churnAndLoadStats.loadStatsUniformKeyAssignment`.
    *  - Per-resource min and max desired loads that were used to generate the new assignment,
    *    indicated by `desiredLoad`.
+   *  - The replication threshold used to generate the new assignment, indicated by
+   *    `desiredLoadOpt.replicateThreshold`.
    *  - The size limit relaxation ratio used to generate the new assignment, indicated by
    *    `desiredSizeLimitOpt.relaxationRatio`.
+   *  - The maximum number of resources assigned keys sharing an 8-byte prefix in the new
+   *    assignment, included in `churnAndLoadStats.loadStatsAfter`.
    *  - The number of assigned slices per resource in the new assignment, included in
    *    `churnAndLoadStats.loadStatsAfter`.
    *
@@ -1006,9 +1153,17 @@ object TargetMetrics {
     additionChurnRatio.report(target, churnStats.additionChurnRatio)
     loadBalancingChurnRatio.report(target, churnStats.loadBalancingChurnRatio)
 
+    val loadStatsAfter: AssignmentLoadStats = churnAndLoadStats.loadStatsAfter
+    maxResourcesPer8BytePrefix
+      .labels(
+        target.getTargetClusterLabel,
+        target.getTargetNameLabel,
+        target.getTargetInstanceIdLabel
+      )
+      .set(loadStatsAfter.maxResourcesPer8BytePrefix)
+
     // Export per-resource load metrics for the current assignment and the hypothetical assignment,
     // which contains the same resources as the current assignment.
-    val loadStatsAfter: AssignmentLoadStats = churnAndLoadStats.loadStatsAfter
     val loadStatsUniformKeyAssignment: AssignmentLoadStats =
       churnAndLoadStats.loadStatsUniformKeyAssignment
     val currentResourceMapping: Map[Squid, Int] =
@@ -1066,6 +1221,14 @@ object TargetMetrics {
         )
         .set(desiredLoad.minDesiredLoadExistingResource)
 
+      // Export the replication threshold used to generate the new assignment.
+      replicateThresholdAtGeneration
+        .labels(
+          target.getTargetClusterLabel,
+          target.getTargetNameLabel,
+          target.getTargetInstanceIdLabel
+        )
+        .set(desiredLoad.replicateThreshold)
     }
     for (desiredSizeLimit: Algorithm.DesiredSizeLimit <- desiredSizeLimitOpt) {
       sizeLimitRelaxationRatioAtGeneration
@@ -1315,6 +1478,10 @@ object TargetMetrics {
       .set(cumulativeSliceCount)
   }
 
+  /**
+   * Estimated cardinality of the keys that each target's application used in the last few
+   * minutes.
+   */
   private val recentKeyCardinality: Gauge = Gauge
     .build()
     .name("dicer_assigner_recent_key_cardinality")
@@ -1452,6 +1619,7 @@ object TargetMetrics {
       )
     }
     numTopKeys.remove(targetClusterLabel, targetNameLabel, targetInstanceIdLabel)
+    maxResourcesPer8BytePrefix.remove(targetClusterLabel, targetNameLabel, targetInstanceIdLabel)
     maxDesiredLoadAtGeneration.remove(targetClusterLabel, targetNameLabel, targetInstanceIdLabel)
     minDesiredLoadAtGeneration.remove(targetClusterLabel, targetNameLabel, targetInstanceIdLabel)
     sizeLimitRelaxationRatioAtGeneration.remove(
@@ -1459,6 +1627,12 @@ object TargetMetrics {
       targetNameLabel,
       targetInstanceIdLabel
     )
+    replicateThresholdAtGeneration.remove(
+      targetClusterLabel,
+      targetNameLabel,
+      targetInstanceIdLabel
+    )
+
     // Clean up replica count distribution metrics.
     for (bucketLabel: String <- REPLICA_COUNT_BUCKETS.map(_.toDouble.toString) ++ Seq("+Inf")) {
       sliceReplicaCountHistogram.remove(
@@ -1505,6 +1679,10 @@ object TargetMetrics {
     )
   }
 
+  /**
+   * Decrements the active-generator gauge for `target`. Call once for each generator of `target`
+   * that shuts down.
+   */
   private def decrementNumActiveGenerators(target: Target): Unit = {
     numActiveGenerators
       .labels(
@@ -1623,23 +1801,37 @@ object TargetMetrics {
 
   /** The reason for shutting down a generator. */
   sealed trait GeneratorShutdownReason {
+
+    /** Returns the name of the reason, which is stable and suitable for use as a metric label. */
     def toString: String
   }
 
+  /** The cases of [[GeneratorShutdownReason]]. */
   object GeneratorShutdownReason {
+
+    /**
+     * The generator was shut down because the preferred assigner changed and this Assigner became a
+     * standby, which does not generate assignments.
+     */
     case object PREFERRED_ASSIGNER_CHANGE extends GeneratorShutdownReason {
       override def toString: String = "PREFERRED_ASSIGNER_CHANGE"
     }
 
+    /**
+     * The generator was shut down because the target's configuration changed; a new generator is
+     * created with the latest configuration on the next watch request.
+     */
     case object TARGET_CONFIG_CHANGE extends GeneratorShutdownReason {
       override def toString: String = "TARGET_CONFIG_CHANGE"
     }
 
+    /** The generator was shut down because its target received no watch requests for too long. */
     case object GENERATOR_INACTIVITY extends GeneratorShutdownReason {
       override def toString: String = "GENERATOR_INACTIVITY"
     }
   }
 
+  /** Test-only accessors for [[TargetMetrics]] internals. Production code must not use them. */
   object forTest {
 
     /** Get the semi-stable resource hashes for the given resources. */
@@ -1668,6 +1860,7 @@ object TargetMetrics {
       podSetSizeReported.clear()
       numActiveGenerators.clear()
       targetsWithActiveGenerators.clear()
+      assignmentGeneratorAttemptingToWatchTarget.clear()
       latestWrittenAssignmentIncarnationGauge.clear()
       latestWrittenGenerationNumberGauge.clear()
       latestKnownGenerationIncarnationGauge.clear()
@@ -1676,10 +1869,12 @@ object TargetMetrics {
       staticPerResourceLoadAtGeneration.clear()
       realTimeLoadPerResource.clear()
       numAssignedSlicesPerResource.clear()
+      maxResourcesPer8BytePrefix.clear()
       numTopKeys.clear()
       maxDesiredLoadAtGeneration.clear()
       minDesiredLoadAtGeneration.clear()
       sizeLimitRelaxationRatioAtGeneration.clear()
+      replicateThresholdAtGeneration.clear()
       assignmentLoadDistributionHistogram.clear()
       sliceReplicaCountHistogram.clear()
       keyOfDeathHeuristic.clear()

@@ -353,6 +353,17 @@ object AssignmentFormatter {
     }
   }
 
+  /**
+   * Appends to `builder` a table of the resources in `assignedResources`, followed by a newline.
+   * When `squidFilterOpt` is set, only that resource is shown. At most `maxResources` rows are
+   * shown, preceded by a note giving the total count when rows are omitted.
+   *
+   * @param assignedResources  resources to display.
+   * @param builder            builder to which the table is appended.
+   * @param maxResources       maximum number of resources shown in the table.
+   * @param loadPerResourceOpt optional map specifying the load for each resource.
+   * @param squidFilterOpt     if set, the only resource to display.
+   */
   private def appendResourceTableToStringBuilder(
       assignedResources: Set[Squid],
       builder: StringBuilder,
@@ -579,6 +590,17 @@ object AssignmentFormatter {
     sliceAssignmentsTable
   }
 
+  /**
+   * Creates an ASCII table with the rows for the first `maxSlices` entries of `sliceAssignments`.
+   * Each assigned entry is rendered as described in [[appendAssignmentToStringBuilder]], and each
+   * gap entry is rendered as one row with its low key and "(Gap)" in every other column.
+   *
+   * @param shortResourceAddresses short display names for the assigned resources.
+   * @param generation             the generation of the diff assignment, relative to which Slice
+   *                               generations are described.
+   * @param sliceAssignments       the entries of the diff assignment, in key order.
+   * @param maxSlices              maximum number of entries shown in the table.
+   */
   private def createSliceDiffAssignmentTable(
       shortResourceAddresses: Map[Squid, String],
       generation: Generation,

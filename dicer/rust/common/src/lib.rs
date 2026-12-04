@@ -7,6 +7,7 @@ mod client_request;
 mod client_response;
 mod client_type;
 mod common_slicez;
+mod dicer_app_identifier;
 mod dicer_internal_headers;
 mod diff_assignment;
 mod dpage_view_helpers;
@@ -62,6 +63,7 @@ pub use client_request::{
 pub use client_response::ClientResponse;
 pub use client_type::*;
 pub use common_slicez::{ClerkSubscriberSlicezData, SliceletSubscriberSlicezData};
+pub use dicer_app_identifier::DicerAppIdentifier;
 pub use dicer_internal_headers::{
     HEADER_DICER_INTERNAL_CLIENT_ID,
     HEADER_DICER_INTERNAL_TARGET_CLUSTER_URI,
@@ -93,12 +95,7 @@ pub use slice_map::{
 };
 pub use slice_set::SliceSet;
 pub use slice_util::{slice_from_proto, slice_to_proto};
-pub use subscriber_handler::{
-    ExecutorBlockerForTest,
-    HandlerLocation,
-    SliceletAssignmentServer,
-    SubscriberHandler,
-};
+pub use subscriber_handler::{ExecutorBlockerForTest, HandlerLocation, SubscriberHandler};
 pub use subslice_annotation::SubsliceAnnotation;
 pub use sync_assignment_state::SyncAssignmentState;
 pub use target_metric_labels::TargetMetricLabels;

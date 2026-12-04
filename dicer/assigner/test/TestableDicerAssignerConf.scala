@@ -30,6 +30,9 @@ class TestableDicerAssignerConf(config: Config)
     extends DicerAssignerConf(config)
     with MockFeatureFlagReaderProvider {
 
+  /** Names of targets that have dynamic configurations. */
+  private val targetNames = mutable.ArrayBuffer.empty[String]
+
   /** Sets the test value for the logging sample fraction SAFE flag. */
   def setLoggingSampleFraction(fraction: Double): Unit = {
     mockFeatureFlagReader.setMockValue(
@@ -38,9 +41,6 @@ class TestableDicerAssignerConf(config: Config)
       runtimeCtxOpt = Some(RuntimeContext.EMPTY)
     )
   }
-
-  /** Names of targets that have dynamic configurations. */
-  private val targetNames = mutable.ArrayBuffer.empty[String]
 
   /**
    * Whether requests to the Assigner are expected to come through S2S Proxy.

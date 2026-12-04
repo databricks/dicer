@@ -10,8 +10,10 @@ import java.nio.ByteBuffer;
  */
 public final class SliceKeyBuilder {
 
+  /** The underlying Scala builder that this Java wrapper delegates to; replaced on each put. */
   private com.databricks.dicer.external.SliceKeyBuilder scalaBuilder;
 
+  /** Package-private constructor. Use {@link SliceKey#newFingerprintBuilder()} for an instance. */
   SliceKeyBuilder(com.databricks.dicer.external.SliceKeyBuilder scalaBuilder) {
     this.scalaBuilder = scalaBuilder;
   }
