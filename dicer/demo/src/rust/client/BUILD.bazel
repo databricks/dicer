@@ -1,0 +1,18 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_binary")
+
+rust_binary(
+    name = "demo_client",
+    srcs = ["src/main.rs"],
+    deps = [
+        "//caching/rust/util:util_lib",
+        "//dicer/demo/proto:demo_proto_prost_lib",
+        "//dicer/demo/src/rust/common",
+        "//dicer/rust/external:external_lib",
+        "//wrappers/rust/tls",
+        "@crates//:anyhow",
+        "@crates//:rand",
+        "@crates//:tokio",
+        "@crates//:tonic",
+        "@crates//:tracing-subscriber",
+    ],
+)

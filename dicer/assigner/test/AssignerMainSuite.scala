@@ -41,7 +41,7 @@ import com.databricks.dicer.assigner.PreferredAssignerValue.SomeAssigner
 import com.databricks.rpc.DatabricksObjectMapper
 import com.databricks.caching.util.TestUtils
 import com.databricks.dicer.common.{AssignerServiceInfo, Assignment}
-import com.databricks.dicer.common.testing.{AppIdentifierTestUtils}
+import com.databricks.dicer.common.testing.{DicerAppIdentifierTestUtils}
 
 class AssignerMainSuite extends DatabricksTest with TestName {
   val etcd: EtcdTestEnvironment = EtcdTestEnvironment.create()
@@ -81,7 +81,7 @@ class AssignerMainSuite extends DatabricksTest with TestName {
 
   override def afterEach(): Unit = {
     try {
-      AppIdentifierTestUtils.clearForTest()
+      DicerAppIdentifierTestUtils.clearForTest()
     } finally {
       super.afterEach()
     }
@@ -253,7 +253,7 @@ class AssignerMainSuite extends DatabricksTest with TestName {
     // Only configure the app identifier if name or instance id is non-empty because no app
     // identifier is not the same as empty strings for the app identifier.
     if (testCase.name.nonEmpty || testCase.instanceId.nonEmpty) {
-      AppIdentifierTestUtils.configureForTest(testCase.name, testCase.instanceId)
+      DicerAppIdentifierTestUtils.configureForTest(testCase.name, testCase.instanceId)
     }
 
     runAssigner(conf, localClusterApiClientFactory) { assigner: Assigner =>
@@ -264,7 +264,7 @@ class AssignerMainSuite extends DatabricksTest with TestName {
       // Clear the app identifier before creating the Slicelet because if the app identifier is
       // invalid, the Slicelet will throw an exception. This is because there is static conf for
       // the RPC framework that depends on a valid/empty app identifier.
-      AppIdentifierTestUtils.clearForTest()
+      DicerAppIdentifierTestUtils.clearForTest()
 
       // Bound the wait so an Assigner that never publishes its info fails this test rather than
       // hanging until the Bazel test timeout.

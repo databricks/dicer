@@ -6,6 +6,7 @@ import java.time.Instant
 import scala.collection.{immutable, mutable}
 import scala.concurrent.Future
 import scala.concurrent.duration._
+import scala.util.matching.Regex
 import scala.util.{Failure, Random, Success}
 
 import io.grpc.Status
@@ -21,6 +22,8 @@ import com.databricks.caching.util.{
   FakeSequentialExecutionContext,
   FakeTypedClock,
   HyperLogLog,
+  KubernetesClusterUri,
+  LogCapturer,
   LoggingStreamCallback,
   MetricUtils,
   SequentialExecutionContext,
@@ -95,7 +98,7 @@ import com.databricks.dicer.common.testing.SliceTestUtils.{
   toSquid,
   `∞`
 }
-import com.databricks.dicer.common.SliceletData.SliceLoad
+import com.databricks.dicer.common.SliceletData.SliceMetrics
 import com.databricks.dicer.common.SliceletState
 import com.databricks.dicer.common.TargetHelper.TargetOps
 import com.databricks.dicer.common.WatchServerHelper.WATCH_RPC_TIMEOUT
@@ -132,6 +135,17 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
   /** The generator's cluster location. */
   private val GENERATOR_CLUSTER_URI: URI =
     URI.create("kubernetes-cluster:test-env/cloud1/public/region1/clustertype3/01")
+
+  /**
+   * The generator's cluster location as a [[KubernetesClusterUri]] (same as
+   * [[GENERATOR_CLUSTER_URI]]).
+   */
+  private val GENERATOR_KUBERNETES_CLUSTER_URI: KubernetesClusterUri =
+    KubernetesClusterUri.fromUri(GENERATOR_CLUSTER_URI.toASCIIString).get
+
+  /** A cluster other than the generator's, i.e. a remote cluster. */
+  private val REMOTE_CLUSTER_URI: URI =
+    URI.create("kubernetes-cluster:test-env/cloud1/public/region1/clustertype1/kjfna2")
 
   /** The default k8s namespace used by targets. */
   private val DEFAULT_K8S_NAMESPACE: String = "localhostNamespace"
@@ -939,7 +953,29 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
     createSliceletRequest(id, SyncAssignmentState.KnownGeneration(knownGeneration), target = target)
   }
 
-  /** Creates client request sent by a Slicelet with the given `id`, and `attributedLoads`. */
+  /**
+   * Creates client request sent by a Slicelet with the given `id` for the given `target`, reporting
+   * the given cluster.
+   *
+   * @param id The id of the Slicelet's resource.
+   * @param knownGeneration The assignment generation known to the Slicelet.
+   * @param target The target of the request.
+   * @param clusterUriOpt The cluster the Slicelet reports, or None if it reports none.
+   */
+  private def createSliceletRequestForTargetWithClusterUri(
+      id: Int,
+      knownGeneration: Generation,
+      target: Target,
+      clusterUriOpt: Option[KubernetesClusterUri]): ClientRequest = {
+    createSliceletRequest(
+      id,
+      SyncAssignmentState.KnownGeneration(knownGeneration),
+      target = target,
+      clusterUriOpt = clusterUriOpt
+    )
+  }
+
+  /** Creates client request sent by a Slicelet with the given `id`, and `attributedMetrics`. */
   private def createSliceletRequestWithAttributedLoads(
       id: Int,
       assignment: Assignment,
@@ -947,35 +983,44 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
     createSliceletRequest(
       id = id,
       syncState = SyncAssignmentState.KnownGeneration(assignment.generation),
-      attributedLoads = createAttributedLoads(assignment, resource(id), window)
+      attributedMetrics = createAttributedLoads(assignment, resource(id), window)
     )
   }
 
   /**
-   * Creates client request sent by a Slicelet with the given `id`, `syncState`, and
-   * `attributedLoads`.
+   * Creates client request sent by a Slicelet with the given `id`, `syncState`,
+   * `attributedMetrics`, and reported `clusterUriOpt`.
    */
   private def createSliceletRequest(
       id: Int,
       syncState: SyncAssignmentState,
-      attributedLoads: Vector[SliceLoad] = Vector.empty,
+      attributedMetrics: Vector[SliceMetrics] = Vector.empty,
       target: Target = defaultTarget,
-      state: SliceletDataP.State = SliceletDataP.State.RUNNING): ClientRequest = {
-    createSliceletRequestForSquid(resource(id), syncState, state, attributedLoads, target)
+      state: SliceletDataP.State = SliceletDataP.State.RUNNING,
+      clusterUriOpt: Option[KubernetesClusterUri] = None): ClientRequest = {
+    createSliceletRequestForSquid(
+      resource(id),
+      syncState,
+      state,
+      attributedMetrics,
+      target,
+      clusterUriOpt
+    )
   }
 
   /**
    * Creates a client request from the Slicelet identified by `squid`, with the given `syncState`,
-   * `attributedLoads`, and reported `state`. Unlike the `id`-based overload, this lets a caller
-   * supply an explicit SQUID -- e.g. one with an advanced creation time to model a new incarnation
-   * of the same resource.
+   * `attributedMetrics`, reported `state`, and reported `clusterUriOpt`. Unlike the `id`-based
+   * overload, this lets a caller supply an explicit SQUID -- e.g. one with an advanced creation
+   * time to model a new incarnation of the same resource.
    */
   private def createSliceletRequestForSquid(
       squid: Squid,
       syncState: SyncAssignmentState,
       state: SliceletDataP.State,
-      attributedLoads: Vector[SliceLoad] = Vector.empty,
-      target: Target = defaultTarget
+      attributedMetrics: Vector[SliceMetrics] = Vector.empty,
+      target: Target = defaultTarget,
+      clusterUriOpt: Option[KubernetesClusterUri] = None
   ): ClientRequest = {
     ClientRequest(
       target,
@@ -986,13 +1031,13 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
         squid,
         SliceletState.fromProto(state, target),
         DEFAULT_K8S_NAMESPACE,
-        attributedLoads = attributedLoads,
-        unattributedLoadOpt = None,
+        attributedMetrics = attributedMetrics,
+        unattributedMetricsOpt = None,
         keyCardinalityEstimateOpt = None
       ),
       supportsSerializedAssignment = true,
       alternativeTargetOpt = None,
-      clusterUriOpt = None,
+      clusterUriOpt = clusterUriOpt,
       regionUriOpt = None
     )
   }
@@ -1002,20 +1047,21 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       assignment: Assignment,
       squid: Squid,
       window: (Instant, Instant),
-      loadMap: LoadMap = LoadMap.UNIFORM_LOAD_MAP): Vector[SliceLoad] = {
+      loadMap: LoadMap = LoadMap.UNIFORM_LOAD_MAP): Vector[SliceMetrics] = {
     val (windowLowInclusive, windowHighExclusive): (Instant, Instant) = window
 
     assignment.sliceAssignments
       .filter((p: SliceAssignment) => p.resourcesSet.contains(squid))
       .map(
         entry =>
-          SliceletData.SliceLoad(
+          SliceletData.SliceMetrics(
             slice = entry.slice,
             primaryRateLoad = loadMap.getLoad(entry.slice) / entry.resourcesSet.size,
             windowLowInclusive = windowLowInclusive,
             windowHighExclusive = windowHighExclusive,
             topKeys = Seq.empty,
-            numReplicas = 1
+            numReplicas = 1,
+            loadDistributionOpt = None
           )
       )
   }
@@ -2100,20 +2146,21 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
         }
 
         // Construct load report for the Slicelet based on its assigned Slices.
-        val attributedLoads: Vector[SliceLoad] = latestAssignment.sliceAssignments.flatMap {
+        val attributedMetrics: Vector[SliceMetrics] = latestAssignment.sliceAssignments.flatMap {
           sliceAssignment: SliceAssignment =>
             if (sliceAssignment.resourcesSet.contains(sliceletData.squid)) {
               val slice: Slice = sliceAssignment.slice
               val primaryRateLoad: Double = LoadMap.UNIFORM_LOAD_MAP.getLoad(slice) * totalLoad /
                 sliceAssignment.resourcesSet.size
               Some(
-                SliceLoad(
+                SliceMetrics(
                   primaryRateLoad,
                   sec.getClock.instant().minusSeconds(120),
                   sec.getClock.instant(),
                   sliceAssignment.slice,
                   topKeys = Seq.empty,
-                  numReplicas = 1
+                  numReplicas = 1,
+                  loadDistributionOpt = None
                 )
               )
             } else {
@@ -2121,7 +2168,7 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
             }
         }
         val requestWithLoad =
-          request.copy(subscriberData = sliceletData.copy(attributedLoads = attributedLoads))
+          request.copy(subscriberData = sliceletData.copy(attributedMetrics = attributedMetrics))
         driver.onWatchRequest(requestWithLoad)
       }
     }
@@ -2181,27 +2228,48 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
     assert(getTotalLoad(loadOnlyAssignment1) == getTotalLoad(loadOnlyAssignment2))
   }
 
-  test("Watch from Slicelet triggers KubernetesTargetWatcher only once") {
+  namedGridTest("Watch from Slicelet triggers KubernetesTargetWatcher only once")(
+    Seq(
+      "kubernetesTarget" -> Target("watch-once-kubernetes-target"),
+      "appTarget" -> Target.createAppTarget("watch-once-app-target", "instance-id")
+    )
+  ) { (target: Target) =>
     // Test plan: Verify that a KubernetesTargetWatcher is created/started only once for a given
-    // target. Verify this by creating an assignment generator and sending it slicelet requests for
-    // the same target, checking that only the first triggers a StartKubernetesTargetWatcher
-    // action, and the attempted watch metric is recorded.
+    // target. Verify this by sending an assignment generator slicelet requests for the same target
+    // from the generator's cluster. Check that only the first triggers a
+    // StartKubernetesTargetWatcher action, and the attempted watch metric is recorded.
     val clock = new FakeTypedClock
     val targetConfig: InternalTargetConfig = defaultTargetConfig
     val generator: AssignmentGenerator =
-      createGenerator(createGeneratorConfig(), targetConfig, clock, assignerServiceInfoOpt = None)
+      createGenerator(
+        createGeneratorConfig(),
+        targetConfig,
+        clock,
+        assignerServiceInfoOpt = None,
+        target
+      )
+    val req: ClientRequest = createSliceletRequestForTargetWithClusterUri(
+      0,
+      Generation.EMPTY,
+      target,
+      Some(GENERATOR_KUBERNETES_CLUSTER_URI)
+    )
 
     // Create first watch for the target. Should trigger StartKubernetesTargetWatcher action.
     val watchOutput1: Output =
       generator.forTest.onEvent(
         clock.tickerTime(),
         clock.instant(),
-        Event.WatchRequest(createSliceletRequest(0, Generation.EMPTY))
+        Event.WatchRequest(req)
       )
     assert(
       watchOutput1.nextTickerTime == clock.tickerTime() + 30.seconds
     )
-    val watchTarget = kubernetesWatchTarget
+    val watchTarget: WatchTarget.Kubernetes =
+      WatchTarget.Kubernetes(
+        appName = target.getKubernetesAppName,
+        namespace = DEFAULT_K8S_NAMESPACE
+      )
     assert(watchOutput1.actions == Seq(StartKubernetesTargetWatcher(watchTarget)))
 
     // Create second watch for the target. Should NOT trigger StartKubernetesTargetWatcher action.
@@ -2209,7 +2277,7 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       generator.forTest.onEvent(
         clock.tickerTime(),
         clock.instant(),
-        Event.WatchRequest(createSliceletRequest(0, Generation.EMPTY))
+        Event.WatchRequest(req)
       )
     assert(
       watchOutput2.nextTickerTime == clock.tickerTime() + 30.seconds
@@ -2218,7 +2286,6 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
 
     // Create third watch for the target with a new namespace, should not trigger
     // StartKubernetesTargetWatcher action.
-    val req = createSliceletRequest(0, Generation.EMPTY)
     val sliceletData: SliceletData = req.subscriberData match {
       case data: SliceletData => data
       case ClerkData => fail(s"Expected SliceletData, got ${req.subscriberData}")
@@ -2239,8 +2306,7 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
 
     // Verify: The attempted watch metric is recorded.
     assert(
-      TargetMetricsUtils.getAssignmentGeneratorAttemptingToWatchTargetOpt(defaultTarget) ==
-      Some(1.0)
+      TargetMetricsUtils.getAssignmentGeneratorAttemptingToWatchTargetOpt(target) == Some(1.0)
     )
   }
 
@@ -2310,10 +2376,12 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
   test("Watch from local cluster Slicelet triggers KubernetesTargetWatcher, else does not") {
     // Test plan: Verify that a watch request from a local cluster Slicelet triggers creation of a
     // Kubernetes watcher for the target, and otherwise does not. Verify this by delivering a
-    // WatchRequest event to the state machine for local cluster targets (where some have the
-    // cluster URI explicitly set in the Target and some do not) and also remote cluster targets,
-    // and checking that the generator issues a StartKubernetesTargetWatcher action in response to
-    // the former but not the latter.
+    // WatchRequest event to the state machine for local cluster targets (KubernetesTargets with or
+    // without the cluster URI explicitly set, and AppTargets whose Slicelet reports the local
+    // cluster) and also remote cluster targets (a remote KubernetesTarget, and AppTargets whose
+    // Slicelet reports a remote cluster or none), and checking that the generator issues a
+    // StartKubernetesTargetWatcher action in response to the former but not the latter. Also verify
+    // that the attempted Kubernetes target watching gauge is only set for local cases.
     val clock = new FakeTypedClock
 
     // Verify: Case 1 - Local cluster Slicelet watch request where Target has no explicit cluster
@@ -2343,6 +2411,9 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
             )
           )
         )
+      )
+      assert(
+        TargetMetricsUtils.getAssignmentGeneratorAttemptingToWatchTargetOpt(target) == Some(1.0)
       )
     }
 
@@ -2374,14 +2445,17 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
           )
         )
       )
+      assert(
+        TargetMetricsUtils.getAssignmentGeneratorAttemptingToWatchTargetOpt(target) == Some(1.0)
+      )
     }
 
     // Verify: Case 3 - Remote cluster Slicelet watch request (does not trigger creation of a k8s
     // target watcher).
     {
-      val clusterUri = URI.create("kubernetes-cluster:test-env/cloud1/public/region1/clustertype1/kjfna2")
-      assert(GENERATOR_CLUSTER_URI != clusterUri)
-      val target = Target.createKubernetesTarget(clusterUri, "remote-cluster-target")
+      assert(GENERATOR_CLUSTER_URI != REMOTE_CLUSTER_URI)
+      val target =
+        Target.createKubernetesTarget(REMOTE_CLUSTER_URI, "remote-cluster-gauge-target")
       val generator: AssignmentGenerator =
         createGenerator(
           createGeneratorConfig(),
@@ -2397,6 +2471,96 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
           Event.WatchRequest(createSliceletRequestForTarget(0, Generation.EMPTY, target))
         )
       assert(watchOutput.actions.isEmpty)
+      assert(
+        TargetMetricsUtils
+          .getAssignmentGeneratorAttemptingToWatchTargetOpt(target)
+          .isEmpty
+      )
+    }
+
+    // Verify: Case 4 - AppTarget Slicelet watch request reporting the generator's cluster
+    // (triggers creation of a k8s target watcher).
+    {
+      val target: Target = Target.createAppTarget("local-app-target", "instance-id")
+      val generator: AssignmentGenerator =
+        createGenerator(
+          createGeneratorConfig(),
+          defaultTargetConfig,
+          clock,
+          assignerServiceInfoOpt = None,
+          target
+        )
+      val watchOutput: Output =
+        generator.forTest.onEvent(
+          clock.tickerTime(),
+          clock.instant(),
+          Event.WatchRequest(
+            createSliceletRequestForTargetWithClusterUri(
+              0,
+              Generation.EMPTY,
+              target,
+              Some(GENERATOR_KUBERNETES_CLUSTER_URI)
+            )
+          )
+        )
+      assert(
+        watchOutput.actions == Seq(
+          StartKubernetesTargetWatcher(
+            WatchTarget.Kubernetes(
+              appName = target.getKubernetesAppName,
+              namespace = DEFAULT_K8S_NAMESPACE
+            )
+          )
+        )
+      )
+      assert(
+        TargetMetricsUtils
+          .getAssignmentGeneratorAttemptingToWatchTargetOpt(target) ==
+        Some(1.0)
+      )
+    }
+
+    // Verify: Case 5 - AppTarget Slicelet watch requests reporting a remote cluster or no cluster
+    // (do not trigger creation of a k8s target watcher). Verify that a warning is logged for an
+    // AppTarget with no cluster URI.
+    {
+      val remoteClusterUri: KubernetesClusterUri =
+        KubernetesClusterUri.fromUri(REMOTE_CLUSTER_URI.toASCIIString).get
+      assert(GENERATOR_KUBERNETES_CLUSTER_URI != remoteClusterUri)
+      val target: Target = Target.createAppTarget("remote-app-target", "instance-id")
+      val generator: AssignmentGenerator =
+        createGenerator(
+          createGeneratorConfig(),
+          defaultTargetConfig,
+          clock,
+          assignerServiceInfoOpt = None,
+          target
+        )
+      for (clusterUriOpt: Option[KubernetesClusterUri] <- Seq(Some(remoteClusterUri), None)) {
+        // The warning about a missing cluster URI is logged only when the request has none.
+        LogCapturer.withCapturer(new Regex("Not watching AppTarget .* has no cluster URI")) {
+          capturer: LogCapturer =>
+            val watchOutput: Output = generator.forTest.onEvent(
+              clock.tickerTime(),
+              clock.instant(),
+              Event.WatchRequest(
+                createSliceletRequestForTargetWithClusterUri(
+                  0,
+                  Generation.EMPTY,
+                  target,
+                  clusterUriOpt
+                )
+              )
+            )
+            assert(watchOutput.actions.isEmpty)
+            assert(capturer.getCapturedEvents.nonEmpty == clusterUriOpt.isEmpty)
+        }
+        assert(
+          TargetMetricsUtils
+            .getAssignmentGeneratorAttemptingToWatchTargetOpt(target)
+            .isEmpty
+        )
+      }
     }
   }
 
@@ -2530,9 +2694,8 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
     // not want to alert on these cases). Verify this by delivering such requests to the state
     // machine and checking that the generator does increment the PrefixLogger's error_count metric.
     val clock = new FakeTypedClock
-    val clusterUri = URI.create("kubernetes-cluster:test-env/cloud1/public/region1/clustertype1/kjfna2")
-    assert(GENERATOR_CLUSTER_URI != clusterUri)
-    val target = Target.createKubernetesTarget(clusterUri, "remote-cluster-target")
+    assert(GENERATOR_CLUSTER_URI != REMOTE_CLUSTER_URI)
+    val target = Target.createKubernetesTarget(REMOTE_CLUSTER_URI, "remote-cluster-target")
     val config: AssignmentGenerator.Config = createGeneratorConfig()
     val generator: AssignmentGenerator =
       createGenerator(config, defaultTargetConfig, clock, assignerServiceInfoOpt = None, target)
@@ -4328,14 +4491,14 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
 
       // Use the existing load in the input assignment so that the current assignment is still
       // load balanced.
-      val attributedLoads: Vector[SliceLoad] = createAttributedLoads(
+      val attributedMetrics: Vector[SliceMetrics] = createAttributedLoads(
         loadBalancedAssignment,
         sliceletData.squid,
         loadMap = loadMap,
         window = (sec.getClock.instant().minusSeconds(120), sec.getClock.instant())
       )
       val requestWithLoad =
-        request.copy(subscriberData = sliceletData.copy(attributedLoads = attributedLoads))
+        request.copy(subscriberData = sliceletData.copy(attributedMetrics = attributedMetrics))
       driver.onWatchRequest(requestWithLoad)
     }
 
@@ -4454,14 +4617,14 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       val sliceletData = request.subscriberData.asInstanceOf[SliceletData]
 
       // Construct load report for the Slicelet based on its assigned slices.
-      val attributedLoads: Vector[SliceLoad] = createAttributedLoads(
+      val attributedMetrics: Vector[SliceMetrics] = createAttributedLoads(
         asn,
         sliceletData.squid,
         loadMap = loadMap,
         window = (sec.getClock.instant().minusSeconds(120), sec.getClock.instant())
       )
       val requestWithLoad =
-        request.copy(subscriberData = sliceletData.copy(attributedLoads = attributedLoads))
+        request.copy(subscriberData = sliceletData.copy(attributedMetrics = attributedMetrics))
       driver.onWatchRequest(requestWithLoad)
     }
     // Advance the clock the rest of the UNHEALTHY_TIMEOUT_PERIOD so that the generator will
@@ -4635,13 +4798,14 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
     )
   }
 
-  gridTest("Number of replicas in SliceLoad report is respected")(Seq(1, 2, 5, 10)) {
+  gridTest("Number of replicas in SliceMetrics report is respected")(Seq(1, 2, 5, 10)) {
     injectedNumReplicas: Int =>
-      // Test plan: Verify that the `SliceLoad.numReplicas` field in the watch requests from
+      // Test plan: Verify that the `SliceMetrics.numReplicas` field in the watch requests from
       // Slicelets is respected by the assignment generator and will be used in load calculation.
-      // Verify this by manually sending WatchRequests to the generator, containing a SliceLoad with
-      // customized per-replica load values and `numReplicas` values. Verifying that the generator
-      // will generate a new assignment whose total load equals to the total customized per-replica
+      // Verify this by manually sending WatchRequests to the generator, containing a SliceMetrics
+      // with customized per-replica load values and `numReplicas` values. Verify that the
+      // generator generates a new assignment whose total load equals the total customized
+      // per-replica
       // load value scaled by the customized number of replicas, meaning that the `numReplicas` is
       // accepted by the generator and considered in the load calculation.
       //
@@ -4672,15 +4836,15 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
       // load in the new assignment. The SliceLoads' `numReplicas` fields are overridden with the
       // injected value.
       val injectedLoadMap: LoadMap = LoadMap.UNIFORM_LOAD_MAP.withAddedUniformLoad(20250308)
-      val sliceLoadsWithInjectedNumReplicas: Vector[SliceLoad] = {
-        val sliceLoads: Vector[SliceLoad] = createAttributedLoads(
+      val sliceLoadsWithInjectedNumReplicas: Vector[SliceMetrics] = {
+        val sliceLoads: Vector[SliceMetrics] = createAttributedLoads(
           initialAssignment,
           resource(0),
           window = (sec.getClock.instant().minusSeconds(120), sec.getClock.instant()),
           injectedLoadMap
         )
-        sliceLoads.map { sliceLoad: SliceLoad =>
-          sliceLoad.copy(numReplicas = injectedNumReplicas)
+        sliceLoads.map { sliceMetrics: SliceMetrics =>
+          sliceMetrics.copy(numReplicas = injectedNumReplicas)
         }
       }
       driver.onWatchRequest(
@@ -5788,8 +5952,8 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
           SliceTestUtils.createTestSquid("test"),
           SliceletState.Running,
           "localhostNamespace",
-          attributedLoads = Vector.empty,
-          unattributedLoadOpt = None,
+          attributedMetrics = Vector.empty,
+          unattributedMetricsOpt = None,
           keyCardinalityEstimateOpt = Some(requestHll)
         ),
         supportsSerializedAssignment = true,

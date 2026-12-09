@@ -223,8 +223,8 @@ abstract class RangeShardingIntegrationSuiteBase extends DatabricksTest {
               case (_: RequestHeaders, request: ClientRequest) =>
                 request.subscriberData match {
                   case sliceletData: SliceletData =>
-                    sliceletData.attributedLoads.exists { load: SliceletData.SliceLoad =>
-                      load.loadDistributionOpt.exists((_: LoadDistribution).points.nonEmpty)
+                    sliceletData.attributedMetrics.exists { metrics: SliceletData.SliceMetrics =>
+                      metrics.loadDistributionOpt.exists((_: LoadDistribution).points.nonEmpty)
                     }
                   case _ => false
                 }

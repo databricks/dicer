@@ -126,7 +126,21 @@ object Slicelet {
  * {{{
  *   Using.resource(slicelet.createHandle(key)) { handle: SliceKeyHandle =>
  *     handle.incrementLoadBy(1000)
+ *     // Serve misdirected requests too. Dicer already records them as metrics.
  *     processRequest(handle, req)
+ *   }
+ *
+ *   def processRequest(handle: SliceKeyHandle, req: Request): Unit = {
+ *     val state = readFromDb()
+ *     ...
+ *     // The write is required, so do it even when this pod is not assigned the key. Two pods can
+ *     // write at the same time, so the database transaction must detect such conflicts.
+ *     writeToDb(newState)
+ *     // Skip optional work, such as filling a local cache, when this pod is not assigned the key.
+ *     // The check is best effort. It must not decide whether a required write happens.
+ *     if (handle.isAssignedContinuously) {
+ *       updateLocalCache(newState)
+ *     }
  *   }
  * }}}
  *

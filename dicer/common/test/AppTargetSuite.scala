@@ -198,6 +198,9 @@ private class AppTargetSuite extends DatabricksTest {
 
   test("equality") {
     // Test plan: verify that app target equality and hash codes are based on name and instance id.
+    // Do this by building, for each valid target, a group with an independently constructed equal
+    // copy, and calling TestUtils.checkEquality, which checks equality and hashCode within groups
+    // and inequality across groups.
     TestUtils.checkEquality(
       groups = VALID_TARGETS.zipWithIndex
         .map {

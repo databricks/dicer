@@ -110,6 +110,10 @@ message CreateSliceletRequestP {
   // default.
   repeated string force_enabled_features = 7;
 
+  // OPTIONAL. Whether the Slicelet serves Clerks with TLS, using the test TLS options. Defaults to
+  // true. When false, the Slicelet serves plain HTTP, which Clerks without TLS need.
+  optional bool serve_tls = 8;
+
   reserved 1;
 }
 

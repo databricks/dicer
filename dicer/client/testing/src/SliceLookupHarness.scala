@@ -54,7 +54,13 @@ trait SliceLookupHarness {
   def getSlicezData: ClientTargetSlicezData
 }
 
-/** The [[SliceLookupHarness]] that exercises the Scala [[SliceLookup]] implementation. */
+/**
+ * The [[SliceLookupHarness]] that exercises the Scala [[SliceLookup]] implementation.
+ *
+ * @param sliceLookup The Scala SliceLookup to wrap.
+ * @param subscriberDataSupplier Supplies subscriber data to [[SliceLookup.start]] when [[start]] is
+ *                               called.
+ */
 class ScalaSliceLookupHarness(
     sliceLookup: SliceLookup,
     subscriberDataSupplier: () => SubscriberData)

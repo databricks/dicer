@@ -207,8 +207,8 @@ abstract class ClerkMetricsSuiteBase extends DatabricksTest with TestName {
     "observeGetNextStubForKeyPickedResourceCount records each observation"
   ) {
     // Test plan: Verify that observeGetNextStubForKeyPickedResourceCount records each call into
-    // the histogram. Verify by calling with different values and assert that the total sum matches
-    // the sum of all observations.
+    // the histogram. Check the retained boundaries, cumulative counts, and total sum with samples
+    // at, between, and above the finite boundaries.
     val factoryContext: String = "clerk"
 
     /**
@@ -244,6 +244,18 @@ abstract class ClerkMetricsSuiteBase extends DatabricksTest with TestName {
     // Verify: The histogram recorded one observation per call, summing to the observed total.
     assertResult(21.0)(
       getNextStubForKeyPickedResourceCountHistogramSum(defaultTarget, factoryContext)
+    )
+    MetricUtils.assertHistogramBucketsAndCounts(
+      expectedBuckets = Seq(1.0, 2.0, 4.0, 6.0, 8.0, 10.0),
+      expectedBucketCounts = Seq(1, 1, 1, 2, 2, 2, 3),
+      registry = registry,
+      metric = "dicer_clerk_getnextstubforkey_picked_resource_count_histogram",
+      labels = Map(
+        "targetCluster" -> defaultTarget.getTargetClusterLabel,
+        "targetName" -> defaultTarget.getTargetNameLabel,
+        "targetInstanceId" -> defaultTarget.getTargetInstanceIdLabel,
+        "factoryContext" -> factoryContext
+      )
     )
   }
 }

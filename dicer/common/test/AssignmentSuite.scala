@@ -193,7 +193,10 @@ class AssignmentSuite extends DatabricksTest {
   }
 
   test("Assignment fromDiff failure") {
-    // Test plan: Verify the failure cases for Assignment.fromDiff.
+    // Test plan: Verify that Assignment.fromDiff returns the expected DiffUnused reason (e.g.
+    // INCONSISTENCY or TOO_STALE_DIFF) when a diff cannot be applied. Do this by parsing the known
+    // and diff assignments of each shared failure test case and comparing the result with the
+    // case's expected reason.
 
     for (testCase: FromDiffFailureTestCaseP <- TEST_DATA.fromDiffFailureTestCases) {
       val knownAssignmentOpt: Option[Assignment] =

@@ -128,7 +128,7 @@ class TopKeysSuite extends DatabricksTest {
       assert(watchRequestOpt.isDefined)
       watchRequestOpt.get.subscriberData match {
         case sliceletData: SliceletData =>
-          assert(sliceletData.attributedLoads.exists(_.topKeys.nonEmpty))
+          assert(sliceletData.attributedMetrics.exists(_.topKeys.nonEmpty))
         case data => ifail(s"Expected slicelet data, but got $data")
       }
     }

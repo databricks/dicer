@@ -11,10 +11,15 @@ import com.databricks.dicer.common.testing.InterceptableStore.{
   WatchAssignmentsState
 }
 import io.grpc.Status
+import javax.annotation.concurrent.GuardedBy
 
 /**
  * [[Store]] that wraps another and allows assignment writes and assignment-watching callbacks to be
  * blocked for individual targets.
+ *
+ * @param sec The context that serializes all interception state. Callers of the methods that block
+ *            and unblock writes or callbacks must run on it.
+ * @param store The wrapped store to which writes, reads and watches are forwarded.
  */
 class InterceptableStore(val sec: SequentialExecutionContext, private val store: Store)
     extends Store {
@@ -70,22 +75,20 @@ class InterceptableStore(val sec: SequentialExecutionContext, private val store:
   }
 
   /**
-   * REQUIRES: must be called on `sec`.
-   *
    * Blocks write attempts for the given `target`. Any [[writeAssignment]] requests handled while
    * the target is blocked are enqueued, to be executed when [[unblockAssignmentWrites]] is called.
    */
+  @GuardedBy("sec")
   def blockAssignmentWrites(target: Target): Unit = {
     sec.assertCurrentContext()
     blockedWriteState.getOrElseUpdate(target, mutable.ArrayBuffer())
   }
 
   /**
-   * REQUIRES: must be called on `sec`.
-   *
    * Returns any assignment writes that are currently deferred (due to blocking) for the given
    * target.
    */
+  @GuardedBy("sec")
   def getDeferredAssignments(target: Target): Vector[ProposedAssignment] = {
     sec.assertCurrentContext()
     blockedWriteState.get(target) match {
@@ -100,12 +103,11 @@ class InterceptableStore(val sec: SequentialExecutionContext, private val store:
   }
 
   /**
-   * REQUIRES: must be called on `sec`.
-   *
    * Unblocks assignment writes for the given `target`. Any [[writeAssignment]] requests deferred
    * while the target was blocked are executed, and subsequent [[writeAssignment]] requests will go
    * through.
    */
+  @GuardedBy("sec")
   def unblockAssignmentWrites(target: Target): Unit = {
     blockedWriteState.remove(target) match {
       case Some(deferredWrites) =>
@@ -131,22 +133,18 @@ class InterceptableStore(val sec: SequentialExecutionContext, private val store:
   }
 
   /**
-   * REQUIRES: must be called on `sec`.
-   *
    * Stops new assignments from being published to [[watchAssignments]] callbacks. Any assignments
    * that would have been published while the callbacks are blocked will be queued and published
    * once the target is unblocked via `unblockWatchAssignmentsCallbacks`.
    */
+  @GuardedBy("sec")
   def blockWatchAssignmentsCallbacks(target: Target): Unit = {
     sec.assertCurrentContext()
     getWatchAssignmentsState(target).setBlocked(blocked = true)
   }
 
-  /**
-   * REQUIRES: must be called on `sec`.
-   *
-   * Resumes publishing new assignments to [[watchAssignments]] callbacks.
-   */
+  /** Resumes publishing new assignments to [[watchAssignments]] callbacks. */
+  @GuardedBy("sec")
   def unblockWatchAssignmentsCallbacks(target: Target): Unit = {
     sec.assertCurrentContext()
     getWatchAssignmentsState(target).setBlocked(blocked = false)
@@ -157,6 +155,7 @@ class InterceptableStore(val sec: SequentialExecutionContext, private val store:
   }
 
   /** Returns the [[WatchAssignmentsState]] for `target`, creating one if necessary. */
+  @GuardedBy("sec")
   private def getWatchAssignmentsState(target: Target) = {
     sec.assertCurrentContext()
     watchAssignmentsState.getOrElseUpdate(target, new WatchAssignmentsState(sec, target))

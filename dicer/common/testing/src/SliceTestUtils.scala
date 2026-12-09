@@ -584,6 +584,10 @@ object SliceTestUtils extends Assertions {
     ProposedSliceAssignment.createSliceMap(sliceAssignments)
   }
 
+  /**
+   * Returns a fixed five-Slice proposal over Pod0..Pod3 covering the full key space, split at
+   * "Dori", "Fili", "Kili" and "Nori".
+   */
   def sampleProposal(): SliceMap[ProposedSliceAssignment] = {
     createProposal(
       ("" -- "Dori") -> Seq("Pod2"),
@@ -591,39 +595,6 @@ object SliceTestUtils extends Assertions {
       ("Fili" -- "Kili") -> Seq("Pod1"),
       ("Kili" -- "Nori") -> Seq("Pod2"),
       ("Nori" -- ∞) -> Seq("Pod3")
-    )
-  }
-
-  /**
-   * Creates a [[ProposedSliceAssignment]] mapping `slice` to `resources`. Assigns
-   * [[ProposedSliceAssignment.primaryRateLoadOpt]] assuming uniform load in the key
-   * space.
-   */
-  private[common] def createProposedSliceAssignmentAssumingUniformLoad(
-      slice: Slice,
-      resources: Iterable[Squid]): ProposedSliceAssignment = {
-    ProposedSliceAssignment(
-      slice,
-      resources.toSet,
-      primaryRateLoadOpt = Some(LoadMap.UNIFORM_LOAD_MAP.getLoad(slice))
-    )
-  }
-
-  /**
-   * Creates a [[SliceAssignment]] mapping `slice` to `resources` as of `generation` and
-   * with the given `subsliceAnnotationsByResource`. Assigns [[SliceAssignment.primaryRateLoadOpt]]
-   * assuming uniform load in the key space.
-   */
-  private[common] def createSliceAssignmentAssumingUniformLoad(
-      slice: Slice,
-      generation: Generation,
-      resources: Iterable[Squid],
-      subsliceAnnotationsByResource: Map[Squid, Vector[SubsliceAnnotation]]): SliceAssignment = {
-    SliceAssignment(
-      sliceWithResources = SliceWithResources(slice, resources.toSet),
-      generation,
-      subsliceAnnotationsByResource,
-      primaryRateLoadOpt = Some(LoadMap.UNIFORM_LOAD_MAP.getLoad(slice))
     )
   }
 
@@ -968,34 +939,6 @@ object SliceTestUtils extends Assertions {
         primaryRateLoadPerSlice: Double): SliceTestUtils.ProposedAssignmentEntry.Subdivided = {
       withPrimaryRateLoad(primaryRateLoadPerSlice * n).subdivide(n)
     }
-  }
-
-  /**
-   * REQUIRES: `n` is positive and `slice` can be subdivided into `n` parts. For example,
-   * ["a", "a\0") can not be subdivided because there is no key between "a" and "a\0".
-   *
-   * Subdivides `slice` into `n` parts that are roughly equal weight per the assumptions of a
-   * uniform [[LoadMap]].
-   */
-  private def subdivideSlice(n: Int, slice: Slice): Seq[Slice] = {
-    // Implementation uses `LoadMap`'s apportioning support to break up the Slice into ~uniformly
-    // loaded subslices, assuming uniform load in the requested Slice.
-    val loadMap: LoadMap = LoadMap.newBuilder().putLoad(LoadMap.Entry(slice, 1.0)).build()
-    val subdivisions = Seq.newBuilder[Slice]
-    var previousHigh: SliceKey = slice.lowInclusive
-    for (_ <- 0 until n - 1) {
-      val split: LoadMap.Split = loadMap.getSplit(Slice.atLeast(previousHigh), 1.0 / n)
-      require(
-        split.splitKey.isFinite && split.splitKey > previousHigh,
-        s"subdividing failed: previousHigh=$previousHigh, split=$split"
-      )
-      subdivisions += Slice(previousHigh, split.splitKey)
-      previousHigh = split.splitKey.asFinite
-    }
-    // Last subdivision is the remainder.
-    require(previousHigh < slice.highExclusive, "subdividing failed")
-    subdivisions += Slice(previousHigh, slice.highExclusive)
-    subdivisions.result()
   }
 
   /**
@@ -1349,5 +1292,66 @@ object SliceTestUtils extends Assertions {
     ).await {
       assert(watchTracker.totalChange() - watchesAtStart >= watchRequestsOverCeiling)
     }
+  }
+
+  /**
+   * Creates a [[ProposedSliceAssignment]] mapping `slice` to `resources`. Assigns
+   * [[ProposedSliceAssignment.primaryRateLoadOpt]] assuming uniform load in the key
+   * space.
+   */
+  private[common] def createProposedSliceAssignmentAssumingUniformLoad(
+      slice: Slice,
+      resources: Iterable[Squid]): ProposedSliceAssignment = {
+    ProposedSliceAssignment(
+      slice,
+      resources.toSet,
+      primaryRateLoadOpt = Some(LoadMap.UNIFORM_LOAD_MAP.getLoad(slice))
+    )
+  }
+
+  /**
+   * Creates a [[SliceAssignment]] mapping `slice` to `resources` as of `generation` and
+   * with the given `subsliceAnnotationsByResource`. Assigns [[SliceAssignment.primaryRateLoadOpt]]
+   * assuming uniform load in the key space.
+   */
+  private[common] def createSliceAssignmentAssumingUniformLoad(
+      slice: Slice,
+      generation: Generation,
+      resources: Iterable[Squid],
+      subsliceAnnotationsByResource: Map[Squid, Vector[SubsliceAnnotation]]): SliceAssignment = {
+    SliceAssignment(
+      sliceWithResources = SliceWithResources(slice, resources.toSet),
+      generation,
+      subsliceAnnotationsByResource,
+      primaryRateLoadOpt = Some(LoadMap.UNIFORM_LOAD_MAP.getLoad(slice))
+    )
+  }
+
+  /**
+   * REQUIRES: `n` is positive and `slice` can be subdivided into `n` parts. For example,
+   * ["a", "a\0") can not be subdivided because there is no key between "a" and "a\0".
+   *
+   * Subdivides `slice` into `n` parts that are roughly equal weight per the assumptions of a
+   * uniform [[LoadMap]].
+   */
+  private def subdivideSlice(n: Int, slice: Slice): Seq[Slice] = {
+    // Implementation uses `LoadMap`'s apportioning support to break up the Slice into ~uniformly
+    // loaded subslices, assuming uniform load in the requested Slice.
+    val loadMap: LoadMap = LoadMap.newBuilder().putLoad(LoadMap.Entry(slice, 1.0)).build()
+    val subdivisions = Seq.newBuilder[Slice]
+    var previousHigh: SliceKey = slice.lowInclusive
+    for (_ <- 0 until n - 1) {
+      val split: LoadMap.Split = loadMap.getSplit(Slice.atLeast(previousHigh), 1.0 / n)
+      require(
+        split.splitKey.isFinite && split.splitKey > previousHigh,
+        s"subdividing failed: previousHigh=$previousHigh, split=$split"
+      )
+      subdivisions += Slice(previousHigh, split.splitKey)
+      previousHigh = split.splitKey.asFinite
+    }
+    // Last subdivision is the remainder.
+    require(previousHigh < slice.highExclusive, "subdividing failed")
+    subdivisions += Slice(previousHigh, slice.highExclusive)
+    subdivisions.result()
   }
 }

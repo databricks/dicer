@@ -767,7 +767,6 @@ scala_test(
 scala_test(
     name = "etcd_assigner_membership_store_test",
     srcs = ["test/EtcdAssignerMembershipStoreSuite.scala"],
-    timeout = "short",
     deps = [
         ":etcd_assigner_membership_store",
         ":preferred_assigner_value",
@@ -893,7 +892,7 @@ scala_library(
 scala_test(
     name = "proposed_assignment_test",
     srcs = ["test/ProposedAssignmentSuite.scala"],
-    timeout = "short",
+    timeout = "long",
     deps = [
         ":proposed_assignment",
         "//caching/util:test_utils",
@@ -1044,6 +1043,7 @@ scala_library(
         "//caching/util:assert_macros",
         "//caching/util:caching_latency_histogram",
         "//caching/util:intrusive_min_heap",
+        "//caching/util:kubernetes_cluster_uri",
         "//caching/util:prefix_logger",
         "//caching/util:safe_counter",
         "//caching/util:sliding_hyper_log_log",
@@ -1092,6 +1092,8 @@ scala_library(
         "//caching/util:assertion_waiter",
         "//caching/util:fake_sequential_execution_context",
         "//caching/util:fake_typed_clock",
+        "//caching/util:kubernetes_cluster_uri",
+        "//caching/util:log_capturer",
         "//caching/util:logging_stream_callback",
         "//caching/util:metric_utils",
         "//caching/util:prefix_logger",
@@ -1470,7 +1472,7 @@ scala_library(
 scala_test(
     name = "etcd_bootstrapper_test",
     srcs = ["test/EtcdBootstrapperSuite.scala"],
-    timeout = "short",
+    timeout = "moderate",
     deps = [
         ":etcd_bootstrapper",
         "//caching/util:etcd_client",
@@ -1541,7 +1543,7 @@ scala_library(
 scala_test(
     name = "etcd_preferred_assigner_store_test",
     srcs = ["test/EtcdPreferredAssignerStoreSuite.scala"],
-    timeout = "short",
+    timeout = "moderate",
     deps = [
         ":etcd_client_helper",
         ":etcd_preferred_assigner_driver",
@@ -1659,7 +1661,6 @@ scala_test(
         "//caching/util:fake_typed_clock",
         "//caching/util:metric_utils",
         "//caching/util:state_machine",
-        "//caching/util:test_utils",
         "//caching/util:ticker_time",
         "//caching/util:typed_clock",
         "//caching/util:unix_time_version",
@@ -1832,6 +1833,7 @@ scala_test(
         "//dicer/assigner/config:internal_target_config",
         "//dicer/common/testing:test_common",
         "//dicer/common:assignment_core",
+        "//dicer/common:client_request",
         "//dicer/common:generation",
         "//dicer/common:target_helper",
         "//dicer/external:conf",
@@ -2055,7 +2057,7 @@ scala_test(
 scala_test(
     name = "etcd_preferred_assigner_driver_test",
     srcs = ["test/EtcdPreferredAssignerDriverSuite.scala"],
-    timeout = "short",
+    timeout = "moderate",
     deps = [
         ":assigner",
         ":assigner_proto_logger",

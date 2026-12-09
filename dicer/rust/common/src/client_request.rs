@@ -305,8 +305,8 @@ pub struct SliceletData {
     squid: Squid,
     state: StateP,
     kubernetes_namespace: String,
-    attributed_loads: Vec<SliceLoad>,
-    unattributed_load_opt: Option<SliceLoad>,
+    attributed_metrics: Vec<SliceMetrics>,
+    unattributed_metrics_opt: Option<SliceMetrics>,
     key_cardinality_estimate_opt: Option<HyperLogLog>,
 }
 
@@ -316,16 +316,16 @@ impl SliceletData {
         squid: Squid,
         state: StateP,
         kubernetes_namespace: String,
-        attributed_loads: Vec<SliceLoad>,
-        unattributed_load_opt: Option<SliceLoad>,
+        attributed_metrics: Vec<SliceMetrics>,
+        unattributed_metrics_opt: Option<SliceMetrics>,
         key_cardinality_estimate_opt: Option<HyperLogLog>,
     ) -> Self {
         Self {
             squid,
             state,
             kubernetes_namespace,
-            attributed_loads,
-            unattributed_load_opt,
+            attributed_metrics,
+            unattributed_metrics_opt,
             key_cardinality_estimate_opt,
         }
     }
@@ -333,14 +333,14 @@ impl SliceletData {
     /// Converts to corresponding proto representation.
     pub fn to_proto(&self) -> SliceletDataP {
         let attributed_loads_proto: Vec<SliceLoadP> = self
-            .attributed_loads
+            .attributed_metrics
             .iter()
-            .map(|load: &SliceLoad| load.to_proto())
+            .map(|metrics: &SliceMetrics| metrics.to_proto())
             .collect();
         let unattributed_load_proto: Option<SliceLoadP> = self
-            .unattributed_load_opt
+            .unattributed_metrics_opt
             .as_ref()
-            .map(|load: &SliceLoad| load.to_proto());
+            .map(|metrics: &SliceMetrics| metrics.to_proto());
 
         SliceletDataP {
             nonce: None, // Deprecated field.
@@ -369,25 +369,25 @@ impl SliceletData {
         let kubernetes_namespace: String = proto.kubernetes_namespace.clone().unwrap_or_default();
 
         // Parse attributed loads
-        let attributed_loads: Vec<SliceLoad> = proto
+        let attributed_metrics: Vec<SliceMetrics> = proto
             .attributed_loads
             .iter()
-            .map(SliceLoad::from_proto)
+            .map(SliceMetrics::from_proto)
             .collect::<Result<Vec<_>, _>>()?;
 
         // Parse unattributed load if present
-        let unattributed_load_opt: Option<SliceLoad> = proto
+        let unattributed_metrics_opt: Option<SliceMetrics> = proto
             .unattributed_load
             .as_ref()
-            .map(SliceLoad::from_proto)
+            .map(SliceMetrics::from_proto)
             .transpose()?;
 
         Ok(SliceletData {
             squid,
             state: proto.state(),
             kubernetes_namespace,
-            attributed_loads,
-            unattributed_load_opt,
+            attributed_metrics,
+            unattributed_metrics_opt,
             key_cardinality_estimate_opt: proto
                 .key_cardinality_estimate
                 .as_ref()
@@ -399,18 +399,18 @@ impl SliceletData {
         &self.squid
     }
 
-    pub fn attributed_loads(&self) -> &[SliceLoad] {
-        &self.attributed_loads
+    pub fn attributed_metrics(&self) -> &[SliceMetrics] {
+        &self.attributed_metrics
     }
 
-    pub fn unattributed_load_opt(&self) -> Option<&SliceLoad> {
-        self.unattributed_load_opt.as_ref()
+    pub fn unattributed_metrics_opt(&self) -> Option<&SliceMetrics> {
+        self.unattributed_metrics_opt.as_ref()
     }
 }
 
 /// Aggregate load measurements over some time window and Slice.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SliceLoad {
+pub struct SliceMetrics {
     primary_rate_load: f64,
     window_low_inclusive: DateTime<Utc>,
     window_high_exclusive: DateTime<Utc>,
@@ -420,7 +420,7 @@ pub struct SliceLoad {
     load_distribution_opt: Option<LoadDistribution>,
 }
 
-impl SliceLoad {
+impl SliceMetrics {
     /// The earliest and latest allowed window timestamps, in seconds since the Unix epoch (1970
     /// through 2106). They are close enough together that the gap between any two window
     /// timestamps, or between one and the Assigner's clock, fits in a duration counted in
@@ -428,7 +428,7 @@ impl SliceLoad {
     pub const MIN_WINDOW_EPOCH_SECONDS: i64 = 0;
     pub const MAX_WINDOW_EPOCH_SECONDS: i64 = 1 << 32;
 
-    /// Creates a new SliceLoad instance, see [`SliceLoad::validate`] for the requirements on
+    /// Creates a new SliceMetrics instance, see [`SliceMetrics::validate`] for the requirements on
     /// the parameters.
     pub fn new(
         primary_rate_load: f64,
@@ -524,7 +524,7 @@ impl SliceLoad {
     }
 
     /// Parses and validates the given slice load proto.
-    fn from_proto(proto: &SliceLoadP) -> Result<SliceLoad, Status> {
+    fn from_proto(proto: &SliceLoadP) -> Result<SliceMetrics, Status> {
         let primary_rate_load: f64 = proto.primary_rate_load.unwrap_or(0.0);
 
         let window_low_inclusive_seconds: i64 = proto.window_low_inclusive_seconds.unwrap_or(0);
@@ -552,7 +552,7 @@ impl SliceLoad {
 
         // For backward compatibility, if the `num_replicas` field is not defined in the SliceLoadP
         // (e.g. when the SliceLoadP is reported by some Slicelets in stale versions), we set the
-        // value of this field to 1 by default in the returned `SliceLoad` struct, rather than
+        // value of this field to 1 by default in the returned `SliceMetrics` struct, rather than
         // failing the from_proto() method.
         let num_replicas: i32 = proto.num_replicas.unwrap_or(1);
 
@@ -562,7 +562,7 @@ impl SliceLoad {
             .map(LoadDistribution::from_proto)
             .transpose()?;
 
-        SliceLoad::new(
+        SliceMetrics::new(
             primary_rate_load,
             window_low_inclusive,
             window_high_exclusive,
@@ -573,7 +573,7 @@ impl SliceLoad {
         )
     }
 
-    /// Validates the parameters of the `SliceLoad`.
+    /// Validates the parameters of the `SliceMetrics`.
     fn validate(
         primary_rate_load: f64,
         top_keys: &Vec<KeyLoad>,
@@ -635,8 +635,8 @@ impl SliceLoad {
         Ok(())
     }
 
-    /// Checks that `epoch_seconds` is between [`SliceLoad::MIN_WINDOW_EPOCH_SECONDS`] and
-    /// [`SliceLoad::MAX_WINDOW_EPOCH_SECONDS`].
+    /// Checks that `epoch_seconds` is between [`SliceMetrics::MIN_WINDOW_EPOCH_SECONDS`] and
+    /// [`SliceMetrics::MAX_WINDOW_EPOCH_SECONDS`].
     fn validate_window_timestamp(epoch_seconds: i64) -> Result<(), Status> {
         if !(Self::MIN_WINDOW_EPOCH_SECONDS..=Self::MAX_WINDOW_EPOCH_SECONDS)
             .contains(&epoch_seconds)
@@ -851,14 +851,14 @@ impl CdfPoint {
     }
 }
 
-/// Test-only function to create a [`SliceLoad`] from proto.
-pub fn slice_load_from_proto_for_test(proto: &SliceLoadP) -> Result<SliceLoad, Status> {
-    SliceLoad::from_proto(proto)
+/// Test-only function to create a [`SliceMetrics`] from proto.
+pub fn slice_metrics_from_proto_for_test(proto: &SliceLoadP) -> Result<SliceMetrics, Status> {
+    SliceMetrics::from_proto(proto)
 }
 
-/// Test-only function to convert a [`SliceLoad`] to proto.
-pub fn slice_load_to_proto_for_test(slice_load: &SliceLoad) -> SliceLoadP {
-    slice_load.to_proto()
+/// Test-only function to convert a [`SliceMetrics`] to proto.
+pub fn slice_metrics_to_proto_for_test(slice_metrics: &SliceMetrics) -> SliceLoadP {
+    slice_metrics.to_proto()
 }
 
 /// Test-only function to create a [`KeyLoad`] from proto.

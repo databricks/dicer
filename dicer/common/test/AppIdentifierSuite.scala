@@ -1,13 +1,13 @@
 package com.databricks.dicer.common
 
 import com.databricks.caching.util.TestUtils.assertThrow
-import com.databricks.dicer.common.testing.AppIdentifierTestUtils
+import com.databricks.dicer.common.testing.DicerAppIdentifierTestUtils
 import com.databricks.testing.DatabricksTest
 
 /** Tests for [[DicerAppIdentifier]]. */
 class AppIdentifierSuite extends DatabricksTest {
 
-  // TODO(<internal bug>): AppIdentifierTestUtils configures the app identifier by replacing the
+  // TODO(<internal bug>): DicerAppIdentifierTestUtils configures the app identifier by replacing the
   // process-wide AppConf singleton, so each test case here mutates state shared by the whole
   // process. These test cases are therefore only correct when they do not run concurrently: two
   // cases configuring different app identifiers at the same time would observe each other's
@@ -18,7 +18,7 @@ class AppIdentifierSuite extends DatabricksTest {
     try {
       // Clear the process-wide app identifier to avoid leaking the configured app identifier into
       // other suites running in this process.
-      AppIdentifierTestUtils.clearForTest()
+      DicerAppIdentifierTestUtils.clearForTest()
     } finally {
       super.afterEach()
     }
@@ -32,7 +32,7 @@ class AppIdentifierSuite extends DatabricksTest {
    * given that [[DicerAppIdentifier.getFromEnv]] is the only way to obtain one.
    */
   private def getIdentifierFromEnv(name: String, instanceId: String): DicerAppIdentifier = {
-    AppIdentifierTestUtils.configureForTest(name = name, instanceId = instanceId)
+    DicerAppIdentifierTestUtils.configureForTest(name = name, instanceId = instanceId)
     DicerAppIdentifier.getFromEnv match {
       case Some(appIdentifier: DicerAppIdentifier) => appIdentifier
       case None => fail(s"getFromEnv returned no identifier for $name / $instanceId")
@@ -57,7 +57,7 @@ class AppIdentifierSuite extends DatabricksTest {
     // this by clearing the process-wide app identifier.
 
     // Setup: Clear the process-wide app identifier.
-    AppIdentifierTestUtils.clearForTest()
+    DicerAppIdentifierTestUtils.clearForTest()
 
     // Verify: getFromEnv yields no identifier.
     assertResult(None)(DicerAppIdentifier.getFromEnv)
@@ -69,7 +69,7 @@ class AppIdentifierSuite extends DatabricksTest {
     // characters and '_', both of which the constraints reject.
 
     // Setup: Configure an app name that fails validation.
-    AppIdentifierTestUtils.configureForTest(
+    DicerAppIdentifierTestUtils.configureForTest(
       name = "Invalid_Name",
       instanceId = "test-instance"
     )
@@ -80,7 +80,7 @@ class AppIdentifierSuite extends DatabricksTest {
     }
 
     // Setup: Configure an app instance that fails validation.
-    AppIdentifierTestUtils.configureForTest(
+    DicerAppIdentifierTestUtils.configureForTest(
       name = "test-app",
       instanceId = "Invalid_Instance"
     )

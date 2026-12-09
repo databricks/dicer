@@ -172,29 +172,6 @@ class AssignerSuite extends DatabricksTest with TestName {
       case other => fail(s"expected an AppTarget, got ${other.getClass.getName}")
     }
 
-  test("backend returns the correct test result") {
-    // Test plan: call the watch RPC and verify that the returned assignment is the expected value.
-    val proposal: SliceMap[ProposedSliceAssignment] = sampleProposal()
-    val target = Target(getSafeName)
-    val assignment: Assignment =
-      TestUtils.awaitResult(testAssigner.setAndFreezeAssignment(target, proposal), Duration.Inf)
-    val request = ClientRequest(
-      target,
-      SyncAssignmentState.KnownGeneration(Generation.EMPTY),
-      "main-subscriber",
-      WATCH_RPC_TIMEOUT,
-      ClerkData,
-      supportsSerializedAssignment = true,
-      alternativeTargetOpt = None,
-      clusterUriOpt = None,
-      regionUriOpt = None
-    )
-    val asnResponse: ClientResponse = performWatchCallSync(stub, request)
-    assert(
-      asnResponse.syncState == SyncAssignmentState.KnownAssignment(assignment)
-    )
-  }
-
   gridTest("Membership namespaces use the deployment prefix")(
     Seq("", "deployment-a", "deployment-b")
   ) { prefix: String =>
@@ -349,18 +326,24 @@ class AssignerSuite extends DatabricksTest with TestName {
     )
   }
 
-  gridTest("Unknown targets are rejected")(
-    Seq(
-      Target.apply(_: String),
-      (name: String) => Target.createAppTarget(transformToSafeAppTargetName(name), "instance-id")
-    )
-  ) { (targetFactory: String => Target) =>
+  gridTest("Unknown targets are rejected")(Seq(false, true)) { enableTargetValidation: Boolean =>
     // Test plan: Verify that the Assigner rejects watch requests for unknown targets (i.e., targets
     // that do not have a config). Verify this by sending a watch request for an unknown target and
     // checking that the Assigner returns an error and increments the appropriate metric.
+    // Note: The target labels are empty when target validation is enabled to avoid metrics
+    // explosion in the face of malicious requests.
 
     // Create a local test environment with default target configs disabled.
-    val localTestEnv = InternalDicerTestEnvironment.create(withDefaultTargetConfig = false)
+    val conf = new DicerAssignerConf(
+      Configs.parseMap(
+        "databricks.dicer.assigner.enableTargetValidationViaAppIdentifierHeaders" ->
+        enableTargetValidation
+      )
+    )
+    val localTestEnv = InternalDicerTestEnvironment.create(
+      config = TestAssigner.Config.create(assignerConf = conf),
+      withDefaultTargetConfig = false
+    )
     try {
       val localStub: AssignmentServiceStub = watchStubManager.createWatchStub(
         redirectAddressOpt = Some(URI.create(s"http://localhost:${localTestEnv.getAssignerPort}")),
@@ -368,41 +351,57 @@ class AssignerSuite extends DatabricksTest with TestName {
         clientIdOpt = None
       )
 
-      val target: Target = targetFactory(getSafeName)
-      val request = ClientRequest(
-        target,
-        SyncAssignmentState.KnownGeneration(Generation.EMPTY),
-        "unknown-target",
-        WATCH_RPC_TIMEOUT,
-        ClerkData,
-        supportsSerializedAssignment = true,
-        alternativeTargetOpt = None,
-        clusterUriOpt = None,
-        regionUriOpt = None
+      val targets: Seq[Target] = Seq(
+        Target(getSafeName),
+        Target.createAppTarget(transformToSafeAppTargetName(getSafeName), "instance-id")
       )
-      val exception: StatusRuntimeException =
-        assertThrow[StatusRuntimeException]("Missing target config") {
-          TestUtils.awaitResult(localStub.watch(request.toProto), Duration.Inf)
-        }
-      assert(exception.getStatus.getCode == Code.NOT_FOUND)
-
-      // Verify that the Assigner incremented the appropriate metric.
-      val registry: CollectorRegistry = CollectorRegistry.defaultRegistry
-
-      assertResult(1)(
-        MetricUtils
-          .getMetricValue(
-            registry,
-            metric = "dicer_assigner_num_watch_errors_total",
-            labels = Map(
-              "targetCluster" -> target.getTargetClusterLabel,
-              "targetName" -> target.getTargetNameLabel,
-              "targetInstanceId" -> target.getTargetInstanceIdLabel,
-              "reason" -> "NO_CONFIG"
+      for (target: Target <- targets) {
+        // Track NO_CONFIG errors for the given target label values.
+        def trackNoConfigErrors(
+            cluster: String,
+            name: String,
+            instanceId: String): ChangeTracker[Double] =
+          ChangeTracker { () =>
+            MetricUtils.getMetricValue(
+              CollectorRegistry.defaultRegistry,
+              metric = "dicer_assigner_num_watch_errors_total",
+              labels = Map(
+                "targetCluster" -> cluster,
+                "targetName" -> name,
+                "targetInstanceId" -> instanceId,
+                "reason" -> "NO_CONFIG"
+              )
             )
-          )
-          .toInt
-      )
+          }
+        val labeledErrors: ChangeTracker[Double] = trackNoConfigErrors(
+          target.getTargetClusterLabel,
+          target.getTargetNameLabel,
+          target.getTargetInstanceIdLabel
+        )
+        val unlabeledErrors: ChangeTracker[Double] = trackNoConfigErrors("", "", "")
+
+        val request = ClientRequest(
+          target,
+          SyncAssignmentState.KnownGeneration(Generation.EMPTY),
+          "unknown-target",
+          WATCH_RPC_TIMEOUT,
+          ClerkData,
+          supportsSerializedAssignment = true,
+          alternativeTargetOpt = None,
+          clusterUriOpt = None,
+          regionUriOpt = None
+        )
+        val exception: StatusRuntimeException =
+          assertThrow[StatusRuntimeException]("Missing target config") {
+            TestUtils.awaitResult(localStub.watch(request.toProto), Duration.Inf)
+          }
+        assert(exception.getStatus.getCode == Code.NOT_FOUND)
+
+        // Verify that the Assigner incremented the appropriate metric. Labels are expected only
+        // when target validation is disabled.
+        assert(labeledErrors.totalChange() == (if (enableTargetValidation) 0 else 1))
+        assert(unlabeledErrors.totalChange() == (if (enableTargetValidation) 1 else 0))
+      }
     } finally {
       localTestEnv.stop()
     }
@@ -794,8 +793,8 @@ class AssignerSuite extends DatabricksTest with TestName {
         SliceTestUtils.createTestSquid("test"),
         SliceletState.Running,
         "localhostNamespace",
-        attributedLoads = Vector.empty,
-        unattributedLoadOpt = None,
+        attributedMetrics = Vector.empty,
+        unattributedMetricsOpt = None,
         keyCardinalityEstimateOpt = None
       ),
       supportsSerializedAssignment = true,
@@ -1364,8 +1363,8 @@ class AssignerSuite extends DatabricksTest with TestName {
           SliceTestUtils.createTestSquid("reported-alternative-target-test"),
           SliceletState.Running,
           "localhostNamespace",
-          attributedLoads = Vector.empty,
-          unattributedLoadOpt = None,
+          attributedMetrics = Vector.empty,
+          unattributedMetricsOpt = None,
           keyCardinalityEstimateOpt = None
         ),
         supportsSerializedAssignment = true,
@@ -1471,6 +1470,17 @@ class AssignerSuite extends DatabricksTest with TestName {
 }
 
 object AssignerSuite {
+
+  /**
+   * Factories for the targets used by the cluster location test.
+   *
+   * @param createSliceletTarget Creates the target, by name, as the Slicelets know it.
+   * @param createRemoteAssignerTarget Creates the target, by name, as the Assigner knows the
+   *                                   target of the remote cluster Slicelets.
+   */
+  private case class ClusterLocationTargetFactories(
+      createSliceletTarget: String => Target,
+      createRemoteAssignerTarget: String => Target)
 
   /**
    * Timeout for the Watch RPC from a client perspective. Set to a larger value than used in

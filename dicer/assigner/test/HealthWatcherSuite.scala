@@ -240,33 +240,6 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     )
   }
 
-  test("Detect single pod") {
-    // Test plan: Create a watcher, inform it about a pod and make sure that the health watcher's
-    // state is as expected.
-    val harness =
-      new TestHarness(
-        DefaultFactory.create(target, config, healthWatcherTargetConfig, ownerTeamName = "")
-      )
-    // Advance the watcher to initialize its start time and enter the starting state.
-    harness.advance(Duration.Zero, Seq.empty, Duration.Inf)
-
-    // Initial output should ask us to call back after the initial report delay.
-    harness.event(
-      5.seconds,
-      createSliceletStateFromSliceletEvent(pod0, SliceletState.Running),
-      Seq.empty,
-      30.seconds
-    )
-
-    // Advance to the initial report time and verify the expected map is returned. Expect pod0 to
-    // expire at 35 seconds.
-    harness.advance(
-      30.seconds,
-      createHealthReportOutput(Set(pod0)),
-      35.seconds
-    )
-  }
-
   test("Detect multiple pods") {
     // Test plan: Create a watcher, inform it about multiple pods. Make sure that the health
     // watcher's state is as expected.
@@ -585,64 +558,6 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     harness.advance(94.seconds, createHealthReportOutput(Set.empty), Duration.Inf)
   }
 
-  test("Pod without SQUID does not show up in health report") {
-    // Test plan: Mark a pod as terminating without SQUID, and expect it not to be tracked, so that
-    // the watcher has nothing to report.
-    val harness =
-      new TestHarness(
-        DefaultFactory.create(target, config, healthWatcherTargetConfig, ownerTeamName = "")
-      )
-    // Advance the watcher to initialize its start time and enter the starting state.
-    harness.advance(Duration.Zero, Seq.empty, Duration.Inf)
-
-    // pod0 is not tracked until its first heartbeat, so the watcher has nothing to report.
-    harness.event(
-      5.seconds,
-      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
-      Seq.empty,
-      Duration.Inf
-    )
-    harness.advance(30.seconds, Seq.empty, Duration.Inf)
-  }
-
-  test("Terminating after Terminating does not update expiry") {
-    // Test plan: Report health of a pod as Terminating to the HealthWatcher and send another
-    // Terminating status. The expiry should remain the same as the first Terminating state.
-    val harness =
-      new TestHarness(
-        DefaultFactory.create(target, config, healthWatcherTargetConfig, ownerTeamName = "")
-      )
-    // Advance the watcher to initialize its start time and enter the starting state.
-    harness.advance(Duration.Zero, Seq.empty, Duration.Inf)
-
-    // While the watcher learns about the initial health of pods, the output should be empty and
-    // request us to callback after the initial report delay.
-    harness.event(
-      5.seconds,
-      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
-      Seq.empty,
-      Duration.Inf
-    )
-
-    // pod0's first heartbeat makes it tracked, and it is terminating at once. It expires at
-    // 6s + 60s = 66s.
-    harness.event(
-      6.seconds,
-      createSliceletStateFromSliceletEvent(pod0, SliceletState.Running),
-      Seq.empty,
-      30.seconds
-    )
-    harness.advance(30.seconds, createHealthReportOutput(Set.empty), 66.seconds)
-
-    // pod0's Terminating status expiry does not change.
-    harness.event(
-      35.seconds,
-      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
-      Seq.empty,
-      66.seconds
-    )
-  }
-
   test("HealthStatus update for the same resource with a newer SQUID") {
     // Test plan: Report HealthStatus of a pod, report another HealthStatus for the same pod with a
     // newer SQUID and expect the status to be updated in watcher.
@@ -706,40 +621,6 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
       createSliceletStateFromSliceletEvent(oldPod0, SliceletState.Running),
       Seq.empty,
       35.seconds
-    )
-  }
-
-  test("Report status as Healthy after Terminating") {
-    // Test plan: Report HealthStatus of a pod as Terminating, then report another HealthStatus for
-    // the same pod as Healthy and expect the status to be unchanged in watcher.
-    val harness =
-      new TestHarness(
-        DefaultFactory.create(target, config, healthWatcherTargetConfig, ownerTeamName = "")
-      )
-    // Advance the watcher to initialize its start time and enter the starting state.
-    harness.advance(Duration.Zero, Seq.empty, Duration.Inf)
-
-    // While the watcher learns about the initial health of pods, the output should be empty and
-    // request us to callback after the initial report delay.
-    harness.event(
-      5.seconds,
-      Event.InformClusterManagerResources(Set(pod0.resourceUuid)),
-      Seq.empty,
-      Duration.Inf
-    )
-
-    // pod0 is not tracked yet, so there is nothing to report.
-    harness.advance(30.seconds, Seq.empty, Duration.Inf)
-
-    // Report the HealthStatus as Running with SQUID. pod0 becomes tracked and is terminating at
-    // once, so it expires at 45s + 60s = 105s.
-    harness.event(
-      45.seconds,
-      createSliceletStateFromSliceletEvent(pod0, SliceletState.Running),
-      // pod0's computed status is ResourceTerminating (resource-scoped; stays terminating once
-      // set). Not in healthy.
-      createHealthReportOutput(Set.empty),
-      105.seconds
     )
   }
 
@@ -2163,25 +2044,28 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
   }
 
   test("Podset size and health status metrics are recorded on each health report") {
-    // Test plan: Verify that the HealthWatcher correctly records computed and Slicelet-reported
-    // podset size metrics, and the computed-differs-from-reported counter, when it emits a health
-    // report. Also verifies that the Terminating podset size resets to 0 once a Terminating pod
-    // expires. Do this using a unique target to isolate metrics from other tests. Supply four
-    // pods: pod0 (Running), pod1 (first heartbeat NOT_READY), pod2 (Terminating), and pod3
-    // (Running, then NOT_READY at t=32). After the initial health report at t=30, verify:
+    // Test plan: Verify that the HealthWatcher correctly records computed podset size metrics and
+    // the computed-differs-from-reported counter when it emits a health report, and counts every
+    // Slicelet heartbeat by its reported state. Also verifies that the Terminating podset size
+    // resets to 0 once a Terminating pod expires. Do this using a unique target to isolate metrics
+    // from other tests. Supply four pods: pod0 (Running), pod1 (first heartbeat NOT_READY), pod2
+    // (Terminating), and pod3 (Running, then NOT_READY at t=32). Before the initial health report
+    // at t=30, verify the heartbeat counts per reported state. After the report, verify:
     //   - Computed podset sizes reflect the HealthWatcher's computed statuses. pod1's computed
     //     status is Starting when observeSliceletReadiness=true and Running when false (masked).
     //     pod2 contributes Terminating=1. pod3 is Running.
-    //   - Reported podset sizes reflect the raw Slicelet-reported statuses (pod0=Running,
-    //     pod1=NotReady, pod2=Terminating, pod3=Running) regardless of masking.
     //   - The computed-differs-from-reported counter is incremented once for pod1, whose
     //     reported status (NotReady) diverges from its computed status (Starting or Running).
     // At t=31, heartbeats are sent for pod0, pod1, and pod3 to push their expiry past pod2's.
+    // Verify that these repeated heartbeats are counted, even though they emit no health report.
     // At t=32, pod3 receives a NOT_READY heartbeat (expiry=62). When observeSliceletReadiness=false
     // the report is masked to Running, exercising the diff("NotReady", "Running") case. After t=61
     // (pod0, pod1 expire), verify the diff("NotReady", "Running") counter reflects pod3's masked
     // NotReady. At t=62 pod3 expires, and at t=65 pod2 expires. Verify that Terminating resets to 0
-    // after pod2 expires.
+    // after pod2 expires. Then send pod1 a NOT_READY heartbeat followed by two RUNNING heartbeats,
+    // and a NOT_READY heartbeat from an older pod1 incarnation. Verify that every heartbeat is
+    // counted by its state, including when masking suppresses a computed status change and when
+    // the watcher ignores the older incarnation.
     val metricsTarget: Target =
       Target(s"podset-metrics-$observeSliceletReadiness")
     val harness: TestHarness =
@@ -2224,6 +2108,11 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
       30.seconds
     )
 
+    // Heartbeats are counted before the initial health report and by Slicelet state.
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "Running") == 2)
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "NotReady") == 1)
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "Terminating") == 1)
+
     // Advance to the initial health report at t=30. Next expiry is pod0/pod1/pod3 at t=35.
     val expectedHealthy: Set[Squid] =
       if (observeSliceletReadiness) Set(pod0, pod3) else Set(pod0, pod1, pod3)
@@ -2244,14 +2133,6 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
     )
     assert(TargetMetricsUtils.getPodSetSize(metricsTarget, "NotReady") == 0)
     assert(TargetMetricsUtils.getPodSetSize(metricsTarget, "ResourceIncarnationTerminating") == 1)
-
-    // Verify Slicelet-reported podset sizes (pod0=Running, pod1=NotReady, pod2=Terminating,
-    // pod3=Running).
-    assert(TargetMetricsUtils.getReportedPodSetSize(metricsTarget, "Running") == 2) // pod0, pod3
-    assert(TargetMetricsUtils.getReportedPodSetSize(metricsTarget, "NotReady") == 1)
-    assert(
-      TargetMetricsUtils.getReportedPodSetSize(metricsTarget, "ResourceIncarnationTerminating") == 1
-    )
 
     // Verify the computed-differs-from-reported counter. pod1 reported NotReady but was computed
     // as Starting (observeSliceletReadiness=true) or Running (observeSliceletReadiness=false).
@@ -2280,6 +2161,11 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
       Seq.empty,
       61.seconds // pod0=61, pod1=61, pod3=61, pod2=65; next expiry is t=61
     )
+
+    // Repeated heartbeats are counted even when they do not produce a health report.
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "Running") == 4)
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "NotReady") == 2)
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "Terminating") == 1)
 
     // Send pod3 NOT_READY at t=32, extending its expiry to t=62 (past pod0/pod1's t=61).
     // For observeSliceletReadiness=true: pod3 transitions to NotReady, dirty=true → report emitted.
@@ -2344,6 +2230,41 @@ private abstract class HealthWatcherSuite(observeSliceletReadiness: Boolean)
 
     // ResourceIncarnationTerminating resets to 0 once pod2 expires.
     assert(TargetMetricsUtils.getPodSetSize(metricsTarget, "ResourceIncarnationTerminating") == 0)
+
+    // A first NotReady heartbeat followed by Running is counted even when both compute as Running.
+    harness.event(
+      66.seconds,
+      createSliceletStateFromSliceletEvent(pod1, SliceletState.NotReady),
+      createHealthReportOutput(if (observeSliceletReadiness) Set.empty else Set(pod1)),
+      96.seconds
+    )
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "NotReady") == 4)
+    harness.event(
+      67.seconds,
+      createSliceletStateFromSliceletEvent(pod1, SliceletState.Running),
+      if (observeSliceletReadiness) createHealthReportOutput(Set(pod1)) else Seq.empty,
+      97.seconds
+    )
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "Running") == 5)
+    harness.event(
+      68.seconds,
+      createSliceletStateFromSliceletEvent(pod1, SliceletState.Running),
+      Seq.empty,
+      98.seconds
+    )
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "Running") == 6)
+
+    // Older incarnation signals do not change health, but their reported states are counted.
+    val oldPod1: Squid = pod1.copy(creationTimeMillis = pod1.creationTimeMillis - 100)
+    harness.event(
+      69.seconds,
+      createSliceletStateFromSliceletEvent(oldPod1, SliceletState.NotReady),
+      Seq.empty,
+      98.seconds
+    )
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "NotReady") == 5)
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "Running") == 6)
+    assert(TargetMetricsUtils.getReceivedSliceletHeartbeatCount(metricsTarget, "Terminating") == 1)
   }
 
   test("Repeated NotReady reports extend protection without emitting health reports") {

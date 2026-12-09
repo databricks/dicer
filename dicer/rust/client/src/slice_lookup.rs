@@ -133,6 +133,7 @@ pub struct SliceLookup<A: AssignmentCellValue> {
     /// The handler that receives the watch calls from remote clients.
     handler: Arc<SubscriberHandler>,
 
+    /// Logger prefixed with the subscriber debug name.
     logger: PrefixLogger,
 }
 
@@ -392,12 +393,12 @@ impl<A: AssignmentCellValue> ClientTargetSlicezDataExporter for SliceLookup<A> {
             Some(SubscriberData::Slicelet(slicelet_data)) => {
                 // Compute load per slice stats.
                 let reported_load_per_slice: HashMap<Slice, f64> = slicelet_data
-                    .attributed_loads()
+                    .attributed_metrics()
                     .iter()
                     .map(|load| (load.slice().clone(), load.primary_rate_load()))
                     .collect();
                 let unattributed_load_by_slice: HashMap<Slice, f64> = slicelet_data
-                    .unattributed_load_opt()
+                    .unattributed_metrics_opt()
                     .map(|load| HashMap::from([(load.slice().clone(), load.primary_rate_load())]))
                     .unwrap_or_default();
 
@@ -409,9 +410,9 @@ impl<A: AssignmentCellValue> ClientTargetSlicezDataExporter for SliceLookup<A> {
 
                 // Compute top key stats.
                 let top_keys: BTreeMap<SliceKey, f64> = slicelet_data
-                    .attributed_loads()
+                    .attributed_metrics()
                     .iter()
-                    .chain(slicelet_data.unattributed_load_opt())
+                    .chain(slicelet_data.unattributed_metrics_opt())
                     .flat_map(|load| load.top_keys().iter())
                     .map(|key_load| {
                         (key_load.key().clone(), key_load.underestimated_primary_rate_load())

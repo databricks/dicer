@@ -7,7 +7,7 @@ import com.google.common.math.LongMath.{saturatedAdd, saturatedSubtract}
 import com.databricks.caching.util.TickerTime.NANOS_PER_SECOND
 
 /**
- * A typed class that provides nano second precision along with relational, and saturation
+ * A type that provides nano second precision along with relational, and saturation
  * arithmetic operators. Used to represent the time in nanoseconds since the beginning of some
  * fixed, arbitrary, origin time. The origin time is different in every process. The origin time may
  * be in the future, so [[nanos]] may be a negative value. See [[System.nanoTime()]] for additional

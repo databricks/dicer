@@ -592,8 +592,14 @@ object Algorithm {
       // $COVERAGE-ON$
     )
   }
+
+  /** Read-only access to [[Algorithm]] constants for tests. */
   object forTest {
+
+    /** See [[Algorithm.MIN_AVG_SLICE_REPLICAS]]. */
     val MIN_AVG_SLICE_REPLICAS: Int = Algorithm.MIN_AVG_SLICE_REPLICAS
+
+    /** See [[Algorithm.MAX_AVG_SLICE_REPLICAS]]. */
     val MAX_AVG_SLICE_REPLICAS: Int = Algorithm.MAX_AVG_SLICE_REPLICAS
   }
 }

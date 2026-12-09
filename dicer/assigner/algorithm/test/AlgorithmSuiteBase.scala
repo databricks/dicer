@@ -76,6 +76,10 @@ abstract class AlgorithmSuiteBase extends DatabricksTest with TestName {
   /** Target that is unique to the current test case. */
   final protected def target: Target = Target(getSafeName)
 
+  /**
+   * The target config that helpers in this suite use unless a test passes its own. Subclasses may
+   * override it, for example to run the same tests with a different key replication config.
+   */
   protected def defaultTargetConfig: InternalTargetConfig = {
     InternalTargetConfig.forTest.DEFAULT
   }

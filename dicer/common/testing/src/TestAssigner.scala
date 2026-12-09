@@ -119,6 +119,7 @@ class TestAssigner private (
    */
   private val interceptableStore: InterceptableStore = storeFactory.getStore()
 
+  /** Logger for this test Assigner. */
   private val logger: PrefixLogger = PrefixLogger.create(this.getClass, "")
 
   /** The lock used to protect all state in the test Assigner. */
@@ -203,26 +204,6 @@ class TestAssigner private (
   /** Returns the incarnation used for all assignments in the assignment store. */
   def storeIncarnation: Incarnation = interceptableStore.storeIncarnation
 
-  /** Converts the HttpRequest from RPCContext to Armeria RequestHeaders. */
-  private def convertToRequestHeaders(rpcContext: RPCContext): RequestHeaders = {
-    val httpRequest: HttpRequestInfo = rpcContext.httpRequest
-    val builder: RequestHeadersBuilder = RequestHeaders.builder()
-
-    // Add the HTTP method and path (required for RequestHeaders)
-    builder.method(HttpMethod.valueOf(httpRequest.getMethod))
-    builder.path(httpRequest.getRequestURI)
-
-    // Copy all headers from HttpRequestInfo
-    for {
-      headerName: String <- httpRequest.getHeaderNames
-      headerValue: String <- httpRequest.getHeader(headerName)
-    } {
-      builder.add(headerName, headerValue)
-    }
-
-    builder.build()
-  }
-
   override def handleWatch(rpcContext: RPCContext, req: ClientRequestP): Future[ClientResponseP] = {
     // Record the request and read the reply type under `lock`, then release it before calling into
     // the Assigner implementation so that no lock is held across the component boundary.
@@ -304,6 +285,10 @@ class TestAssigner private (
     }
   }
 
+  /**
+   * Returns the number of heartbeat requests this Assigner has received, including ones received
+   * while heartbeat handling was paused.
+   */
   def getNumberOfHeartbeatsReceived: Long = withLock(lock) {
     heartbeatReceivedCount
   }
@@ -485,16 +470,6 @@ class TestAssigner private (
   }
 
   /**
-   * The interposing etcd driver backing this assigner, or `None` when preferred assigner is
-   * disabled.
-   */
-  private def etcdDriverForTest: Option[InterposingEtcdPreferredAssignerDriver] =
-    preferredAssignerDriver match {
-      case driver: InterposingEtcdPreferredAssignerDriver => Some(driver)
-      case _ => None
-    }
-
-  /**
    * Gets the highest successful heartbeat `opId` this assigner has ever sent to another
    * assigner.
    */
@@ -513,6 +488,36 @@ class TestAssigner private (
   def resumeHeartbeatResponse(): Unit = withLock(lock) {
     pauseHandlingHeartbeat = false
   }
+
+  /** Converts the HttpRequest from RPCContext to Armeria RequestHeaders. */
+  private def convertToRequestHeaders(rpcContext: RPCContext): RequestHeaders = {
+    val httpRequest: HttpRequestInfo = rpcContext.httpRequest
+    val builder: RequestHeadersBuilder = RequestHeaders.builder()
+
+    // Add the HTTP method and path (required for RequestHeaders)
+    builder.method(HttpMethod.valueOf(httpRequest.getMethod))
+    builder.path(httpRequest.getRequestURI)
+
+    // Copy all headers from HttpRequestInfo
+    for {
+      headerName: String <- httpRequest.getHeaderNames
+      headerValue: String <- httpRequest.getHeader(headerName)
+    } {
+      builder.add(headerName, headerValue)
+    }
+
+    builder.build()
+  }
+
+  /**
+   * The interposing etcd driver backing this assigner, or `None` when preferred assigner is
+   * disabled.
+   */
+  private def etcdDriverForTest: Option[InterposingEtcdPreferredAssignerDriver] =
+    preferredAssignerDriver match {
+      case driver: InterposingEtcdPreferredAssignerDriver => Some(driver)
+      case _ => None
+    }
 
   /**
    * Returns the normalized representation of the target identifier that the Assigner uses
@@ -534,6 +539,7 @@ object TestAssigner {
     override def getStore(): InterceptableStore = store
   }
 
+  /** Logger for TestAssigner factory operations. */
   private val logger = PrefixLogger.create(TestAssigner.getClass, "")
 
   /**
@@ -636,10 +642,13 @@ object TestAssigner {
     }
   }
 
+  /** Reply types that tests can install with [[TestAssigner.setReplyType]]. */
   object AssignerReplyType {
 
     /** Types of reply that TestAssigner can send. */
     sealed trait ReplyType
+
+    /** Handle the request normally. */
     object Normal extends ReplyType
 
     /** Proto is the right type but fails validation. */

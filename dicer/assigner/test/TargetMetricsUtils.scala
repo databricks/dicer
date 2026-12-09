@@ -92,20 +92,20 @@ object TargetMetricsUtils {
       .toInt
   }
 
-  /** Gets number of reported resources for `target` with `healthStatus`. */
-  def getReportedPodSetSize(target: Target, healthStatus: String): Int = {
+  /** Gets the number of Slicelet heartbeats for `target` with the reported `status`. */
+  def getReceivedSliceletHeartbeatCount(target: Target, status: String): Long = {
     MetricUtils
       .getMetricValue(
         registry,
-        metric = "dicer_assigner_reported_health_status_podset_size",
+        metric = "dicer_assigner_received_slicelet_heartbeat_total",
         Map(
           "targetCluster" -> target.getTargetClusterLabel,
           "targetName" -> target.getTargetNameLabel,
           "targetInstanceId" -> target.getTargetInstanceIdLabel,
-          "healthStatus" -> healthStatus
+          "status" -> status
         )
       )
-      .toInt
+      .toLong
   }
 
   /** Gets the number of slices in an assignment that has been distributed for `target`. */

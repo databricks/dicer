@@ -15,6 +15,7 @@ import com.databricks.caching.util.{
   CachingErrorCode,
   PrefixLogger,
   HyperLogLog,
+  KubernetesClusterUri,
   SlidingHyperLogLog,
   StateMachine,
   StateMachineOutput,
@@ -614,21 +615,21 @@ class AssignmentGenerator(
 
           // Inform the load watcher of the latest load measurements from the Slicelet.
           val primaryRateMeasurements = Seq.newBuilder[LoadWatcher.Measurement]
-          for (sliceLoad: SliceletData.SliceLoad <- sliceletData.attributedLoads) {
+          for (sliceMetrics: SliceletData.SliceMetrics <- sliceletData.attributedMetrics) {
             // `LoadWatcher` expects the time at which the measurement was taken as a `TickerTime`
             // value rather than an `Instant`. Determine the relative time at which the measurement
             // was taken to perform the conversion.
-            val loadReportAge: FiniteDuration = sliceLoad.ageAt(instant)
+            val loadReportAge: FiniteDuration = sliceMetrics.ageAt(instant)
             val measurementTime: TickerTime = tickerTime - loadReportAge
             primaryRateMeasurements += loadWatcher.createMeasurement(
               measurementTime,
-              sliceLoad.windowDuration,
-              sliceLoad.slice,
+              sliceMetrics.windowDuration,
+              sliceMetrics.slice,
               resource.resourceAddress,
-              numReplicas = sliceLoad.numReplicas,
-              sliceLoad.primaryRateLoad,
-              sliceLoad.topKeys,
-              sliceLoad.loadDistributionOpt
+              numReplicas = sliceMetrics.numReplicas,
+              sliceMetrics.primaryRateLoad,
+              sliceMetrics.topKeys,
+              sliceMetrics.loadDistributionOpt
             )
           }
           TargetMetrics.recordAssignmentGeneratorLatencySync(
@@ -681,11 +682,21 @@ class AssignmentGenerator(
         // assumed to be in the same cluster as the Assigner.
         kubernetesTarget.clusterOpt.getOrElse(config.clusterUri) == config.clusterUri
       case _: AppTarget =>
-        // AppTargets are currently only used by targets in the data-plane, so we cannot watch the
-        // k8s API server for them. Once AppTargets are used in the same cluster as the Assigner,
-        // we should watch the k8s API server for them.
-        // TODO(<internal bug>): Watch k8s API server for AppTargets where possible
-        false
+        // An `AppTarget` has no cluster information, so we watch it when the
+        // `ClientRequest.clusterUriOpt` is the same as the Assigner's cluster. Requests
+        // may not have the cluster URI populated if clients cannot access their location
+        // information, so we skip watching those cases.
+        request.clusterUriOpt match {
+          case None =>
+            logger.warn(
+              s"Not watching AppTarget $target because request from ${request.subscriberData} " +
+              s"has no cluster URI",
+              every = 1.minute
+            )
+            false
+          case Some(clusterUri: KubernetesClusterUri) =>
+            clusterUri.uri == config.clusterUri.toASCIIString
+        }
     }
     if (shouldStart) {
       (request.subscriberData, watchedKubernetesNamespaceOpt) match {

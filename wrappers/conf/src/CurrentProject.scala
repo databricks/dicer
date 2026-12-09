@@ -36,6 +36,11 @@ object CurrentProject {
     CurrentProjectInfo.set(project.name)
   }
 
+  /** Initializes the project by name; see [[initializeProject(Project.Project)]]. */
+  @throws[IllegalStateException]("if the project has already been initialized")
+  def initializeProject(projectName: String): Unit =
+    initializeProject(Project.fromName(projectName))
+
   /** Returns the project name, or "NoServiceName" if not initialized. */
   def getProjectName: String = withLock(lock) {
     projectInternal match {

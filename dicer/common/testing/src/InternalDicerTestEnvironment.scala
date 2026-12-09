@@ -40,7 +40,7 @@ import com.databricks.dicer.assigner.{
 import com.databricks.dicer.client.{TestClientUtils, TlsFilePaths}
 import com.databricks.dicer.client.featurerollouts.DicerClientFeatureRolloutFlag
 import com.databricks.dicer.common.{Assignment, ClientRequest, SliceletData, TargetName}
-import com.databricks.dicer.common.SliceletData.SliceLoad
+import com.databricks.dicer.common.SliceletData.SliceMetrics
 import com.databricks.dicer.external.{
   Clerk,
   ClerkConf,
@@ -103,8 +103,6 @@ class InternalDicerTestEnvironment private (
     new mutable.ArrayBuffer[AssignerWithConf]
 
   /**
-   * REQUIRES: `slicelet` has been started.
-   *
    * Creates a Clerk that watches assignment via RPCs to the given `slicelet`.
    *
    * This is *not* equivalent to `Clerk.createFollowingSlicelet(slicelet)`, which is used to share
@@ -113,6 +111,8 @@ class InternalDicerTestEnvironment private (
    * @param featureRolloutFlagOpt When defined, the Clerk's [[ClerkConf]] uses this flag to resolve
    *                              [[DicerClientConf.isFeatureRolloutFlagEnabled]] instead of the
    *                              process-wide singleton.
+   *
+   * PRECONDITION: `slicelet` has been started.
    */
   def createClerk(
       slicelet: Slicelet,
@@ -128,11 +128,11 @@ class InternalDicerTestEnvironment private (
   }
 
   /**
-   * REQUIRES: A Slicelet listening at `localhost:$sliceletPort`.
-   *
    * Like `createClerk(slicelet, featureRolloutFlagOpt, enableRateLimitingOverrideOpt)`, but the
    * Clerk watches the Slicelet on `localhost:$sliceletPort` for `target`. This allows the Clerk to
    * watch Slicelets that this environment did not create, such as a Rust Slicelet.
+   *
+   * PRECONDITION: A Slicelet is listening at `localhost:$sliceletPort`.
    */
   def createClerk(target: Target, sliceletPort: Int): Clerk[ResourceAddress] = withLock(lock) {
     createClerkInternal(
@@ -295,27 +295,25 @@ class InternalDicerTestEnvironment private (
   // assigner index is always 0 in this case it doesn't need to be specified explicitly.
 
   /**
-   * REQUIRES: There is exactly one test Assigner.
-   *
    * Returns the sole test assigner in test environments where this is exactly one Assigner. This
    * is for conciseness in tests that only have a single Assigner.
+   *
+   * PRECONDITION: There is exactly one test Assigner.
    */
   def testAssigner: TestAssigner = withLock(lock) {
     testAssignerInternal
   }
 
   /**
-   * REQUIRES: There is exactly one test Assigner.
-   *
    * Returns the local port that the sole Assigner instance is listening on.
+   *
+   * PRECONDITION: There is exactly one test Assigner.
    */
   def getAssignerPort: Int = withLock(lock) {
     testAssignerInternal.localUri.getPort
   }
 
   /**
-   * REQUIRES: There is exactly one test Assigner.
-   *
    * Sets the assignment for `target` to one with the given `proposedAssignment`. The Assigner
    * chooses a generation, which is populated in the returned assignment. Any changes to the
    * Slicelets, e.g., adding more, will have no effect on the assignment unless the caller calls
@@ -324,6 +322,8 @@ class InternalDicerTestEnvironment private (
    *
    * This is for conciseness in tests that only use a single Assigner; use the
    * [[TestAssigner.setAndFreezeAssignment]] method if there are multiple Assigners.
+   *
+   * PRECONDITION: There is exactly one test Assigner.
    */
   def setAndFreezeAssignment(
       target: Target,
@@ -333,23 +333,23 @@ class InternalDicerTestEnvironment private (
     }
 
   /**
-   * REQUIRES: There is exactly one test Assigner.
-   *
    * Unfreezes the assignment for the given `target`. If already unfrozen, this is a no-op. Yields
    * the thawed assignment, which may be `None` when the target has no assignment.
    *
    * This is for conciseness in tests that only use a single Assigner; use the
    * [[TestAssigner.unfreezeAssignment]] method if there are multiple Assigners.
+   *
+   * PRECONDITION: There is exactly one test Assigner.
    */
   def unfreezeAssignment(target: Target): Future[Option[Assignment]] = withLock(lock) {
     testAssignerInternal.unfreezeAssignment(target)
   }
 
   /**
-   * REQUIRES: There is exactly one test Assigner.
-   *
    * Returns the total attributed load reported in the latest Slicelet watch request for the given
    * target, or 0 if no watch request has been received yet.
+   *
+   * PRECONDITION: There is exactly one test Assigner.
    */
   def getTotalAttributedLoad(target: Target): Double = withLock(lock) {
     testAssignerInternal
@@ -359,7 +359,7 @@ class InternalDicerTestEnvironment private (
       case Some(clientRequest: ClientRequest) =>
         clientRequest.subscriberData match {
           case sliceletData: SliceletData =>
-            sliceletData.attributedLoads.map((_: SliceLoad).primaryRateLoad).sum
+            sliceletData.attributedMetrics.map((_: SliceMetrics).primaryRateLoad).sum
           case _ => ifail("Found non-slicelet request in the latest slicelet watch request.")
         }
     }
@@ -544,14 +544,14 @@ class InternalDicerTestEnvironment private (
   }
 
   /**
-   * PRECONDITION: `lock` is held by the current thread.
-   * REQUIRES: There is exactly one test Assigner.
-   *
    * Returns the sole test Assigner in the test environment.
+   *
+   * PRECONDITION: There is exactly one test Assigner.
    */
+  @GuardedBy("lock")
   private def testAssignerInternal: TestAssigner = {
     iassert(lock.isHeldByCurrentThread, "lock must be held")
-    assert(
+    iassert(
       assignerWithConfs.length == 1,
       "testAssigner can only be used if there is exactly one assigner."
     )
@@ -573,9 +573,8 @@ class InternalDicerTestEnvironment private (
   /**
    * Creates a Clerk for `target` that watches the Slicelet on `localhost:$sliceletPort`, and
    * records it so that [[clear]] stops it. See [[createClerk]] for the other parameters.
-   *
-   * PRECONDITION: [[lock]] must be held by the current thread.
    */
+  @GuardedBy("lock")
   private def createClerkInternal(
       target: Target,
       sliceletPort: Int,
@@ -595,7 +594,9 @@ class InternalDicerTestEnvironment private (
   }
 
   /** See [[InternalDicerTestEnvironment.restartAssigner]]. */
+  @GuardedBy("lock")
   private def restartAssignerInternal(index: Int, newConfig: TestAssigner.Config): Unit = {
+    iassert(lock.isHeldByCurrentThread, "lock must be held")
     require(0 <= index && index < assignerWithConfs.length)
 
     // We await the asynchronous shutdown to complete, ensuring the new Assigner starts only after
@@ -637,7 +638,10 @@ object InternalDicerTestEnvironment {
   // TODO(<internal bug>): We can remove this once the migration to AppTarget is complete and we remove
   //   the code that internally populates an alternative target for a Slicelet based on its app
   //   identifier.
-  AppIdentifierTestUtils.configureIfTestProcess(name = "test-app", instanceId = "test-instance")
+  DicerAppIdentifierTestUtils.configureIfTestProcess(
+    name = "test-app",
+    instanceId = "test-instance"
+  )
 
   /**
    * ProbeStatusManager poll interval used in tests. Kept short so readiness changes

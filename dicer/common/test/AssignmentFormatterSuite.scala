@@ -157,9 +157,10 @@ class AssignmentFormatterSuite extends DatabricksTest {
   }
 
   test("AssignmentFormatter with lots of resources and slices toString") {
-    // Test plan: calls toString on an assignment with many resources and Slices to validate that
-    // the debug output is truncated. Only the first 16 resources and the first 32 Slices should
-    // be rendered.
+    // Test plan: Verify that toString truncates the debug output of an assignment with many
+    // resources and Slices, rendering at most 16 resources and the 32 highest-load Slices. Do this
+    // by checking the truncation headers and that the output is much shorter than the untruncated
+    // form.
 
     val proposedSliceMap: SliceMap[ProposedSliceAssignment] =
       createRandomProposal(
@@ -271,7 +272,10 @@ class AssignmentFormatterSuite extends DatabricksTest {
   }
 
   test("appendAssignmentToStringBuilder formats Assignment with truncation - even") {
-    // Test plan: verify that an even number of slices is displayed correctly.
+    // Test plan: Verify that truncating to an even number of slices keeps the maxSlices slices
+    // with the highest load and collapses the leading and trailing omitted slices into summary
+    // rows. Do this by formatting a 6-slice assignment with maxSlices = 4 and comparing the
+    // output against a golden string.
     val assignmentGeneration: Generation = 43 ## 50
     val assignerServiceInfo =
       AssignerServiceInfo(name = "test-assigner", instanceId = "test-instance")
@@ -329,7 +333,10 @@ class AssignmentFormatterSuite extends DatabricksTest {
   }
 
   test("appendAssignmentToStringBuilder formats Assignment with truncation - odd") {
-    // Test plan: verify that an odd number of slices is displayed correctly.
+    // Test plan: Verify that truncating to an odd number of slices keeps the maxSlices slices
+    // with the highest load and collapses the leading and trailing omitted slices into summary
+    // rows. Do this by formatting a 5-slice assignment with maxSlices = 3 and comparing the
+    // output against a golden string.
     val assignmentGeneration: Generation = 43 ## 50
     val assignerServiceInfo =
       AssignerServiceInfo(name = "test-assigner", instanceId = "test-instance")
@@ -442,7 +449,9 @@ class AssignmentFormatterSuite extends DatabricksTest {
   }
 
   test("appendAssignmentToStringBuilder formats Assignment with truncation - empty") {
-    // Test plan: verify that when truncating to 0 slices, the output is empty.
+    // Test plan: Verify that with maxSlices = 0 the slice table contains only one summary row
+    // covering all omitted slices, while the resource table is still rendered. Do this by
+    // formatting a 6-slice assignment and comparing the output against a golden string.
     val assignmentGeneration: Generation = 43 ## 50
     val assignerServiceInfo =
       AssignerServiceInfo(name = "test-assigner", instanceId = "test-instance")

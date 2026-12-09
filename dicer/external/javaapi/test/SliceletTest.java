@@ -4,7 +4,6 @@ import static com.databricks.dicer.external.javaapi.SliceTestUtils.fp;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.databricks.backend.common.util.CurrentProject;
-import com.databricks.backend.common.util.Project;
 import com.databricks.rpc.testing.TestTLSOptions;
 import com.databricks.rpc.tls.JTLSOptions;
 import com.databricks.testing.DatabricksJavaTest;
@@ -21,7 +20,7 @@ final class SliceletTest extends DatabricksJavaTest {
   @BeforeAll
   static void BeforeAll() {
     // Initialize the project context. Required for configuration loading.
-    CurrentProject.initializeProject(Project.TestProject());
+    CurrentProject.initializeProject("test");
   }
 
   /** The target used in tests. */

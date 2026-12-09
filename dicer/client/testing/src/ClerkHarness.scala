@@ -2,10 +2,13 @@ package com.databricks.dicer.client.testing
 
 import com.databricks.caching.util.TestUtils
 import com.databricks.caching.util.ExecutorUtil
-import com.databricks.dicer.client.RetryTokenImpl
+import com.databricks.dicer.client.{ClerkImpl, RetryTokenImpl, TestClientUtils, WatchAddress}
+import com.databricks.dicer.client.featurerollouts.DicerClientFeatureRolloutFlag
 import com.databricks.dicer.common.{
   Assignment,
   ClerkCheckInvariantsRequestP,
+  ClerkGetAllStubsForKeyRequestP,
+  ClerkGetAllStubsForKeyResponseP,
   ClerkGetNextStubForKeyRequestP,
   ClerkGetNextStubForKeyResponseP,
   ClerkGetStubForKeyRequestP,
@@ -34,6 +37,7 @@ import com.databricks.dicer.friend.external.TwoLevelShardingClerkAccessor
 import com.databricks.dicer.external.{
   AppTarget,
   Clerk,
+  ClerkConf,
   KubernetesTarget,
   ResourceAddress,
   SliceKey,
@@ -42,12 +46,59 @@ import com.databricks.dicer.external.{
 import scala.concurrent.duration.Duration
 import scala.concurrent.{ExecutionContext, Future}
 import scala.collection.mutable
-
 import java.net.URI
 
 import com.databricks.dicer.common.ClerkSampleStubForKeyResponseP.ResultEntry
 
 object ClerkHarness {
+
+  /**
+   * Disables every client feature rollout, as Rust Clerks created with no force-enabled features
+   * do, so that a Clerk's behavior does not depend on the process-wide rollout flags.
+   */
+  private val ALL_FEATURES_DISABLED: DicerClientFeatureRolloutFlag =
+    new DicerClientFeatureRolloutFlag {
+      override def isEnabled(flagName: String, target: Target): Boolean = false
+    }
+
+  /**
+   * Creates a Clerk in `language` for `target` that watches the Slicelet serving plain HTTP on
+   * localhost:`sliceletPort`, as Slicelets from [[SliceletHarness.create]] do. Clerks in every
+   * language use the same configuration, so a test can run unchanged against each language.
+   *
+   * The returned harness owns everything it needs, including the subprocess that hosts a Rust
+   * Clerk, and releases it on [[ClerkHarness.close]].
+   *
+   * REQUIRES: For [[ClientLanguage.Rust]], the test's runfiles include
+   * `//dicer/rust/testing/test_harness_server/clerk_test_harness`.
+   */
+  def create(language: ClientLanguage, target: Target, sliceletPort: Int): ClerkHarness = {
+    language match {
+      case ClientLanguage.Scala =>
+        // This conf disables watch rate limiting by default, as the Rust branch does explicitly.
+        val clerkConf: ClerkConf = TestClientUtils.createTestClerkConf(
+          sliceletPort,
+          clientTlsFilePathsOpt = None,
+          featureRolloutFlagOpt = Some(ALL_FEATURES_DISABLED)
+        )
+        // Armeria assumes HTTPS when the address has no scheme, but Slicelet harnesses serve plain
+        // HTTP.
+        val watchAddress: WatchAddress = WatchAddress.fromAddress(s"http://localhost:$sliceletPort")
+        val clerk = new Clerk[ResourceAddress](
+          ClerkImpl.create(
+            clerkConf,
+            target,
+            watchAddress,
+            stubFactory = { resourceAddress: ResourceAddress =>
+              resourceAddress
+            },
+            sourceIpOpt = None
+          )
+        )
+        ScalaClerkHarness.create(clerk)
+
+    }
+  }
 
   /**
    * Computes the expected target identifier used by a Clerk internally (for sending requests and
@@ -79,13 +130,16 @@ object ClerkHarness {
  *
  * This allows the same test suite to be run against both implementations.
  */
-trait ClerkHarness {
+trait ClerkHarness extends AutoCloseable {
 
   /** See [[Clerk.ready]]. */
   def ready: Future[Unit]
 
   /** See [[Clerk.getStubForKey]]. */
   def getStubForKey(key: SliceKey): Option[ResourceAddress]
+
+  /** See [[Clerk.getAllStubsForKey]]. */
+  def getAllStubsForKey(key: SliceKey): Seq[ResourceAddress]
 
   /**
    * Two-level sharding variant of [[getStubForKey]]. See
@@ -117,8 +171,16 @@ trait ClerkHarness {
    */
   def sampleStubForKey(key: SliceKey, sampleCount: Int): Map[ResourceAddress, Int]
 
-  /** See [[Clerk.forTest.stop]]. */
-  def stop(): Unit
+  /**
+   * Stops the Clerk (see [[Clerk.forTest.stop]]) and releases every resource the harness owns, such
+   * as the subprocess that hosts a Rust Clerk. Call at most once, and call no other method
+   * afterwards.
+   */
+  override def close(): Unit
+
+  /** Same as [[close]]. */
+  @deprecated("Use close, which also releases the resources the harness owns.", since = "")
+  final def stop(): Unit = close()
 
   /** Gets the debug name for the Clerk. */
   def getDebugName: String
@@ -137,6 +199,9 @@ class ScalaClerkHarness private (clerk: Clerk[ResourceAddress]) extends ClerkHar
   override def ready: Future[Unit] = clerk.ready
 
   override def getStubForKey(key: SliceKey): Option[ResourceAddress] = clerk.getStubForKey(key)
+
+  override def getAllStubsForKey(key: SliceKey): Seq[ResourceAddress] =
+    clerk.getAllStubsForKey(key)
 
   override def getStubForKey(
       primaryKey: SliceKey,
@@ -162,7 +227,9 @@ class ScalaClerkHarness private (clerk: Clerk[ResourceAddress]) extends ClerkHar
     hitCounts.toMap
   }
 
-  override def stop(): Unit = clerk.forTest.stop()
+  // The Clerk's dedicated executor threads stay alive, idle, until the JVM exits:
+  // `SequentialExecutionContext` has no way to shut down its pool, and so `ClerkImpl` cannot.
+  override def close(): Unit = clerk.forTest.stop()
 
   override def getDebugName: String = clerk.impl.toString
 
@@ -170,8 +237,14 @@ class ScalaClerkHarness private (clerk: Clerk[ResourceAddress]) extends ClerkHar
     clerk.impl.forTest.getLatestAssignmentOpt.map((assignment: Assignment) => assignment.generation)
 }
 
+/** Factory for [[ScalaClerkHarness]]. */
 object ScalaClerkHarness {
 
+  /**
+   * Creates a [[ScalaClerkHarness]] that forwards every call to `clerk`.
+   *
+   * @param clerk The Scala Clerk to wrap.
+   */
   def create(clerk: Clerk[ResourceAddress]): ScalaClerkHarness = {
     new ScalaClerkHarness(clerk)
   }

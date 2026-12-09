@@ -24,9 +24,14 @@ import com.databricks.testing.DatabricksTest
 /** Tests process-wide readiness ownership through Slicelet assignment membership. */
 class InternalDicerTestEnvironmentReadinessSuite extends DatabricksTest {
 
+  /** The target that every environment and Slicelet in this suite serves. */
   private val target: Target = Target("readiness-test")
+
+  /** Environments created by the current test; stopped in afterEach. */
   private val environments: ArrayBuffer[InternalDicerTestEnvironment] =
     new ArrayBuffer[InternalDicerTestEnvironment]
+
+  /** Always-ready Slicelets created by the current test; stopped in afterEach. */
   private val alwaysReadySlicelets: ArrayBuffer[SliceletImpl] = new ArrayBuffer[SliceletImpl]
 
   override def beforeEach(): Unit = {

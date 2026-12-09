@@ -13,7 +13,7 @@ mod slice_lookup_config;
 mod slicelet_impl;
 pub mod slicelet_internal;
 mod slicelet_key_cardinality_estimator;
-mod slicelet_load_accumulator;
+mod slicelet_metrics_accumulator;
 mod watch_address;
 mod watch_address_helper;
 mod watch_stub_manager;
@@ -41,7 +41,7 @@ pub use slicelet_impl::{
     SliceletImpl,
 };
 pub use slicelet_key_cardinality_estimator::SliceletKeyCardinalityEstimator;
-pub use slicelet_load_accumulator::SliceletLoadAccumulator;
+pub use slicelet_metrics_accumulator::SliceletMetricsAccumulator;
 pub use watch_address::WatchAddress;
 pub use watch_stub_manager::WatchStubManager;
 pub use watch_stub_manager_config::{WatchStubManagerConfig, DEFAULT_WATCH_STUB_CACHE_TIME};

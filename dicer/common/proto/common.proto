@@ -380,8 +380,8 @@ message ClientRequestP {
       // load.
       repeated KeyLoadP top_keys = 5;
 
-      // The number of replicas of `slice`, known by `squid` at the time when this SliceLoad was
-      // generated. This information is reported in SliceLoad to the assigner so that the assigner
+      // The number of replicas of `slice`, known by `squid` at the time when this SliceMetrics was
+      // generated. This information is reported in SliceMetrics to the assigner so that the assigner
       // can use it to estimate the total load on `slice` (see
       // `com.databricks.dicer.assigner.LoadWatcher` for more information).
       optional int32 num_replicas = 6;

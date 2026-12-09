@@ -225,10 +225,18 @@ impl<'a> IntoIterator for &'a AssignedSlicesRef {
 /// # fn process_request(slicelet: &Slicelet, key: &SliceKey) -> Result<(), Status> {
 /// let handle: SliceKeyHandle = slicelet.create_handle(key);
 /// handle.increment_load_by(1000); // Increase the load by a value proportional to workload (e.g. 1000).
+/// // Serve misdirected requests too. Dicer already records them as metrics.
 ///
 /// let state = read_from_database()?;
 /// let new_state = process_existing_state(&state)?;
+/// // The write is required, so do it even when this server is not assigned the key. Two servers
+/// // can write at the same time, so the database transaction must detect such conflicts.
 /// write_to_database(&new_state)?;
+/// // Skip optional work, such as filling a local cache, when this server is not assigned the key.
+/// // The check is best effort. It must not decide whether a required write happens.
+/// if handle.is_assigned_continuously() {
+///     update_local_cache(&new_state);
+/// }
 /// #     Ok(())
 /// # }
 /// #
@@ -236,6 +244,7 @@ impl<'a> IntoIterator for &'a AssignedSlicesRef {
 /// # fn read_from_database() -> Result<State, Status> { unimplemented!() }
 /// # fn process_existing_state(state: &State) -> Result<State, Status> { unimplemented!() }
 /// # fn write_to_database(state: &State) -> Result<(), Status> { unimplemented!() }
+/// # fn update_local_cache(state: &State) { unimplemented!() }
 /// ```
 pub struct SliceKeyHandle<'a> {
     imp: SliceKeyHandleImpl<'a>,

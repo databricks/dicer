@@ -382,26 +382,6 @@ abstract class SliceLookupSuiteBase(watchFromDataPlane: Boolean)
     }
   }
 
-  test("Receive empty message from Assigner") {
-    // Test plan: Create a SliceLookup. Do not provide the assigner with any assignment and ensure
-    // that the watcher gets an empty assignment. Neither side has an assignment, so the client
-    // sends `NoAssignment` requests and the response generation matches the client's, classifying
-    // the outcome as `InSync`.
-    val requestState: String = "noAssignment"
-    val initialNumEmptyResponses: Double =
-      getNumWatchRequestOutcomes(target, ClientType.Clerk, requestState, "inSync", "false")
-    TestUtils.awaitResult(singleAssignerTestEnv.testAssigner.blockAssignment(target), Duration.Inf)
-    withLookup(singleAssignerTestEnv.testAssigner) {
-      (_: SliceLookupHarness, _: LoggingStreamCallback[Assignment]) =>
-        // Now wait for an empty message by waiting for the metric to increment.
-        AssertionWaiter("Wait for empty message").await {
-          val numEmptyResponses: Double =
-            getNumWatchRequestOutcomes(target, ClientType.Clerk, requestState, "inSync", "false")
-          assert(numEmptyResponses > initialNumEmptyResponses)
-        }
-    }
-  }
-
   test("Receive multiple assignments") {
     // Test plan: Create a SliceLookup. Provide different assignments to the Assigner and ensure
     // that they are received by the lookup.

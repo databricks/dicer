@@ -14,6 +14,7 @@ scala_library(
     ],
     visibility = ["//dicer:internal"],
     deps = [
+        "//caching/util:prefix_logger",
         "//dicer/common:client_type",
         "//dicer/common:target_helper",
         "//dicer/external/proto",
@@ -87,7 +88,6 @@ scala_library(
         ":internal_target_config",
         "//caching/util:config_scope",
         "//dicer/common:target_name",
-        "//dicer/external:conf",
     ],
 )
 
@@ -107,7 +107,6 @@ scala_library(
         "//caching/util:prefix_logger",
         "//dicer/assigner/config/proto:advanced_target_config_scala_lib",
         "//dicer/external/proto",
-        "//dicer/external:conf",
         "//wrappers/rpc:rich_scalapb",
         "@com_google_protobuf_protobuf_java",
         "@maven//:com_google_code_findbugs_jsr305",
@@ -232,7 +231,6 @@ scala_test(
     data = ["//dicer/external/config:target_config"],
     timeout = "short",
     deps = [
-        ":authorizer",
         ":internal_target_config_map",
         "//caching/util:config_scope",
         "//wrappers/logging",

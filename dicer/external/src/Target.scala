@@ -23,6 +23,7 @@ sealed trait Target {
   private[dicer] def toParseableDescription: String
 }
 
+/** Factories for [[Target]]s. */
 object Target {
 
   /**
@@ -186,6 +187,7 @@ private[dicer] class AppTarget private[external] (val name: String, val instance
   }
 }
 
+/** Validation helpers for [[AppTarget]]. */
 private[dicer] object AppTarget {
 
   /**

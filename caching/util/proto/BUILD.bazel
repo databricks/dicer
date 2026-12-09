@@ -1,10 +1,11 @@
-load("//bazel/rules/rust:rules_rust.bzl", "rust_prost_library")
+load("//bazel/rules/rust:rules_rust.bzl", "rust_prost_library", "rust_prost_transform")
 load("@rules_proto//proto:defs.bzl", "proto_library")
 load("@rules_scala//scala_proto:scala_proto.bzl", "scala_proto_library")
 
 proto_library(
     name = "hyper_log_log_proto",
     srcs = ["hyper_log_log.proto"],
+    data = [":rust_json_lower_camel_case_transform"],
     visibility = ["//dicer:__subpackages__"],
     deps = ["//wrappers/rpc:scalapb_proto"],
 )
@@ -23,4 +24,8 @@ rust_prost_library(
     crate_name = "caching_util_proto_hyper_log_log_proto",
     proto = ":hyper_log_log_proto",
     visibility = ["//caching:all_caching"],
+)
+
+rust_prost_transform(
+    name = "rust_json_lower_camel_case_transform",
 )

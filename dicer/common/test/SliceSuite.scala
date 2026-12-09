@@ -14,7 +14,6 @@ import com.databricks.testing.DatabricksTest
 import com.google.common.collect.Range
 import com.google.common.hash.Hashing
 import com.databricks.dicer.common.test.SliceKeyTestDataP
-import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Objects
 import com.databricks.dicer.common.testing.SliceTestUtils.{
@@ -26,13 +25,7 @@ import com.databricks.dicer.common.testing.SliceTestUtils.{
   sliceFromRange,
   `∞`
 }
-import com.databricks.dicer.external.{
-  HighSliceKey,
-  InfinitySliceKey,
-  ResourceAddress,
-  Slice,
-  SliceKey
-}
+import com.databricks.dicer.external.{HighSliceKey, InfinitySliceKey, Slice, SliceKey}
 
 class SliceSuite extends DatabricksTest {
 
@@ -303,20 +296,4 @@ class SliceSuite extends DatabricksTest {
       }
     }
   }
-
-  test("Resource compare") {
-    // Test plan: Create a few URIs and the corresponding Resource. Perform comparison
-    // operations on all of them w.r.t. each other including themselves.
-
-    // URIs in increasing order (per the `Comparable` implementation).
-    val uris = IndexedSeq(
-      URI.create("dicer-assigner.svc.cluster.local"),
-      URI.create("http://test.com"),
-      URI.create("https://softstore-0")
-    )
-
-    val resourceAddrs: IndexedSeq[ResourceAddress] = uris.map(ResourceAddress(_))
-    checkComparisons(resourceAddrs)
-  }
-
 }

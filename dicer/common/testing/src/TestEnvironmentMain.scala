@@ -28,12 +28,26 @@ import com.databricks.dicer.external.{ClerkConf, DicerTestEnvironment, Slicelet,
  * and Slicelets.
  */
 object TestEnvironmentMain {
-  // Default Target name and number of Clerks/Slicelets
+
+  /** Default target name used by [[run]] when `--target` is not given. */
   val DEFAULT_TARGET: String = "my-target"
+
+  /** Default number of Clerks started by [[run]] when `--clerks` is not given. */
   val DEFAULT_CLERKS: Int = 1
+
+  /** Default number of Slicelets started by [[run]] when `--slicelets` is not given. */
   val DEFAULT_SLICELETS: Int = 2
+
+  /**
+   * Default path of the file in which [[run]] writes (or, when not running the Assigner, reads) the
+   * Assigner port when `--assignerPortFile` is not given.
+   */
   val DEFAULT_ASSIGNER_PORT_FILE: String = "/tmp/dicer_assigner_port.txt"
 
+  /**
+   * The test environment that [[run]] creates when it runs the Assigner. Null until [[run]] has
+   * been called with `runAssigner = true`.
+   */
   private var internalTestEnv: InternalDicerTestEnvironment = _
 
   /**
@@ -131,9 +145,16 @@ object TestEnvironmentMain {
     }
   }
 
+  /** Parses `args` with mainargs and runs [[run]]. Exits the process on a parse error. */
   def main(args: Array[String]): Unit = ParserForMethods(this).runOrExit(args)
 
+  /** Accessors that expose internal state of [[TestEnvironmentMain]] to tests. */
   object forTest {
+
+    /**
+     * Returns the test environment created by [[run]]. Null until [[run]] has been called with
+     * `runAssigner = true`.
+     */
     def internalTestEnv: InternalDicerTestEnvironment = TestEnvironmentMain.internalTestEnv
   }
 }

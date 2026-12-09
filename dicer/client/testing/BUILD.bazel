@@ -5,6 +5,12 @@ package(
 )
 
 scala_library(
+    name = "client_language",
+    srcs = ["src/ClientLanguage.scala"],
+    testonly = True,
+)
+
+scala_library(
     name = "client_slicez_test_utils",
     srcs = ["src/ClientSlicezTestUtils.scala"],
     testonly = True,
@@ -54,18 +60,24 @@ scala_library(
 scala_library(
     name = "clerk_harness",
     srcs = ["src/ClerkHarness.scala"],
+    exports = ["//dicer/external:clerk"],
     runtime_deps = ["//caching/util:test_util"],
     testonly = True,
     deps = [
+        ":client_language",
         "//caching/util:executor_util",
         "//caching/util:test_utils",
+        "//dicer/client/feature-rollouts:dicer_client_feature_rollout_config",
         "//dicer/client:clerk_impl",
+        "//dicer/client:test_client",
+        "//dicer/client:watch_address",
         "//dicer/common/proto:common_proto_scala_lib",
         "//dicer/common/test/proto:clerk_test_harness_proto_scala_lib",
         "//dicer/common:assignment_core",
         "//dicer/common:generation",
         "//dicer/common:target_helper",
         "//dicer/external:clerk",
+        "//dicer/external:dicer_client_conf",
         "//dicer/external:external_common",
         "//dicer/friend/external:two_level_sharding_clerk_accessor",
         "//dicer/friend:squid",
@@ -88,10 +100,13 @@ scala_library(
 scala_library(
     name = "slicelet_harness",
     srcs = ["src/SliceletHarness.scala"],
+    exports = ["//dicer/external:slicelet"],
     testonly = True,
     deps = [
+        ":client_language",
         "//caching/util:sequential_execution_context",
         "//caching/util:test_utils",
+        "//dicer/client/feature-rollouts:dicer_client_feature_rollout_config",
         "//dicer/client:slicelet_impl",
         "//dicer/client:test_client",
         "//dicer/common/proto:common_proto_scala_lib",
@@ -101,14 +116,12 @@ scala_library(
         "//dicer/common:target_helper",
         "//dicer/external:external_common",
         "//dicer/external:slicelet",
+        "//dicer/external:target",
         "//dicer/friend:slicelet_accessor",
         "//dicer/friend:squid",
         "//wrappers/conf:core",
-        "//wrappers/conf:project",
-        "//wrappers/conf:project-conf",
         "//wrappers/logging",
         "//wrappers/rpc:rich_scalapb",
-        "//wrappers/rpc:rpc_tls",
         "//wrappers/util:async_test_helpers",
         "//wrappers/util:databricks-test",
         "@com_google_protobuf_protobuf_java",

@@ -3,7 +3,7 @@ package com.databricks.dicer.common.testing
 import com.databricks.dicer.common.DicerAppIdentifier
 
 /** Process-wide test utilities for [[DicerAppIdentifier]]. */
-private[dicer] object AppIdentifierTestUtils {
+private[dicer] object DicerAppIdentifierTestUtils {
 
   /**
    * Configures the process-wide app identifier source with the given `name` and `instanceId`.

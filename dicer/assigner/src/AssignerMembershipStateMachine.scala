@@ -91,18 +91,7 @@ class AssignerMembershipStateMachine @throws[IllegalArgumentException]()(
   private var isTerminating: Boolean = false
 
   override def onAdvance(tickerTime: TickerTime, instant: Instant): StateMachineOutput[Action] = {
-    val output = new StateMachineOutput.Builder[Action]
-
-    // Check if it is time to write the membership for this assigner.
-    attemptWrite(tickerTime, instant, output)
-
-    // Initiate a read if it is time.
-    if (tickerTime >= nextReadTime) {
-      nextReadTime = TickerTime.MAX
-      output.appendAction(Action.Read)
-    }
-
-    buildOutput(output)
+    onAdvanceInternal(tickerTime, instant, new StateMachineOutput.Builder[Action])
   }
 
   override def onEvent(
@@ -128,19 +117,27 @@ class AssignerMembershipStateMachine @throws[IllegalArgumentException]()(
           isTerminating = true
         }
     }
-    buildOutput(output)
+    onAdvanceInternal(tickerTime, instant, output)
   }
 
-  /**
-   * Builds the output, ensuring that the state machine is advanced by the next eligible write or
-   * read time, whichever is earlier.
-   */
-  private def buildOutput(
+  /** Appends any due membership writes and reads and requests the next eligible wakeup. */
+  private def onAdvanceInternal(
+      tickerTime: TickerTime,
+      instant: Instant,
       output: StateMachineOutput.Builder[Action]): StateMachineOutput[Action] = {
+    // Check if it is time to write the membership for this assigner.
+    maybeHeartbeat(tickerTime, instant, output)
     if (mayWrite()) {
       output.ensureAdvanceBy(nextWriteTime)
     }
-    output.ensureAdvanceBy(nextReadTime)
+
+    // Initiate a read if it is time.
+    if (tickerTime >= nextReadTime) {
+      nextReadTime = TickerTime.MAX
+      output.appendAction(Action.Read)
+    } else {
+      output.ensureAdvanceBy(nextReadTime)
+    }
     output.build()
   }
 
@@ -151,7 +148,7 @@ class AssignerMembershipStateMachine @throws[IllegalArgumentException]()(
    * - The time for the next write is not yet due. If an outstanding write exists, the time for the
    *   next write is `TickerTime.MAX`, so we would never initiate overlapping writes.
    */
-  private def attemptWrite(
+  private def maybeHeartbeat(
       tickerTime: TickerTime,
       instant: Instant,
       output: StateMachineOutput.Builder[Action]): Unit = {

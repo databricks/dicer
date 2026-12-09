@@ -178,7 +178,8 @@ object TestClientUtils {
       watchFromDataPlane: Boolean,
       featureRolloutFlagOpt: Option[DicerClientFeatureRolloutFlag] = None,
       watchRpcTimeoutOpt: Option[FiniteDuration] = None,
-      enableRateLimitingOverrideOpt: Option[Boolean] = Some(false)): SliceletConf = {
+      enableRateLimitingOverrideOpt: Option[Boolean] = Some(false),
+      sliceletRpcPort: Int = 0): SliceletConf = {
     val config: Config =
       createSliceletConfig(
         assignerPort,
@@ -187,7 +188,8 @@ object TestClientUtils {
         serverTlsFilePathsOpt,
         watchFromDataPlane,
         watchRpcTimeoutOpt,
-        enableRateLimitingOverrideOpt
+        enableRateLimitingOverrideOpt,
+        sliceletRpcPort
       )
     new ProjectConfByName("test", config) with SliceletConf with RPCPortConf {
       // See createTestClerkConfInternal on why this value is set for dicerSslArgs.

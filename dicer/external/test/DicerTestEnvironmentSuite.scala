@@ -3,7 +3,6 @@ package com.databricks.dicer.external
 import scala.concurrent.duration.Duration
 import scala.collection.mutable
 import com.google.common.collect.ImmutableRangeSet
-import com.databricks.backend.common.util.Project
 import com.databricks.caching.util.{AssertionWaiter, TestUtils}
 import com.databricks.caching.util.TestUtils.assertThrow
 import com.databricks.conf.Configs
@@ -42,7 +41,7 @@ abstract class BaseDicerTestEnvironmentSuite extends DatabricksTest with TestUti
     //  1. Inject connection config for Slicelets to be able to talk to Dicer.
     //  2. Overrides sslArgs to start the server in SampleServer.
     val confForTesting = new SampleServerConf(
-      Project.TestProject,
+      "test",
       // Inject connection config for Slicelets to be able to talk to Dicer.
       Configs.empty.withFallback(env.getConnectionConfigForNewSlicelet)
     )
@@ -55,7 +54,7 @@ abstract class BaseDicerTestEnvironmentSuite extends DatabricksTest with TestUti
     //  1. Inject connection config for Clerk to be able to talk to Dicer.
     //  2. Overrides sslArgs so the Clerk can talk to `slicelet`.
     val confForTesting = new SampleClientConf(
-      Project.TestProject,
+      "test",
       Configs.empty.withFallback(env.getConnectionConfigForNewClerk(slicelet))
     )
     Clerk.create(

@@ -17,6 +17,13 @@ import com.databricks.dicer.assigner.algorithm.Algorithm.{Config, MAX_AVG_SLICE_
  * target size.
  */
 private[assigner] object MergePhase {
+
+  /**
+   * Merges adjacent Slices of `assignment` that both have the resource-adjusted minimum number of
+   * replicas, coldest pairs first, until `assignment` has at most MAX_AVG_SLICE_REPLICAS replicas
+   * per available resource in `resources`, or no candidate pairs remain. Merging does not change
+   * the number of replicas of any key or the total target size.
+   */
   def merge(config: Config, resources: Resources, assignment: MutableAssignment): Unit = {
     new Merger(config, resources, assignment).run()
   }

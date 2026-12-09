@@ -102,7 +102,7 @@ import com.databricks.dicer.friend.Squid
  * [[primaryRateLoadOpt]]:
  *
  * The Slice assignment optionally defines [[primaryRateLoadOpt]], which is the primary rate load
- * measurement for this Slice as of `generation`. (See [[SliceletData.SliceLoad.primaryRateLoad]]
+ * measurement for this Slice as of `generation`. (See [[SliceletData.SliceMetrics.primaryRateLoad]]
  * for more details on this measurement.) If this measurement changes significantly between
  * assignments, the assigner's `ProposedAssignment.commit()` may choose to update this value and
  * advance [[generation]], even if nothing else has changed in the Slice assignment. In this case,

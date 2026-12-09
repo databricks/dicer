@@ -578,6 +578,8 @@ pub enum ClientUuidStatus {
 }
 
 impl ClientUuidStatus {
+    /// Returns the clientUuidStatus label value for this status. The values must match those of
+    /// the Scala client's dicer_client_uuid_status_total metric.
     pub fn as_str(&self) -> &'static str {
         match self {
             ClientUuidStatus::Valid => "valid",

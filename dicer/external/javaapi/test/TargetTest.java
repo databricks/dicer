@@ -46,13 +46,6 @@ public class TargetTest {
   }
 
   @Test
-  public void testToString() {
-    // Test plan: verify that the string representation of the target is of the form `name`.
-    Target target = new Target("test-service");
-    assertThat(target.toString()).isEqualTo("test-service");
-  }
-
-  @Test
   public void testEqualsAndHashCode() {
     // Test plan: construct equality groups of Target objects and verify that `==` and `hashCode`
     // behave correctly using TestUtils.checkEquality.

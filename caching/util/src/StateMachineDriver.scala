@@ -330,12 +330,21 @@ trait StateMachine[EventT, ActionT] {
    * It is also correct to advance the state machine later than desired, e.g. due to normal
    * executor delays. Significant delays may result in slower than desirable reaction times to
    * events however.
+   *
+   * @param tickerTime the driver's process-local time of this call. Compare it with earlier ticker
+   *                   times and use it to request the next advance.
+   * @param instant the wall-clock time of the same clock reading, for timestamps and logging.
    */
   protected def onAdvance(tickerTime: TickerTime, instant: Instant): StateMachineOutput[ActionT]
 
   /**
    * Processes an input event from the [[StateMachineDriver]] and returns actions requested of the
    * driver and the next time at which the state machine should be advanced, absent explicit events.
+   *
+   * @param tickerTime the driver's process-local time of this call. Compare it with earlier ticker
+   *                   times and use it to request the next advance.
+   * @param instant the wall-clock time of the same clock reading, for timestamps and logging.
+   * @param event the event supplied to [[StateMachineDriver.handleEvent]].
    */
   protected def onEvent(
       tickerTime: TickerTime,

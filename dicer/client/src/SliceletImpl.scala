@@ -75,7 +75,7 @@ private[dicer] class SliceletImpl private (
     sliceletUuid: UUID,
     server: DatabricksServerWrapper,
     private[client] val metrics: SliceletMetrics,
-    private[client] val loadAccumulator: SliceletLoadAccumulator,
+    private[client] val loadAccumulator: SliceletMetricsAccumulator,
     private[client] val keyCardinalityEstimator: SliceletKeyCardinalityEstimator,
     lookup: SliceletSliceLookup) {
 
@@ -505,7 +505,7 @@ private[dicer] object SliceletImpl {
         // Preserve existing top-key reporting until the distribution rollout is enabled.
         (0, Int.MaxValue)
       }
-    val loadAccumulator = new SliceletLoadAccumulator(
+    val loadAccumulator = new SliceletMetricsAccumulator(
       sec.getClock,
       target,
       metrics,
@@ -757,7 +757,7 @@ private[client] final class SliceletSliceLookup(
     config: InternalClientConfig,
     readinessPoller: WatchValueCellPollAdapter[Boolean, Boolean],
     serviceBuilder: GenericRpcServiceBuilder,
-    loadAccumulator: SliceletLoadAccumulator,
+    loadAccumulator: SliceletMetricsAccumulator,
     keyCardinalityEstimator: SliceletKeyCardinalityEstimator,
     kubernetesNamespace: String,
     metrics: SliceletMetrics,
@@ -929,9 +929,9 @@ private[client] final class SliceletSliceLookup(
     sec.assertCurrentContext()
 
     val squid: Squid = squidOrThrowIfUnstarted()
-    val (attributedLoads, unattributedLoadOpt): (
-        Vector[SliceletData.SliceLoad],
-        Option[SliceletData.SliceLoad]) = readLoad()
+    val (attributedMetrics, unattributedMetricsOpt): (
+        Vector[SliceletData.SliceMetrics],
+        Option[SliceletData.SliceMetrics]) = readSliceMetrics()
 
     val stateP: SliceletDataP.State = StateEnum.toProto(state)
     metrics.onHeartbeat(stateP)
@@ -940,8 +940,8 @@ private[client] final class SliceletSliceLookup(
       squid,
       SliceletState.fromProto(stateP, sliceLookupConfig.target),
       kubernetesNamespace,
-      attributedLoads,
-      unattributedLoadOpt,
+      attributedMetrics,
+      unattributedMetricsOpt,
       Some(keyCardinalityEstimator.recent())
     )
   }
@@ -950,12 +950,13 @@ private[client] final class SliceletSliceLookup(
    * Returns the attributed and unattributed load from [[loadAccumulator]], or no load if reading it
    * fails.
    */
-  private def readLoad(): (Vector[SliceletData.SliceLoad], Option[SliceletData.SliceLoad]) = {
+  private def readSliceMetrics()
+      : (Vector[SliceletData.SliceMetrics], Option[SliceletData.SliceMetrics]) = {
     sec.assertCurrentContext()
     try {
       val (attributedLoads, unattributedLoad): (
-          Vector[SliceletData.SliceLoad],
-          SliceletData.SliceLoad) = loadAccumulator.readLoad()
+          Vector[SliceletData.SliceMetrics],
+          SliceletData.SliceMetrics) = loadAccumulator.readSliceMetrics()
       (attributedLoads, Some(unattributedLoad))
     } catch {
       case NonFatal(e: Throwable) =>

@@ -7,7 +7,7 @@ package(
 scala_library(
     name = "app_identifier_test_utils",
     testonly = True,
-    srcs = ["src/AppIdentifierTestUtils.scala"],
+    srcs = ["src/DicerAppIdentifierTestUtils.scala"],
     deps = ["//dicer/common:app_identifier"],
     visibility = ["//dicer:internal"],
 )

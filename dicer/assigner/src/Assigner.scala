@@ -30,7 +30,6 @@ import com.databricks.dicer.assigner.config.{
 }
 import com.databricks.dicer.common.TargetName
 import com.databricks.dicer.assigner.TargetMetrics.GeneratorShutdownReason
-import com.databricks.dicer.assigner.config.AuthorizerMetrics.WatchError
 import com.databricks.dicer.common.SyncAssignmentState.KnownGeneration
 import com.databricks.dicer.common.{
   Assignment,
@@ -553,9 +552,13 @@ class Assigner private (
         )
         // To avoid circular dependencies, the target watch errors live in
         // `AuthorizerMetrics`.
-        AuthorizerMetrics.incrementNumTargetWatchErrors(
+        // Note: When target validation is enabled (traffic is untrusted), we omit target labels
+        // since unverified target values could create an unbounded number of time series.
+        // TODO(<internal bug>): Identify untrusted Assigner mode independently of target validation
+        // before enabling validation for trusted Assigner traffic.
+        AuthorizerMetrics.recordMissingTargetConfig(
           request.target,
-          WatchError.NO_CONFIG
+          includeTargetLabels = !conf.enableTargetValidationViaAppIdentifierHeaders
         )
         Future.failed(
           DatabricksServiceException(
@@ -738,6 +741,7 @@ class Assigner private (
         )
       } catch {
         case e: UnauthorizedException =>
+          AuthorizerMetrics.recordAuthorizationFailure(target, e.reason)
           throw new IllegalArgumentException(e.getMessage, e)
       }
     }

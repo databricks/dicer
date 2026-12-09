@@ -21,7 +21,7 @@ use raf_metrics_testing::{get_counter_value, get_histogram_sum};
 #[test]
 fn test_get_stub_for_key_no_assignment() {
     // Test plan: verify that the resource router returns `None` if no assignment is present. Also
-    // verify that the factory is not called.
+    // verify that get_all_stubs_for_key returns empty and that neither lookup calls the factory.
     let cell: WatchCell<ClerkAssignmentCellValue> =
         WatchCell::new(ClerkAssignmentCellValue::default());
 
@@ -41,14 +41,18 @@ fn test_get_stub_for_key_no_assignment() {
 
     // No assignment yet, should return Ok(None), and the factory is never called.
     assert!(router.get_stub_for_key(&SliceKey::MIN).unwrap().is_none());
+    assert!(router
+        .get_all_stubs_for_key(&SliceKey::MIN)
+        .unwrap()
+        .is_empty());
     assert_eq!(*factory_calls.lock().expect("factory_calls lock poisoned"), 0);
 }
 
 #[test]
 fn test_get_stub_for_key_errors_when_factory_fails() {
-    // Test plan: verify that both ordinary and retry-aware lookups return an error when the
-    // factory fails. Retry-aware lookups must still record the pick's counter and histogram,
-    // matching Scala's recording before stub creation.
+    // Test plan: Verify that get_stub_for_key, get_all_stubs_for_key, and retry-aware lookups
+    // return an error when the factory fails. Retry-aware lookups must record the counter and
+    // histogram, matching Scala's recording before stub creation.
     let cell: WatchCell<ClerkAssignmentCellValue> =
         WatchCell::new(ClerkAssignmentCellValue::default());
 
@@ -82,6 +86,9 @@ fn test_get_stub_for_key_errors_when_factory_fails() {
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("Factory failed"));
 
+    let result = router.get_all_stubs_for_key(&SliceKey::MIN);
+    assert!(result.unwrap_err().to_string().contains("Factory failed"));
+
     let target = new_app_target("retry-factory-failure-test", "instance-id").unwrap();
     let metrics = ClerkMetrics::new(&target, "clerk");
     let result = router.get_next_stub_for_key(&SliceKey::MIN, None, &metrics);
@@ -107,7 +114,7 @@ fn test_get_stub_for_key_errors_when_factory_fails() {
 #[test]
 fn test_get_stub_for_key_with_assignment() {
     // Test plan: verify that the resource router returns the correct stub for a key based on the
-    // assignment, and that stubs are cached (factory is not called again for the same resource).
+    // assignment. Verify that get_stub_for_key and get_all_stubs_for_key share the stub cache.
     let cell: WatchCell<ClerkAssignmentCellValue> =
         WatchCell::new(ClerkAssignmentCellValue::default());
 
@@ -173,6 +180,16 @@ fn test_get_stub_for_key_with_assignment() {
     assert!(stub.is_some());
     assert_eq!(&stub.unwrap(), squid1.resource_address().uri());
     assert_eq!(*factory_calls.lock().expect("factory_calls lock poisoned"), 2);
+
+    assert_eq!(
+        router.get_all_stubs_for_key(&SliceKey::MIN).unwrap(),
+        vec![squid0.resource_address().uri().clone()],
+    );
+    assert_eq!(
+        router.get_all_stubs_for_key(&identity("middle")).unwrap(),
+        vec![squid1.resource_address().uri().clone()],
+    );
+    assert_eq!(*factory_calls.lock().expect("factory_calls lock poisoned"), 2);
 }
 
 #[test]
@@ -182,6 +199,8 @@ fn test_get_stub_for_key_with_multiple_resources() {
     // after 10000 calls, it does not always return the stub for the same resource. For uniform
     // distribution, see the "Randomly and uniformly get resources from multiple Slice replicas"
     // test in ClerkSuiteBase.scala.
+    // Verify that get_all_stubs_for_key returns every replica without duplicates or unrelated
+    // resources.
     let cell: WatchCell<ClerkAssignmentCellValue> =
         WatchCell::new(ClerkAssignmentCellValue::default());
 
@@ -223,6 +242,12 @@ fn test_get_stub_for_key_with_multiple_resources() {
         Box::new(|addr: &ResourceAddress| Ok(addr.uri().clone())),
         Duration::from_mins(1),
     );
+
+    let stubs: Vec<Uri> = router.get_all_stubs_for_key(&SliceKey::MIN).unwrap();
+    assert_eq!(stubs.len(), resources.len());
+    for squid in &resources {
+        assert!(stubs.contains(squid.resource_address().uri()));
+    }
 
     // Verify: call get_stub_for_key 10000 times and count how many times each resource is chosen.
     let mut counts: [usize; 2] = [0, 0];

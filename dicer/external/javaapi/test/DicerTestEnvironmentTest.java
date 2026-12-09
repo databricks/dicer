@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.databricks.backend.common.util.CurrentProject;
-import com.databricks.backend.common.util.Project;
 import com.databricks.testing.DatabricksJavaTest;
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
@@ -21,7 +20,7 @@ final class DicerTestEnvironmentTest extends DatabricksJavaTest {
   @BeforeAll
   static void beforeAll() {
     // Initialize the project context. Required for configuration loading.
-    CurrentProject.initializeProject(Project.TestProject());
+    CurrentProject.initializeProject("test");
   }
 
   @AfterAll

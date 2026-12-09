@@ -58,10 +58,10 @@ import com.databricks.testing.DatabricksTest
 import org.scalatest.TestData
 
 /**
- * Tests for [[SliceletLoadAccumulator]], driven largely by test cases from .textproto files shared
- * with the Rust implementation.
+ * Tests for [[SliceletMetricsAccumulator]], driven largely by test cases from .textproto files
+ * shared with the Rust implementation.
  */
-class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
+class SliceletMetricsAccumulatorSuite extends DatabricksTest with TestName {
 
   /** The basic (non-distribution) test data from .textproto. */
   private val TEST_DATA: SliceletLoadAccumulatorTestDataP =
@@ -92,7 +92,7 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
 
   /** Performs actions for the accumulator based on the proto. */
   private def performActions(
-      accumulator: SliceletLoadAccumulator,
+      accumulator: SliceletMetricsAccumulator,
       target: Target,
       fakeClock: FakeTypedClock,
       startTime: Instant,
@@ -165,23 +165,23 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
 
   /** Checks the unattributed load based on the proto data, and returns the load. */
   private def checkUnattributedLoad(
-      accumulator: SliceletLoadAccumulator,
+      accumulator: SliceletMetricsAccumulator,
       target: Target,
       proto: CheckUnattributedLoadP,
       lastRecordedLoadOpt: Option[Double]): Double = {
     val debugMessage: String =
       "Debugging hint: " + proto.debugMsg.getOrElse(fail("expected debug message"))
-    val (_, unattributedLoad): (_, SliceletData.SliceLoad) = accumulator.readLoad()
+    val (_, unattributedMetrics): (_, SliceletData.SliceMetrics) = accumulator.readSliceMetrics()
 
     proto.expectedValue.map { expected: Double =>
-      assert(unattributedLoad.primaryRateLoad == expected, debugMessage)
+      assert(unattributedMetrics.primaryRateLoad == expected, debugMessage)
     }
 
     if (proto.getExpectedDecay) {
       // Verify that the unattributed load has decayed since the last check.
       val lastRecordedLoad: Double =
         lastRecordedLoadOpt.getOrElse(fail("last unattributed load not set"))
-      assert(unattributedLoad.primaryRateLoad < lastRecordedLoad, debugMessage)
+      assert(unattributedMetrics.primaryRateLoad < lastRecordedLoad, debugMessage)
     }
 
     proto.expectedCounterValue.map { expected: Long =>
@@ -189,12 +189,12 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
     }
 
     assert(
-      unattributedLoad.loadDistributionOpt.isEmpty,
+      unattributedMetrics.loadDistributionOpt.isEmpty,
       s"$debugMessage: unattributed load must not include a distribution"
     )
 
     // Return the primary rate load for further assertions (like decay check) if needed.
-    unattributedLoad.primaryRateLoad
+    unattributedMetrics.primaryRateLoad
   }
 
   /**
@@ -202,23 +202,23 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
    * attributed Slices.
    */
   private def checkAttributedLoads(
-      accumulator: SliceletLoadAccumulator,
+      accumulator: SliceletMetricsAccumulator,
       target: Target,
       proto: CheckAttributedLoadsP,
       startTime: Instant,
       lastRecordedTotalLoadOpt: Option[Double]): Double = {
     val debugMessage: String = proto.debugMsg.getOrElse(fail("expected debug message"))
-    val (attributedLoads, _): (Seq[SliceletData.SliceLoad], _) = accumulator.readLoad()
+    val (attributedMetrics, _): (Seq[SliceletData.SliceMetrics], _) = accumulator.readSliceMetrics()
 
     proto.expectedSize.map { expected: Long =>
-      assert(attributedLoads.length == expected, debugMessage)
+      assert(attributedMetrics.length == expected, debugMessage)
     }
 
     // Compare the expected slice info with the actual attributed loads.
     if (proto.expectedSliceInfo.nonEmpty) {
-      assert(proto.expectedSliceInfo.length == attributedLoads.length)
-      attributedLoads.zip(proto.expectedSliceInfo).map {
-        case (actualLoad: SliceletData.SliceLoad, expected: ExpectedSliceInfoP) =>
+      assert(proto.expectedSliceInfo.length == attributedMetrics.length)
+      attributedMetrics.zip(proto.expectedSliceInfo).map {
+        case (actualLoad: SliceletData.SliceMetrics, expected: ExpectedSliceInfoP) =>
           // Verify the slices match.
           assert(
             actualLoad.slice == SliceHelper.fromProto(expected.getSlice),
@@ -274,7 +274,7 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
     }
 
     val actualTotalLoad: Double =
-      attributedLoads.map((_: SliceletData.SliceLoad).primaryRateLoad).sum
+      attributedMetrics.map((_: SliceletData.SliceMetrics).primaryRateLoad).sum
     if (proto.getExpectedDecay) {
       // Verify that the unattributed load has decayed since the last check.
       val lastRecordedTotalLoad: Double =
@@ -287,10 +287,10 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
     }
 
     if (proto.expectedLoads.nonEmpty) {
-      val expectedAttributedLoads: Seq[SliceletData.SliceLoad] =
+      val expectedAttributedLoads: Seq[SliceletData.SliceMetrics] =
         proto.expectedLoads.map { expectedLoad: SliceLoadP =>
-          SliceletData.SliceLoad.forTest
-            .SliceLoadfromProto(expectedLoad)
+          SliceletData.SliceMetrics.forTest
+            .SliceMetricsFromProto(expectedLoad)
             .copy(
               // Adjust the window times to match the start time of the test.
               windowLowInclusive = Instant.ofEpochMilli(
@@ -304,8 +304,8 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
 
       // Compare the attributed loads read from the accumulator with the expected ones, ignoring
       // the ordering of top keys.
-      assert(attributedLoads.length == expectedAttributedLoads.length)
-      attributedLoads.zip(expectedAttributedLoads).map {
+      assert(attributedMetrics.length == expectedAttributedLoads.length)
+      attributedMetrics.zip(expectedAttributedLoads).map {
         case (actual, expect) =>
           assert(actual.slice == expect.slice, debugMessage)
           assert(actual.primaryRateLoad == expect.primaryRateLoad, debugMessage)
@@ -333,7 +333,7 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
       val target = Target(getNextUniqueTargetName)
       val fakeClock = new FakeTypedClock
 
-      // Resolve the factory parameters for SliceletLoadAccumulator.
+      // Resolve the factory parameters for SliceletMetricsAccumulator.
       val (cdfPointBudget, maxKeyLengthBytes): (Int, Int) = validCase.factoryParameterOpt match {
         case Some(factoryParameter: FactoryParameterP) =>
           val cdfPointBudget: Int =
@@ -346,7 +346,7 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
         case None => (0, Int.MaxValue)
       }
 
-      val accumulator = new SliceletLoadAccumulator(
+      val accumulator = new SliceletMetricsAccumulator(
         fakeClock,
         target,
         new SliceletMetrics(target),
@@ -367,7 +367,7 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
   }
 
   test("Basic valid cases") {
-    // Test plan: Verify that SliceletLoadAccumulator correctly handles basic valid cases that do
+    // Test plan: Verify that SliceletMetricsAccumulator correctly handles basic valid cases that do
     // not create load distributions -- no exceptions thrown and all actions execute successfully.
     runValidCases(TEST_DATA.validCases)
   }
@@ -379,11 +379,11 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
   }
 
   test("Zero max key length is rejected") {
-    // Test plan: Verify that a zero maxKeyLengthBytes is rejected by the SliceletLoadAccumulator
+    // Test plan: Verify that a zero maxKeyLengthBytes is rejected by the SliceletMetricsAccumulator
     // constructor.
     val target = Target(getNextUniqueTargetName)
     assertThrow[IllegalArgumentException]("max_key_length_bytes must be positive") {
-      new SliceletLoadAccumulator(
+      new SliceletMetricsAccumulator(
         new FakeTypedClock,
         target,
         new SliceletMetrics(target),
@@ -399,7 +399,7 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
     // key fires an alert. Check the retained key's contribution again after a half-life.
     val target = Target(getNextUniqueTargetName)
     val fakeClock = new FakeTypedClock
-    val accumulator = new SliceletLoadAccumulator(
+    val accumulator = new SliceletMetricsAccumulator(
       fakeClock,
       target,
       new SliceletMetrics(target),
@@ -414,8 +414,8 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
     // accumulator.
     fakeClock.advanceBy(1.second)
 
-    val (attributed, unattributed): (Vector[SliceletData.SliceLoad], SliceletData.SliceLoad) =
-      accumulator.readLoad()
+    val (attributed, unattributed): (Vector[SliceletData.SliceMetrics], SliceletData.SliceMetrics) =
+      accumulator.readSliceMetrics()
     assert(attributed.isEmpty)
     assert(math.abs(unattributed.primaryRateLoad - 2.0) <= 1e-9)
     // Only the key within the limit is reported.
@@ -426,8 +426,8 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
     fakeClock.advanceBy(119.seconds)
     accumulator.incrementPrimaryRateBy(toSliceKey("wxyz"), value = 1)
     fakeClock.advanceBy(1.second)
-    val (_, afterDecay): (Vector[SliceletData.SliceLoad], SliceletData.SliceLoad) =
-      accumulator.readLoad()
+    val (_, afterDecay): (Vector[SliceletData.SliceMetrics], SliceletData.SliceMetrics) =
+      accumulator.readSliceMetrics()
     assert(
       math.abs(
         afterDecay.topKeys.head.underestimatedPrimaryRateLoad /
@@ -444,8 +444,8 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
     assert(keyTooLongAlertCount == 1)
   }
 
-  test("SliceletLoadAccumulator is thread-safe") {
-    // Test plan: Verify that `SliceletLoadAccumulator` is thread-safe by issuing many concurrent
+  test("SliceletMetricsAccumulator is thread-safe") {
+    // Test plan: Verify that `SliceletMetricsAccumulator` is thread-safe by issuing many concurrent
     // calls to **all** public methods, and checking that
     //  - the final assignment has the highest generation number.
     //  - execution completes with no deadlocks or exceptions.
@@ -461,14 +461,15 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
     val squids =
       IndexedSeq(createTestSquid("s-00"), createTestSquid("s-01"), createTestSquid("s-02"))
 
-    // Assuming the squid of the current Slicelet (i.e. SliceletLoadAccumulator) is squid1.
+    // The test assumes that the squid of the current Slicelet (i.e. SliceletMetricsAccumulator) is
+    // squid1.
     val currentSquid = squids(1)
 
-    // SliceletLoadAccumulator does not take a Squid as an argument, but its `onAssignmentChanged`
-    // method does. In production, the Squid is immutable and has the same lifetime as the Slicelet,
-    // so we just need to ensure that every time we call `onAssignmentChanged`, we pass the
-    // currentSquid.
-    val accumulator = new SliceletLoadAccumulator(
+    // SliceletMetricsAccumulator does not take a Squid as an argument, but its
+    // `onAssignmentChanged` method does. In production, the Squid is immutable and has the same
+    // lifetime as the Slicelet, so we just need to ensure that every time we call
+    // `onAssignmentChanged`, we pass the currentSquid.
+    val accumulator = new SliceletMetricsAccumulator(
       RealtimeTypedClock,
       target,
       new SliceletMetrics(target),
@@ -515,7 +516,7 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
           accumulator.onAssignmentChanged(currentSquid, assignment)
         } else if (i % 100 == 66) {
           // Periodically read load to exercise the read path
-          accumulator.readLoad()
+          accumulator.readSliceMetrics()
         }
         () // returns nothing
       }(ec)
@@ -524,12 +525,13 @@ class SliceletLoadAccumulatorSuite extends DatabricksTest with TestName {
     // Should complete without deadlocks or exceptions
     TestUtils.awaitResult(Future.sequence(futures)(implicitly, ec), Inf)
 
-    val (attributed_loads, _): (Vector[SliceletData.SliceLoad], _) = accumulator.readLoad()
+    val (attributed_loads, _): (Vector[SliceletData.SliceMetrics], _) =
+      accumulator.readSliceMetrics()
 
     // Get the assigned slice map for this Squid from the accumulator.
     val assignedSlicesMap: SliceMap[GapEntry[Slice]] =
       SliceMap.createFromOrderedDisjointEntries(
-        attributed_loads.map { (_: SliceletData.SliceLoad).slice },
+        attributed_loads.map { (_: SliceletData.SliceMetrics).slice },
         slice => slice // each entry is already a Slice, so return it as-is
       )
 

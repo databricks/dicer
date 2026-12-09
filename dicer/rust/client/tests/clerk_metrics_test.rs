@@ -219,9 +219,8 @@ fn verify_observe_get_next_stub_for_key_picked_resource_count(
 
     // Verify: The histogram recorded one observation per call, summing to the observed total.
     // Check the labels and all buckets.
-    let buckets: Vec<(f64, u64)> = (1..=10)
-        .map(f64::from)
-        .chain([f64::INFINITY])
+    let buckets: Vec<(f64, u64)> = [1.0, 2.0, 4.0, 6.0, 8.0, 10.0, f64::INFINITY]
+        .into_iter()
         .map(|bound| {
             (
                 bound,

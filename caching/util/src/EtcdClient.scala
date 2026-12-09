@@ -47,10 +47,8 @@ import com.databricks.caching.util.EtcdClient.{
 import com.databricks.rpc.tls.{JetcdTLS, TLSOptions}
 
 /**
- * Opinionated wrapper around the etcd client that is optimized for values up to ~100KiB in size
- * that are incrementally updated. For example, when Dicer generates a new assignment, it writes
- * only "diffs" from the previous assignment to etcd, not the entire assignment. Features and
- * opinions:
+ * Opinionated wrapper around the etcd client that is optimized for values up to ~100KiB in size.
+ * Features and opinions:
  *
  *  - Keys are Unicode strings rather than arbitrary byte sequences. This allows us to more easily
  *    debug the etcd store in production (e.g., running `etcdctl get --prefix targetname` and
@@ -80,44 +78,30 @@ import com.databricks.rpc.tls.{JetcdTLS, TLSOptions}
  *  - The client allows incremental updates to values. Each incremental update is represented as
  *    a separate entry in the underlying store, keyed by the logical key and version number of the
  *    update. The policy on how to combine incremental deltas to yield a logical value is up to the
- *    application. For example, an application could write an initial assignment in the namespace
- *    "ns" for "t1" with Version(highBits=0x2, lowBits=0x18C82CB0BDE) (Tue Dec 19 2023
- *    15:56:34 UTC), and then write an incremental update at Version(0x2, 0x18C82CEBBDF) (a few
- *    minutes later) which splits the second Slice in the initial assignment. This results in the
- *    following key-value pairs in the store:
+ *    application. For example, an application could store a list under `members`, then append to
+ *    it with an incremental write:
  *
  *    {{{
- *      ns/t1/0000000000000002/0000018C82CB0BDE -> {["".."Dori"):"pod1", ["Dori"..∞):"pod2"}
- *      ns/t1/0000000000000002/0000018C82CEBBDF -> {["Dori".."Fili"):"pod0", ["Fili"..∞):"pod2"}
- *      ns/t1/version -> "0000000000000002/0000018C82CEBBDF"
+ *      ns/members/0000000000000002/0000000000000007 -> "list:pod1"
+ *      ns/members/0000000000000002/0000000000000008 -> "append:pod2"
+ *      ns/members/version -> "0000000000000002/0000000000000008"
  *    }}}
  *
- *    The reader of the store is responsible for combining the incremental updates, which in this
- *    case would yield the following assignment:
- *
- *    {{{
- *      { ["" .. "Dori"): "pod1", ["Dori" .. "Fili"): "pod0", ["Fili", ∞): "pod2" }
- *    }}}
- *
- *    In addition to storing incremental state for different versions of the logical key "t1",
- *    the client writes the latest version of "t1" to the etcd key "ns/t1/version". This
- *    version entry enables OCC checks when performing writes, since it is not possible to condition
- *    a transaction on a range of entries.
+ *    The reader combines these entries to obtain the list `pod1,pod2`. The client stores the
+ *    latest version separately for OCC checks because etcd cannot condition a transaction on a
+ *    range of entries.
  *
  *    The client allows values to be written non-incrementally, in which case the non-incremental
- *    row replaces all of the previous incremental values. This achieves compaction. For example, we
- *    can non-incrementally write a complete assignment for "t1" at KeyVersion
- *    0x18C82D27EE8, which results in the following key-value pairs in the store:
+ *    row replaces all of the previous entries. For example, writing the complete list at version
+ *    (2, 9) leaves just these rows:
  *
  *    {{{
- *      ns/t1/0000000000000002/0000018C82D27EE8 -> {["".."Fili"):"pod1", ["Fili"..∞):"pod0"}
- *      ns/t1/version -> "0000000000000002/0000018C82D27EE8"
+ *      ns/members/0000000000000002/0000000000000009 -> "list:pod1,pod2"
+ *      ns/members/version -> "0000000000000002/0000000000000009"
  *    }}}
  *
  *    The entry with the lowest version for a key is always non-incremental, as there are no prior
- *    versions to incrementally update. In the examples above, the entries with KeyVersions
- *    0x18C82CB0BDE and 0x18C82D27EE8 are non-incremental and therefore both contain
- *    "complete" assignments covering the full key space.
+ *    versions to incrementally update.
  *
  *  - Writes are performed in transactions. This allows us to perform OCC checks, which ensure that
  *    the values being written are consistent with the latest read values.
@@ -337,52 +321,21 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
    * `callback`, followed by a [[WatchEvent.Causal]] event, and then all subsequent versions are
    * supplied to `callback` as they are written until the returned [[Cancellable]] handle is
    * cancelled. The causal event allows the caller to determine when they've caught up with the
-   * latest version of a key at startup time. For example, Dicer's Assigner will consider adjusting
-   * the latest assignment for a target when it starts up, but does not want to waste time
-   * considering adjustments to earlier versions. Since the Assigner does not assume or assert
-   * exclusive ownership of a target, it's still possible for it to derive a new assignment from an
-   * assignment that has been overwritten by some other Assigner server, but an OCC failure will be
-   * returned when the Assigner attempts to write the conflicting derived assignment in that case.
+   * latest version of a key at startup time.
    *
-   * For example, if the store contains the following versions of key `t1` as of the
-   * [[watch()]] call:
+   * For example, suppose the initial read of a key returns `list:pod1` and an incremental update,
+   * `append:pod2`. The callback receives both versions before `Causal`:
    *
    * {{{
-   *   ns/t1/000200000000004A/0000018C82CB0BDE -> {["".."Dori"):"pod1", ["Dori"..∞):"pod2"}
-   *   ns/t1/000200000000004A/0000018C82CEBBDF -> {["Dori".."Fili"):"pod0", ["Fili"..∞):"pod2"}
-   *   ns/t1/version -> "000200000000004A/0000018C82CEBBDF"
+   *   WatchEvent.VersionedValue(Version(2, 7), ByteString.copyFromUtf8("list:pod1"))
+   *   WatchEvent.VersionedValue(Version(2, 8), ByteString.copyFromUtf8("append:pod2"))
+   *   WatchEvent.Causal
    * }}}
    *
-   * a watcher will first receive the following events:
+   * If a writer then appends `pod3`, the callback receives one more event:
    *
    * {{{
-   *   VersionedValue(
-   *        version = 000200000000004A/0000018C82CB0BDE),
-   *        value = {["".."Dori"):"pod1", ["Dori"..∞):"pod2"}
-   *   ),
-   *
-   *   VersionedValue(
-   *        version = 000200000000004A/0000018C82CEBBDF,
-   *        value = {["Dori".."Fili"):"pod0", ["Fili"..∞):"pod2"}
-   *   ),
-   *
-   *   Causal
-   * }}}
-   *
-   * If the store is subsequently updated with the following version of `t1`:
-   *
-   * {{{
-   *   ns/t1/000200000000004A/0000018C82D27EE8 -> {["".."Fili"):"pod1", ["Fili"..∞):"pod0"}
-   *   ns/t1/version -> "000200000000004A/0000018C82D27EE8"
-   * }}}
-   *
-   * the watcher will then receive:
-   *
-   * {{{
-   *   VersionedValue(
-   *     version = 000200000000004A/0000018C82D27EE8,
-   *     value = {["".."Fili"):"pod1", ["Fili"..∞):"pod0" }
-   *   )
+   *   WatchEvent.VersionedValue(Version(2, 9), ByteString.copyFromUtf8("append:pod3"))
    * }}}
    *
    * Events, which may include a combination of incremental and non-incremental values, will
@@ -1086,8 +1039,7 @@ object EtcdClient {
      * Signals to the watcher that it has caught up with the latest value of the store as of the
      * initiation of its [[EtcdClient.watch()]] call. This allows the caller to accumulate
      * incremental updates and then supply the latest complete value from the store to a higher-
-     * level watcher. For example, the Dicer Assigner cares only about the latest assignment, and
-     * not the incremental updates that contribute to that assignment.
+     * level watcher.
      */
     case object Causal extends WatchEvent
   }

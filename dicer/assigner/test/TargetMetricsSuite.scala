@@ -32,7 +32,7 @@ import com.databricks.dicer.common.testing.SliceTestUtils.{
   toSquid,
   `∞`
 }
-import com.databricks.dicer.common.Assignment
+import com.databricks.dicer.common.{Assignment, SliceletState}
 import com.databricks.dicer.external.{Slice, Target}
 import com.databricks.dicer.friend.Squid
 import com.databricks.testing.DatabricksTest
@@ -987,6 +987,49 @@ abstract class TargetMetricsSuiteBase extends DatabricksTest with TestName {
       emptyResources,
       ownerTeamName = ""
     )
+  }
+
+  test("clearTerminatedGeneratorFromMetrics removes received Slicelet heartbeat series") {
+    // Test plan: Verify that the heartbeat status counter is labeled with the expected value for
+    // each SliceletState, and that clearing a terminated generator removes the target's series for
+    // every state. Do this by recording one heartbeat in each state for a unique target and
+    // checking each series. Then clear the generator's metrics and check that no series remains.
+    // The states come from the sealed trait, so a new state without cleanup fails this test.
+    val target: Target = Target(getSafeName)
+    val expectedLabels: Map[SliceletState, String] = Map(
+      SliceletState.NotReady -> "NotReady",
+      SliceletState.Running -> "Running",
+      SliceletState.Terminating -> "Terminating"
+    )
+    assertResult(getAllVariantsOfEnumLikeTrait[SliceletState])(expectedLabels.keySet)
+
+    /** Returns the heartbeat count for `target` with the `status` label, if the series exists. */
+    def getHeartbeatCountOpt(status: String): Option[Double] =
+      Option(
+        registry.getSampleValue(
+          "dicer_assigner_received_slicelet_heartbeat_total",
+          Array("targetCluster", "targetName", "targetInstanceId", "status"),
+          Array(
+            target.getTargetClusterLabel,
+            target.getTargetNameLabel,
+            target.getTargetInstanceIdLabel,
+            status
+          )
+        )
+      ).map(_.doubleValue())
+
+    for (entry <- expectedLabels) {
+      val (sliceletState, _): (SliceletState, String) = entry
+      TargetMetrics.incrementReceivedSliceletHeartbeats(target, sliceletState)
+    }
+    for (status: String <- expectedLabels.values) {
+      assertResult(Some(1.0))(getHeartbeatCountOpt(status))
+    }
+
+    TargetMetrics.clearTerminatedGeneratorFromMetrics(target, Resources.empty, ownerTeamName = "")
+    for (status: String <- expectedLabels.values) {
+      assertResult(None)(getHeartbeatCountOpt(status))
+    }
   }
 
   test("AssignmentDistributionSource.values contains all sealed trait variants") {

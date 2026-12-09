@@ -25,7 +25,7 @@ use dicer_rust_common::{
     ClerkAssignmentCellValue,
     ClientType,
     KeyLoad,
-    SliceLoad,
+    SliceMetrics,
     SliceletAssignmentCellValue,
     SliceletData,
     SubscriberData,
@@ -231,8 +231,8 @@ async fn get_slicez_data_populates_slicelet_load_fields_from_snapshot() {
     // and calling the dpage exporter directly, then asserting that the result data contains the
     // expected Slicelet-only fields.
 
-    /// Creates a valid [`SliceLoad`] for dpage exporter tests.
-    fn test_slice_load(slice: Slice, load: f64, top_keys: Vec<(SliceKey, f64)>) -> SliceLoad {
+    /// Creates a valid [`SliceMetrics`] for dpage exporter tests.
+    fn test_slice_metrics(slice: Slice, load: f64, top_keys: Vec<(SliceKey, f64)>) -> SliceMetrics {
         let window_low_inclusive: DateTime<Utc> =
             DateTime::from_timestamp(0, 0).expect("valid timestamp");
         let window_high_exclusive: DateTime<Utc> =
@@ -241,8 +241,16 @@ async fn get_slicez_data_populates_slicelet_load_fields_from_snapshot() {
             .into_iter()
             .map(|(key, key_load)| KeyLoad::new(key, key_load).expect("valid key load"))
             .collect();
-        SliceLoad::new(load, window_low_inclusive, window_high_exclusive, slice, key_loads, 1, None)
-            .expect("valid slice load")
+        SliceMetrics::new(
+            load,
+            window_low_inclusive,
+            window_high_exclusive,
+            slice,
+            key_loads,
+            1,
+            None,
+        )
+        .expect("valid slice load")
     }
 
     // Create the synthetic slicelet data for the test.
@@ -250,20 +258,20 @@ async fn get_slicez_data_populates_slicelet_load_fields_from_snapshot() {
         Slice::new(identity("A"), HighSliceKey::Finite(identity("M"))).expect("valid test slice");
     let slice_m_to_inf: Slice =
         Slice::new(identity("M"), HighSliceKey::Infinity).expect("valid test slice");
-    let attributed_loads: Vec<SliceLoad> = vec![
-        test_slice_load(slice_a_to_m.clone(), 7.5, vec![(identity("B"), 3.25)]),
-        test_slice_load(slice_m_to_inf.clone(), 2.5, vec![(identity("N"), 1.5)]),
+    let attributed_metrics: Vec<SliceMetrics> = vec![
+        test_slice_metrics(slice_a_to_m.clone(), 7.5, vec![(identity("B"), 3.25)]),
+        test_slice_metrics(slice_m_to_inf.clone(), 2.5, vec![(identity("N"), 1.5)]),
     ];
-    let unattributed_load: SliceLoad =
-        test_slice_load(slice_m_to_inf.clone(), 1.25, vec![(identity("Z"), 0.75)]);
+    let unattributed_metrics: SliceMetrics =
+        test_slice_metrics(slice_m_to_inf.clone(), 1.25, vec![(identity("Z"), 0.75)]);
     let squid = test_squid(42);
     let squid_for_assignment = squid.clone();
     let slicelet_data = SliceletData::new(
         squid.clone(),
         StateP::Running,
         "default".to_string(),
-        attributed_loads,
-        Some(unattributed_load),
+        attributed_metrics,
+        Some(unattributed_metrics),
         None,
     );
     let address = WatchAddress::from_address("http://localhost:8080");

@@ -1,5 +1,6 @@
 package com.databricks.dicer.client
 
+import scala.collection.immutable
 import scala.concurrent.duration.FiniteDuration
 import scala.util.Random
 
@@ -63,6 +64,19 @@ class ResourceRouter[Stub <: AnyRef] private[dicer] (
         resources(Random.nextInt(resources.length))
       }
     resourceOpt.map(getOrCreateStub)
+  }
+
+  /** See [[com.databricks.dicer.external.Clerk.getAllStubsForKey]]. */
+  def getAllStubsForKey(key: SliceKey): immutable.Seq[Stub] = {
+    val resources: Vector[Squid] = clerkAssignmentConsumer.getLatestValueOpt match {
+      case Some(clerkAssignment: ClerkAssignment) =>
+        clerkAssignment.assignment.sliceMap.lookUp(key).resources
+      case None => Vector.empty
+    }
+    // Shuffle so that a caller that always uses the first stub does not send all its load to the
+    // same replica.
+    val shuffledResources: Vector[Squid] = Random.shuffle(resources)
+    shuffledResources.map(getOrCreateStub)
   }
 
   /**

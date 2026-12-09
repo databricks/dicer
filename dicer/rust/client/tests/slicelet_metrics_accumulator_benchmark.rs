@@ -1,13 +1,13 @@
-/// Benchmark for [`SliceletLoadAccumulator`].
+/// Benchmark for [`SliceletMetricsAccumulator`].
 ///
 /// It benchmarks `increment_primary_rate_by` on a single thread and on multiple threads, as well as
-/// `read_load`. Each benchmark runs with load distribution reporting disabled (CDF point budget of
+/// `read_slice_metrics`. Each benchmark runs with load distribution reporting disabled (CDF point budget of
 /// zero) and enabled, to measure the overhead of recording and summarizing per-Slice load
 /// distributions.
 ///
 /// Run with:
 /// ```
-/// $ bazel run //dicer/rust/client:slicelet_load_accumulator_benchmark -c opt -- --bench
+/// $ bazel run //dicer/rust/client:slicelet_metrics_accumulator_benchmark -c opt -- --bench
 /// ```
 ///
 /// Results on 2026-10-26 (32 vCPU Intel(R) Xeon(R) 6975P-C):
@@ -36,7 +36,7 @@
 /// With load distribution enabled, a single-threaded increment costs ~86 ns (~53%) more, due to
 /// the per-Slice quantile summary insertion. With 16 threads, contention on the accumulator's
 /// shared state dominates and both configurations take ~510-530 ns per increment (aggregate
-/// throughput), so the distribution overhead is mostly hidden (~4%). `read_load` is ~4.7x slower
+/// throughput), so the distribution overhead is mostly hidden (~4%). `read_slice_metrics` is ~4.7x slower
 /// with load distribution enabled because it summarizes each Slice's recorded keys into CDF points,
 /// but it runs only once per load report.
 use std::collections::HashMap;
@@ -47,7 +47,7 @@ use std::time::Instant;
 use criterion::measurement::WallTime;
 use criterion::{black_box, BenchmarkGroup, Criterion, Throughput};
 use caching_rust_util::system_clock;
-use dicer_rust_client::SliceletLoadAccumulator;
+use dicer_rust_client::SliceletMetricsAccumulator;
 use dicer_rust_common::{
     Assignment,
     AssignmentBuilder,
@@ -84,15 +84,15 @@ const MULTI_THREAD_NUM_THREADS: usize = 16;
 fn create_assigned_accumulator(
     target_name: &str,
     cdf_point_budget: usize,
-) -> SliceletLoadAccumulator {
+) -> SliceletMetricsAccumulator {
     let target: Target = Target::new(target_name).expect("Failed to create Target");
-    let accumulator = SliceletLoadAccumulator::new(
+    let accumulator = SliceletMetricsAccumulator::new(
         system_clock(),
         target,
         cdf_point_budget,
         MAX_KEY_LENGTH_BYTES,
     )
-    .expect("Creation of SliceletLoadAccumulator won't fail because parameters are all valie");
+    .expect("Creation of SliceletMetricsAccumulator won't fail because parameters are all valie");
 
     // An arbitrary squid for the accumulator.
     let squid: Arc<Squid> = Arc::new(test_squid_with_uri("s-00"));
@@ -125,7 +125,7 @@ fn create_assigned_accumulator(
 /// Benchmarks `increment_primary_rate_by` on a single thread, cycling through `keys`.
 fn benchmark_increment_single_thread(
     group: &mut BenchmarkGroup<WallTime>,
-    accumulator: &SliceletLoadAccumulator,
+    accumulator: &SliceletMetricsAccumulator,
     keys: &[SliceKey],
 ) {
     group.bench_function("increment-primary-rate-by-1-thread", |bencher| {
@@ -142,7 +142,7 @@ fn benchmark_increment_single_thread(
 /// total operations per second across all threads.
 fn benchmark_increment_multi_thread(
     group: &mut BenchmarkGroup<WallTime>,
-    accumulator: &SliceletLoadAccumulator,
+    accumulator: &SliceletMetricsAccumulator,
     keys: &[SliceKey],
 ) {
     group.bench_function(
@@ -171,18 +171,19 @@ fn benchmark_increment_multi_thread(
     );
 }
 
-/// Benchmarks `read_load` after recording load for every key in `keys`, which is the work a
+/// Benchmarks `read_slice_metrics` after recording load for every key in `keys`, which is the work a
 /// Slicelet does for each load report.
-fn benchmark_read_load(
+fn benchmark_read_slice_metrics(
     group: &mut BenchmarkGroup<WallTime>,
-    accumulator: &SliceletLoadAccumulator,
+    accumulator: &SliceletMetricsAccumulator,
     keys: &[SliceKey],
 ) {
     for key in keys {
         accumulator.increment_primary_rate_by(key, 1);
     }
-    group
-        .bench_function("read-load", |bencher| bencher.iter(|| black_box(accumulator.read_load())));
+    group.bench_function("read-load", |bencher| {
+        bencher.iter(|| black_box(accumulator.read_slice_metrics()))
+    });
 }
 
 /// Runs all benchmarks in a group named `name` against a fresh accumulator with
@@ -194,13 +195,14 @@ fn benchmark_accumulator(
     keys: &[SliceKey],
 ) {
     // Use a distinct target per group so that their metrics do not mix.
-    let accumulator: SliceletLoadAccumulator = create_assigned_accumulator(name, cdf_point_budget);
+    let accumulator: SliceletMetricsAccumulator =
+        create_assigned_accumulator(name, cdf_point_budget);
 
     let mut group: BenchmarkGroup<WallTime> = criterion.benchmark_group(name);
     group.throughput(Throughput::Elements(1));
     benchmark_increment_single_thread(&mut group, &accumulator, keys);
     benchmark_increment_multi_thread(&mut group, &accumulator, keys);
-    benchmark_read_load(&mut group, &accumulator, keys);
+    benchmark_read_slice_metrics(&mut group, &accumulator, keys);
     group.finish();
 }
 

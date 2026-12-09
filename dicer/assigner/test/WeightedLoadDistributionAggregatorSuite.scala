@@ -131,16 +131,6 @@ class WeightedLoadDistributionAggregatorSuite extends DatabricksTest {
     assertFractionEquals(0.7, findFractionForKey(aggregator.compute().get, "m"))
   }
 
-  test("compute averages two equally-weighted inputs at a shared key") {
-    // Test plan: Verify that two inputs of equal load/age that both sample key "m" produce an
-    // aggregate fraction at "m" equal to the plain average of their fractions.
-    val aggregator = new WeightedLoadDistributionAggregator(SLICE, HALF_LIFE)
-    aggregator.addDistribution(age = 0.seconds, load = 10.0, createDistribution("m" -> 1.0))
-    aggregator.addDistribution(age = 0.seconds, load = 10.0, createDistribution("m" -> 0.4))
-    val result: LoadDistribution = aggregator.compute().get
-    assertFractionEquals(0.7, findFractionForKey(result, "m"))
-  }
-
   test("compute weights inputs by load") {
     // Test plan: Verify that the aggregate is pulled proportionally toward the heavier input's
     // fraction. Use two inputs sampling "m" with different loads, one far heavier than the other

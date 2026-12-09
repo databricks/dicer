@@ -125,6 +125,11 @@ where
         self.resource_router.get_stub_for_key(key)
     }
 
+    /// See `get_all_stubs_for_key` in `clerk.rs`.
+    pub fn get_all_stubs_for_key(&self, key: &SliceKey) -> anyhow::Result<Vec<S>> {
+        self.resource_router.get_all_stubs_for_key(key)
+    }
+
     /// Two-level sharding variant of [`Self::get_stub_for_key`]. See
     /// `get_stub_for_key_two_level` in the two-level sharding friend crate.
     pub fn get_stub_for_key_two_level(

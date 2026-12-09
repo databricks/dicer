@@ -698,6 +698,7 @@ class HealthWatcher(
   override def onEvent(tickerTime: TickerTime, instant: Instant, event: Event): Output = {
     event match {
       case Event.SliceletStateFromSlicelet(resource, sliceletState) =>
+        TargetMetrics.incrementReceivedSliceletHeartbeats(target, sliceletState)
         informHealthStatus(
           tickerTime,
           Left(resource),
@@ -884,8 +885,7 @@ class HealthWatcher(
    */
   private def computeHealthySet(): Set[Squid] = {
     // Count by status name, so that all NotReady statuses share one count.
-    val resourcesPerStatusReported: mutable.Map[String, Int] = mutable.Map.empty
-    val resourcesPerStatusComputed: mutable.Map[String, Int] = mutable.Map.empty
+    val resourcesPerStatus: mutable.Map[String, Int] = mutable.Map.empty
     val healthy: mutable.Set[Squid] = mutable.Set.empty
     // Collect the resources whose computed status is different from the reported one.
     val mismatches: mutable.Buffer[(Squid, String, String)] = mutable.Buffer.empty
@@ -896,11 +896,8 @@ class HealthWatcher(
         resourceHealth.getLastKnownResourceIncarnationStatusForDebug
       val computedStatus: HealthStatus = resourceHealth.getComputedHealthStatus
 
-      // Count health statuses reported by Slicelets and HealthWatcher-computed statuses.
-      resourcesPerStatusReported(reportedStatus.statusName) =
-        resourcesPerStatusReported.getOrElse(reportedStatus.statusName, 0) + 1
-      resourcesPerStatusComputed(computedStatus.statusName) =
-        resourcesPerStatusComputed.getOrElse(computedStatus.statusName, 0) + 1
+      resourcesPerStatus(computedStatus.statusName) =
+        resourcesPerStatus.getOrElse(computedStatus.statusName, 0) + 1
 
       // Record if the unmasked health status reported by Slicelet differs from the computed
       // status.
@@ -939,8 +936,7 @@ class HealthWatcher(
       TargetMetrics.setPodSetSize(
         target,
         statusName = status.statusName,
-        reportedCount = resourcesPerStatusReported.getOrElse(status.statusName, 0),
-        computedCount = resourcesPerStatusComputed.getOrElse(status.statusName, 0),
+        computedCount = resourcesPerStatus.getOrElse(status.statusName, 0),
         ownerTeamName = ownerTeamName
       )
     }

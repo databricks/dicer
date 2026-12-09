@@ -66,7 +66,7 @@ impl ClientSlicezInner {
 /// Process-wide aggregator for Dicer client debugging data stored in [`CLIENT_SLICEZ`].
 ///
 /// `ClientSlicez` is a singleton by design: exactly one instance should exist per process lifetime,
-/// created via [`get_or_init_client_slicez`].
+/// created lazily via [`CLIENT_SLICEZ`].
 ///
 /// Rust Dicer does not support zPages; the "slicez" name is kept for Scala `ClientSlicez` parity.
 pub struct ClientSlicez {
@@ -76,7 +76,7 @@ pub struct ClientSlicez {
 }
 
 impl ClientSlicez {
-    /// Intentionally private so that it can only be created by [`get_or_init_client_slicez`].
+    /// Intentionally private so that it can only be created by [`CLIENT_SLICEZ`].
     fn new() -> Self {
         let inner = ClientSlicezInner {
             client_exporters: HashMap::new(),

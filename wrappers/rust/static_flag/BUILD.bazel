@@ -19,7 +19,7 @@ rust_test(
     env = {
         "DB_CONF": json.encode({
             "caching_test_harness_use_fake_time": True,
-            "databricks.branch.name": "release-2026-10-29",
+            "databricks.branch.name": "test-branch-name",
             "databricks.dicer.assigner.host": "dicer-assigner.dicer-system.svc.cluster.local",
             "databricks.dicer.assigner.rpc.port": 24600,
             "databricks.dicer.client.watchFromDataPlane": True,

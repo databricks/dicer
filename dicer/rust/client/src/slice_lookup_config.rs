@@ -96,17 +96,26 @@ impl SliceLookupConfig {
 
 /// Builder for [`SliceLookupConfig`].
 pub struct SliceLookupConfigBuilder {
+    /// See [`SliceLookupConfig::client_type()`]. Set at construction.
     client_type: ClientType,
+    /// See [`SliceLookupConfig::target`]. Set at construction.
     target: Target,
+    /// See [`SliceLookupConfig::client_id_opt`]. Defaults to `None`.
     client_id_opt: Option<Uuid>,
+    /// See [`SliceLookupConfig::alternative_target_opt`]. Defaults to `None`.
     alternative_target_opt: Option<AppTarget>,
+    /// See [`SliceLookupConfig::watch_rpc_timeout`]. Defaults to [`DEFAULT_WATCH_RPC_TIMEOUT`].
     watch_rpc_timeout: Duration,
+    /// See [`SliceLookupConfig::min_retry_delay`]. Defaults to [`DEFAULT_MIN_RETRY_DELAY`].
     min_retry_delay: Duration,
+    /// See [`SliceLookupConfig::max_retry_delay`]. Defaults to [`DEFAULT_MAX_RETRY_DELAY`].
     max_retry_delay: Duration,
+    /// See [`SliceLookupConfig::enable_rate_limiting`]. Defaults to `false`.
     enable_rate_limiting: bool,
 }
 
 impl SliceLookupConfigBuilder {
+    /// Creates a builder for `client_type` and `target`, with every other field at its default.
     pub fn new(client_type: ClientType, target: Target) -> Self {
         Self {
             client_type,

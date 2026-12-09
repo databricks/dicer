@@ -1,0 +1,14 @@
+# Run on plain Ubuntu, since the Rust binary needs no JDK.
+FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+
+# Copy the pre-built Rust Demo Server binary into the container.
+COPY dicer/demo/demo-server-rust /app/demo-server
+
+# Expose the gRPC port for client requests.
+EXPOSE 8080
+
+# Expose the Slicelet RPC port (used by Clerks for assignment communication).
+EXPOSE 24510
+
+# Set entrypoint.
+ENTRYPOINT ["/app/demo-server"]

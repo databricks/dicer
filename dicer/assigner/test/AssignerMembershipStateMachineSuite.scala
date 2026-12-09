@@ -181,10 +181,11 @@ class AssignerMembershipStateMachineSuite extends DatabricksTest {
     val creation: Action.Write = expectWriteAction(harness.advance())
     harness.respond(creation, Failure(Status.UNAVAILABLE.asException()))
     val snapshot = AssignerMembershipSnapshot(1L, Map(ASSIGNER_INFO -> creation.version))
-    harness.respondRead(Success(snapshot))
-
     harness.elapse(WRITE_INTERVAL)
-    val update: Action.Write = expectWriteAction(harness.advance())
+
+    val output: StateMachineOutput[Action] = harness.respondRead(Success(snapshot))
+    val update: Action.Write = expectWriteAction(output)
+    assertResult(Seq(Action.PublishMembership(Set(ASSIGNER_INFO)), update))(output.actions)
     assertResult(Some(creation.version))(update.previousVersionOpt)
     assert(update.version > creation.version)
   }
@@ -633,15 +634,12 @@ class AssignerMembershipStateMachineSuite extends DatabricksTest {
   }
 
   test("A termination notice before the first write prevents all writes") {
-    // Test plan: Deliver the notice before the first wakeup. Verify that neither that wakeup nor
-    // the next write interval produces a write.
+    // Test plan: Deliver the notice before the first wakeup. Only the initial read should run,
+    // and advancing through the next write interval should leave the machine idle.
     val harness = new Harness
 
-    // Deliver the notice before the first wakeup.
-    assert(harness.terminate().actions.isEmpty)
-
-    // Neither the first wakeup nor a later interval should request a write.
-    assert(harness.advance().actions.collect { case write: Action.Write => write }.isEmpty)
+    assertResult(StateMachineOutput(TickerTime.MAX, Seq(Action.Read)))(harness.terminate())
+    expectIdle(harness.advance(), TickerTime.MAX)
     harness.elapse(WRITE_INTERVAL)
     expectIdle(harness.advance(), TickerTime.MAX)
   }

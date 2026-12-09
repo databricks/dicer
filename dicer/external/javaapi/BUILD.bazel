@@ -6,10 +6,7 @@ java_library(
     name = "target",
     srcs = ["src/Target.java"],
     visibility = ["//visibility:public"],
-    deps = [
-        "//caching/util:rfc1123",
-        "//dicer/external:conf",
-    ],
+    deps = ["//dicer/external:conf"],
 )
 
 java_library(
@@ -104,6 +101,7 @@ java_library(
         "//dicer/external:clerk",
         "//wrappers/java:jtls",
         "@maven//:com_google_code_findbugs_jsr305",
+        "@maven//:com_google_guava_guava",
         "@maven//:com_typesafe_config",
         "@maven//:org_scala_lang_modules_scala_java8_compat_2_12",
         "@maven//:org_scala_lang_scala_library",
@@ -119,8 +117,8 @@ java_junit5_test(
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_launcher",
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_reporting",
     ],
-    size = "small",
     test_class = "com.databricks.dicer.external.javaapi.TargetTest",
+    timeout = "short",
     deps = [
         ":target",
         "//caching/util/javaapi:test_utils",
@@ -139,8 +137,8 @@ java_junit5_test(
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_launcher",
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_reporting",
     ],
-    size = "small",
     test_class = "com.databricks.dicer.external.javaapi.ResourceAddressTest",
+    timeout = "short",
     deps = [
         ":resource_address",
         "//caching/util/javaapi:test_utils",
@@ -243,8 +241,8 @@ java_junit5_test(
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_launcher",
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_reporting",
     ],
-    size = "small",
     test_class = "com.databricks.dicer.external.javaapi.SliceKeyTest",
+    timeout = "short",
     deps = [
         ":slice_test_utils",
         ":slicekey",
@@ -264,8 +262,8 @@ java_junit5_test(
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_launcher",
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_reporting",
     ],
-    size = "small",
     test_class = "com.databricks.dicer.external.javaapi.SliceTest",
+    timeout = "short",
     deps = [
         ":slice",
         ":slice_test_utils",
@@ -285,8 +283,8 @@ java_junit5_test(
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_launcher",
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_reporting",
     ],
-    size = "small",
     test_class = "com.databricks.dicer.external.javaapi.SliceletTest",
+    timeout = "short",
     deps = [
         ":dicer_client_config_test_interop",
         ":dicer_test_environment",
@@ -313,8 +311,8 @@ java_junit5_test(
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_launcher",
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_reporting",
     ],
-    size = "small",
     test_class = "com.databricks.dicer.external.javaapi.ClerkTest",
+    timeout = "short",
     deps = [
         ":clerk",
         ":dicer_client_config_test_interop",
@@ -329,6 +327,7 @@ java_junit5_test(
         "//wrappers/conf:project",
         "//wrappers/java:databricks_java_test",
         "//wrappers/java:jtls",
+        "@maven//:com_google_guava_guava",
         "@maven//:org_assertj_assertj_core",
     ],
 )
@@ -341,8 +340,8 @@ java_junit5_test(
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_launcher",
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_reporting",
     ],
-    size = "small",
     test_class = "com.databricks.dicer.external.javaapi.DicerTestEnvironmentTest",
+    timeout = "short",
     deps = [
         ":clerk",
         ":dicer_test_environment",
@@ -368,8 +367,8 @@ java_junit5_test(
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_launcher",
         "@contrib_rules_jvm_deps//:org_junit_platform_junit_platform_reporting",
     ],
-    size = "small",
     test_class = "com.databricks.dicer.external.javaapi.DicerClientConfigUninitializedTest",
+    timeout = "short",
     deps = [
         ":clerk",
         ":slicelet",
