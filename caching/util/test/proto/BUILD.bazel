@@ -1,4 +1,4 @@
-load("//bazel/rules/rust:rules_rust.bzl", "rust_buffa_library", "rust_prost_library")
+load("//bazel/rules/rust:rules_rust.bzl", "rust_buffa_library", "rust_prost_library", "rust_prost_transform")
 load("@rules_proto//proto:defs.bzl", "proto_library")
 load("@rules_scala//scala_proto:scala_proto.bzl", "scala_proto_library")
 
@@ -9,6 +9,7 @@ package(
 proto_library(
     name = "example_config_override_proto_library",
     srcs = ["example_config_override.proto"],
+    data = [":rust_json_lower_camel_case_transform"],
     deps = [
         "//caching/external/proto:config_scope_specification_proto_library",
         "//wrappers/rpc:scalapb_proto",
@@ -30,6 +31,7 @@ scala_proto_library(
 proto_library(
     name = "test_data_proto",
     srcs = ["test_data.proto"],
+    data = [":rust_json_lower_camel_case_transform"],
     visibility = ["//caching/util:internal"],
     deps = ["//wrappers/rpc:scalapb_proto"],
 )
@@ -55,4 +57,8 @@ scala_proto_library(
     name = "test_data_proto_scala_lib",
     visibility = ["//caching/util:internal"],
     deps = [":test_data_proto"],
+)
+
+rust_prost_transform(
+    name = "rust_json_lower_camel_case_transform",
 )

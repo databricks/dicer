@@ -38,6 +38,7 @@ rust_prost_library(
 proto_library(
     name = "client_proto_library",
     srcs = ["client.proto"],
+    data = [":rust_json_lower_camel_case_transform"],
     visibility = ["//dicer:internal"],
     deps = [
         "//dicer/friend/proto:friend_proto_library",
@@ -50,4 +51,8 @@ rust_prost_library(
     crate_name = "dicer_client_proto_client_proto_library",
     proto = ":client_proto_library",
     visibility = ["//dicer:internal"],
+)
+
+rust_prost_transform(
+    name = "rust_json_lower_camel_case_transform",
 )

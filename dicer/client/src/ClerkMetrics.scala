@@ -230,6 +230,6 @@ object ClerkMetrics {
     .name("dicer_clerk_getnextstubforkey_picked_resource_count_histogram")
     .help("The number of resources picked so far at a getNextStubForKey call.")
     .labelNames("targetCluster", "targetName", "targetInstanceId", "factoryContext")
-    .buckets(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0)
+    .buckets(1.0, 2.0, 4.0, 6.0, 8.0, 10.0)
     .register()
 }

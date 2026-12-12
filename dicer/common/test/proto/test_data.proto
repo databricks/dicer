@@ -533,26 +533,26 @@ message AssignerServiceInfoTestDataP {
   }
 }
 
-// Shared test data for SliceLoad proto validation and round-trip tests.
+// Shared test data for SliceMetrics proto validation and round-trip tests.
 message SliceLoadTestDataP {
-  // Test cases for calling `SliceLoad.fromProto` with an invalid proto.
+  // Test cases for calling `SliceMetrics.fromProto` with an invalid proto.
   repeated ProtoValidityTestCaseP invalid_cases = 1;
 
-  // Test cases for verifying that SliceLoad can round trip through the proto representation.
-  // This implies that the SliceLoad proto in each case is valid.
+  // Test cases for verifying that SliceMetrics can round trip through the proto representation.
+  // This implies that the SliceMetrics proto in each case is valid.
   repeated ClientRequestP.SliceletDataP.SliceLoadP round_tripping_cases = 2;
 
-  // Test case for verifying that a SliceLoad proto with empty slice is valid and represents
+  // Test case for verifying that a SliceMetrics proto with empty slice is valid and represents
   // the full slice.
   optional ClientRequestP.SliceletDataP.SliceLoadP empty_slice_case = 3;
 
-  // Test case for verifying that a SliceLoad proto with empty num_replicas is valid and represents
+  // Test case for verifying that a SliceMetrics proto with empty num_replicas is valid and represents
   // 1 replica.
   optional ClientRequestP.SliceletDataP.SliceLoadP empty_num_replicas_case = 4;
 
-  // An invalid SliceLoad proto and the error expected when it is parsed.
+  // An invalid SliceMetrics proto and the error expected when it is parsed.
   message ProtoValidityTestCaseP {
-    // The error message expected from `SliceLoad.fromProto`.
+    // The error message expected from `SliceMetrics.fromProto`.
     optional string expected_error = 1;
 
     // An invalid slice load proto.

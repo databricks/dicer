@@ -119,20 +119,20 @@ case class SliceletData(
     squid: Squid,
     state: SliceletState,
     kubernetesNamespace: String,
-    attributedLoads: Vector[SliceletData.SliceLoad],
-    unattributedLoadOpt: Option[SliceletData.SliceLoad],
+    attributedMetrics: Vector[SliceletData.SliceMetrics],
+    unattributedMetricsOpt: Option[SliceletData.SliceMetrics],
     keyCardinalityEstimateOpt: Option[HyperLogLog])
     extends SubscriberData {
 
   override def toString: String = {
     // Rather than displaying detailed load reports, just display total affinitized and
     // unaffinitized load in debug string.
-    val affinitizedLoad: Double = attributedLoads.map { load: SliceletData.SliceLoad =>
-      load.primaryRateLoad
+    val affinitizedLoad: Double = attributedMetrics.map { metrics: SliceletData.SliceMetrics =>
+      metrics.primaryRateLoad
     }.sum
-    val unaffinitizedLoad: Double = unattributedLoadOpt
-      .map { load: SliceletData.SliceLoad =>
-        load.primaryRateLoad
+    val unaffinitizedLoad: Double = unattributedMetricsOpt
+      .map { metrics: SliceletData.SliceMetrics =>
+        metrics.primaryRateLoad
       }
       .getOrElse(0.0)
     s"[$squid, $state, $kubernetesNamespace, affinitizedLoad=$affinitizedLoad, " +
@@ -144,11 +144,11 @@ case class SliceletData(
     new SliceletDataP(
       state = Some(SliceletState.toProto(state)),
       squid = Some(squid.toProto),
-      attributedLoads = attributedLoads.map { load: SliceletData.SliceLoad =>
-        load.toProto
+      attributedLoads = attributedMetrics.map { metrics: SliceletData.SliceMetrics =>
+        metrics.toProto
       },
-      unattributedLoad = unattributedLoadOpt.map { load: SliceletData.SliceLoad =>
-        load.toProto
+      unattributedLoad = unattributedMetricsOpt.map { metrics: SliceletData.SliceMetrics =>
+        metrics.toProto
       },
       kubernetesNamespace = Some(kubernetesNamespace),
       keyCardinalityEstimate = keyCardinalityEstimateOpt.map {
@@ -171,10 +171,10 @@ object SliceletData {
   @throws[IllegalArgumentException]("if the proto is invalid")
   def fromProto(proto: SliceletDataP, targetForErrorLogging: Target): SliceletData = {
     val squid = Squid.fromProto(proto.getSquid)
-    val attributedLoads: Vector[SliceletData.SliceLoad] =
-      proto.attributedLoads.map(SliceletData.SliceLoad.fromProto).toVector
-    val unattributedLoadOpt: Option[SliceletData.SliceLoad] =
-      proto.unattributedLoad.map(SliceletData.SliceLoad.fromProto)
+    val attributedMetrics: Vector[SliceletData.SliceMetrics] =
+      proto.attributedLoads.map(SliceletData.SliceMetrics.fromProto).toVector
+    val unattributedMetricsOpt: Option[SliceletData.SliceMetrics] =
+      proto.unattributedLoad.map(SliceletData.SliceMetrics.fromProto)
     // Since this is for telemetry only we'd rather not report it than fail the watch.
     val keyCardinalityEstimate: Option[HyperLogLog] = try {
       proto.keyCardinalityEstimate.map(HyperLogLog.fromProto)
@@ -194,8 +194,8 @@ object SliceletData {
       squid,
       SliceletState.fromProto(proto.getState, targetForErrorLogging),
       proto.getKubernetesNamespace,
-      attributedLoads,
-      unattributedLoadOpt,
+      attributedMetrics,
+      unattributedMetricsOpt,
       keyCardinalityEstimate
     )
   }
@@ -217,31 +217,31 @@ object SliceletData {
    * @param slice The range of keys to which the load measurement applies.
    * @param topKeys Top keys within this Slice that have the highest estimated load.
    * @param numReplicas The number of replicas of `slice` known by the Slicelet when generating this
-   *                    SliceLoad.
+   *                    SliceMetrics.
    * @param loadDistributionOpt Optional approximate distribution (CDF) of load across keys within
    *                            `slice`, present for range-sharded targets that collect it.
    *
    * @throws IllegalArgumentException If `primaryRateLoad` is not a number, is negative, or is
    *                                  larger than [[MetricMeasurement.MAX_REPORTED_MEASUREMENT]].
    * @throws IllegalArgumentException If `windowLowInclusive` or `windowHighExclusive` is before
-   *                                  [[SliceLoad.MIN_WINDOW_EPOCH_SECONDS]] or after
-   *                                  [[SliceLoad.MAX_WINDOW_EPOCH_SECONDS]].
+   *                                  [[SliceMetrics.MIN_WINDOW_EPOCH_SECONDS]] or after
+   *                                  [[SliceMetrics.MAX_WINDOW_EPOCH_SECONDS]].
    * @throws IllegalArgumentException If any key in `topKeys` is not contained within `slice`.
    * @throws IllegalArgumentException If `numReplicas` <= 0.
    * @throws IllegalArgumentException If any keys in `loadDistributionOpt` are not contained within
    *                                 `slice`.
    */
-  case class SliceLoad @throws[IllegalArgumentException]()(
+  case class SliceMetrics @throws[IllegalArgumentException]()(
       primaryRateLoad: Double,
       windowLowInclusive: Instant,
       windowHighExclusive: Instant,
       slice: Slice,
       topKeys: Seq[KeyLoad],
       numReplicas: Int,
-      loadDistributionOpt: Option[LoadDistribution] = None) {
+      loadDistributionOpt: Option[LoadDistribution]) {
     MetricMeasurement.requireValidReportedMeasurement(primaryRateLoad)
-    SliceLoad.requireValidWindowTimestamp(windowLowInclusive.getEpochSecond)
-    SliceLoad.requireValidWindowTimestamp(windowHighExclusive.getEpochSecond)
+    SliceMetrics.requireValidWindowTimestamp(windowLowInclusive.getEpochSecond)
+    SliceMetrics.requireValidWindowTimestamp(windowHighExclusive.getEpochSecond)
     require(
       windowHighExclusive.compareTo(windowLowInclusive) >= 0,
       s"High exclusive time must be >= low inclusive time: " +
@@ -276,15 +276,15 @@ object SliceletData {
     /**
      * Returns how long before `now` this load's window ended. Returns zero if the window ends
      * after `now`, which happens when the Slicelet's clock runs ahead of the caller's. Because
-     * window timestamps are limited (see [[SliceLoad.MAX_WINDOW_EPOCH_SECONDS]]), the age fits in
-     * a [[FiniteDuration]] for any `now` in the same range; for a `now` far outside it, the age is
-     * capped at the largest [[FiniteDuration]].
+     * window timestamps are limited (see [[SliceMetrics.MAX_WINDOW_EPOCH_SECONDS]]), the age fits
+     * in a [[FiniteDuration]] for any `now` in the same range; for a `now` far outside it, the age
+     * is capped at the largest [[FiniteDuration]].
      */
     def ageAt(now: Instant): FiniteDuration = {
       val age: JavaDuration = JavaDuration.between(windowHighExclusive, now)
       if (age.isNegative) {
         Duration.Zero
-      } else if (age.compareTo(SliceLoad.MAX_AGE) > 0) {
+      } else if (age.compareTo(SliceMetrics.MAX_AGE) > 0) {
         Duration.fromNanos(Long.MaxValue)
       } else {
         Duration.fromNanos(age.toNanos)
@@ -306,7 +306,7 @@ object SliceletData {
     }
   }
 
-  object SliceLoad {
+  object SliceMetrics {
 
     /**
      * The earliest and latest allowed window timestamps, in seconds since the Unix epoch (1970
@@ -316,20 +316,20 @@ object SliceletData {
     val MIN_WINDOW_EPOCH_SECONDS: Long = 0L
     val MAX_WINDOW_EPOCH_SECONDS: Long = 1L << 32
 
-    /** The largest age [[SliceLoad.ageAt]] returns: the largest [[FiniteDuration]]. */
+    /** The largest age [[SliceMetrics.ageAt]] returns: the largest [[FiniteDuration]]. */
     private val MAX_AGE: JavaDuration = JavaDuration.ofNanos(Long.MaxValue)
 
     /**
-     * Converts the given `proto` to a [[SliceLoad]] instance.
+     * Converts the given `proto` to a [[SliceMetrics]] instance.
      *
      * @throws IllegalArgumentException if the proto is not valid.
      */
-    private[common] def fromProto(proto: SliceletDataP.SliceLoadP): SliceLoad = {
+    private[common] def fromProto(proto: SliceletDataP.SliceLoadP): SliceMetrics = {
       // Check the seconds before creating `Instant`s, because `Instant.ofEpochSecond` throws
       // `DateTimeException` for very large values.
       requireValidWindowTimestamp(proto.getWindowLowInclusiveSeconds)
       requireValidWindowTimestamp(proto.getWindowHighExclusiveSeconds)
-      SliceLoad(
+      SliceMetrics(
         primaryRateLoad = proto.getPrimaryRateLoad,
         windowLowInclusive = Instant.ofEpochSecond(proto.getWindowLowInclusiveSeconds),
         windowHighExclusive = Instant.ofEpochSecond(proto.getWindowHighExclusiveSeconds),
@@ -337,7 +337,7 @@ object SliceletData {
         topKeys = proto.topKeys.map(KeyLoad.fromProto),
         // For backward compatibility, if the `numReplicas` field is not defined in the SliceLoadP
         // (e.g. when the SliceLoadP is reported by some Slicelets in stale versions), we set the
-        // value of this field to 1 by default in the returned SliceLoad scala class, rather than
+        // value of this field to 1 by default in the returned SliceMetrics scala class, rather than
         // failing the fromProto() method.
         numReplicas = proto.numReplicas.getOrElse(1),
         loadDistributionOpt = proto.loadDistribution.map(LoadDistribution.fromProto)
@@ -358,8 +358,8 @@ object SliceletData {
 
     object forTest {
 
-      /** Test-only method to convert the given `proto` to a `SliceLoad` instance. */
-      def SliceLoadfromProto(proto: SliceletDataP.SliceLoadP): SliceLoad = {
+      /** Test-only method to convert the given `proto` to a `SliceMetrics` instance. */
+      def SliceMetricsFromProto(proto: SliceletDataP.SliceLoadP): SliceMetrics = {
         fromProto(proto)
       }
     }

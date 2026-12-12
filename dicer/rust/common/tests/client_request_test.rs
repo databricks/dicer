@@ -8,11 +8,11 @@ use dicer_common_test_proto_test_data_proto::dicer::test::client_request_test_da
 use dicer_rust_common::{
     key_load_from_proto_for_test,
     key_load_to_proto_for_test,
-    slice_load_from_proto_for_test,
-    slice_load_to_proto_for_test,
+    slice_metrics_from_proto_for_test,
+    slice_metrics_to_proto_for_test,
     ClientRequest,
     KeyLoad,
-    SliceLoad,
+    SliceMetrics,
 };
 use dicer_rust_external_types::{Slice, SliceKey, SliceKeyBuilder};
 use dicer_rust_testing::test_data::{CLIENT_REQUEST_TEST_DATA, SLICE_LOAD_TEST_DATA};
@@ -155,9 +155,9 @@ fn create_sorted_slice_keys() -> Vec<SliceKey> {
 }
 
 #[test]
-fn test_slice_load_creation_from_new() {
+fn test_slice_metrics_creation_from_new() {
     // Test plan: verify that the `new` method correctly validates the inputs and creates a
-    // SliceLoad instance.
+    // SliceMetrics instance.
     let low: DateTime<Utc> = Utc::now();
     let high: DateTime<Utc> = low + Duration::seconds(10);
     let slice_keys: Vec<SliceKey> = create_sorted_slice_keys();
@@ -165,40 +165,44 @@ fn test_slice_load_creation_from_new() {
     let slice: Slice =
         Slice::new(slice_keys[0].clone(), slice_keys[1].clone().into_high_key()).unwrap();
 
-    // Verify that creating a SliceLoad with a negative primary rate load fails.
-    assert!(SliceLoad::new(-1.0, low, high, slice.clone(), vec![], 1, None).is_err());
+    // Verify that creating a SliceMetrics with a negative primary rate load fails.
+    assert!(SliceMetrics::new(-1.0, low, high, slice.clone(), vec![], 1, None).is_err());
 
-    // Verify that creating a SliceLoad with window less than window low fails.
-    assert!(SliceLoad::new(1.0, high, low, slice.clone(), vec![], 1, None).is_err());
+    // Verify that creating a SliceMetrics with window less than window low fails.
+    assert!(SliceMetrics::new(1.0, high, low, slice.clone(), vec![], 1, None).is_err());
 
-    // Verify that creating a SliceLoad with a top key outside the slice fails.
+    // Verify that creating a SliceMetrics with a top key outside the slice fails.
     let keys_outside_slice: Vec<KeyLoad> = vec![KeyLoad::new(slice_keys[2].clone(), 1.0).unwrap()];
-    assert!(SliceLoad::new(1.0, low, high, slice.clone(), keys_outside_slice, 1, None).is_err());
+    assert!(SliceMetrics::new(1.0, low, high, slice.clone(), keys_outside_slice, 1, None).is_err());
 
-    // Verify that creating a SliceLoad with a negative number of replicas fails.
-    assert!(SliceLoad::new(1.0, low, high, slice.clone(), vec![], -1, None).is_err());
+    // Verify that creating a SliceMetrics with a negative number of replicas fails.
+    assert!(SliceMetrics::new(1.0, low, high, slice.clone(), vec![], -1, None).is_err());
 
     // Verify that a window covering the whole allowed range is accepted, and that a window
     // starting one second too early or ending one second too late is rejected.
     let min_timestamp: DateTime<Utc> =
-        DateTime::from_timestamp(SliceLoad::MIN_WINDOW_EPOCH_SECONDS, 0).unwrap();
+        DateTime::from_timestamp(SliceMetrics::MIN_WINDOW_EPOCH_SECONDS, 0).unwrap();
     let max_timestamp: DateTime<Utc> =
-        DateTime::from_timestamp(SliceLoad::MAX_WINDOW_EPOCH_SECONDS, 0).unwrap();
-    SliceLoad::new(1.0, min_timestamp, max_timestamp, slice.clone(), vec![], 1, None).unwrap();
+        DateTime::from_timestamp(SliceMetrics::MAX_WINDOW_EPOCH_SECONDS, 0).unwrap();
+    SliceMetrics::new(1.0, min_timestamp, max_timestamp, slice.clone(), vec![], 1, None).unwrap();
     let too_early: DateTime<Utc> = min_timestamp - Duration::seconds(1);
-    assert!(SliceLoad::new(1.0, too_early, max_timestamp, slice.clone(), vec![], 1, None).is_err());
+    assert!(
+        SliceMetrics::new(1.0, too_early, max_timestamp, slice.clone(), vec![], 1, None).is_err()
+    );
     let too_late: DateTime<Utc> = max_timestamp + Duration::seconds(1);
-    assert!(SliceLoad::new(1.0, min_timestamp, too_late, slice.clone(), vec![], 1, None).is_err());
+    assert!(
+        SliceMetrics::new(1.0, min_timestamp, too_late, slice.clone(), vec![], 1, None).is_err()
+    );
 
-    // Verify that creating a SliceLoad with valid inputs succeeds.
+    // Verify that creating a SliceMetrics with valid inputs succeeds.
     let top_key: KeyLoad = KeyLoad::new(slice_keys[0].clone(), 1.0).unwrap();
 
-    SliceLoad::new(1.0, low, high, slice.clone(), vec![top_key], 1, None).unwrap();
+    SliceMetrics::new(1.0, low, high, slice.clone(), vec![top_key], 1, None).unwrap();
 }
 
 #[test]
 fn test_invalid_slice_load_proto() {
-    // Test plan: verify that the `SliceLoad.from_proto` method throws an exception when
+    // Test plan: verify that the `SliceMetrics.from_proto` method throws an exception when
     // given an invalid proto.
     for case in &SLICE_LOAD_TEST_DATA.invalid_cases {
         let slice_load_proto: &SliceLoadP = case
@@ -215,10 +219,11 @@ fn test_invalid_slice_load_proto() {
             .expect("expect non empty debug name");
 
         // Verify that the result is an invalid argument error.
-        let result: Result<SliceLoad, Status> = slice_load_from_proto_for_test(slice_load_proto);
+        let result: Result<SliceMetrics, Status> =
+            slice_metrics_from_proto_for_test(slice_load_proto);
 
         // Verify that the parsing fails. Otherwise fail with the case name to aid debugging.
-        assert!(result.is_err(), "Failed to parse SliceLoad from proto: {}", debug_case_name);
+        assert!(result.is_err(), "Failed to parse SliceMetrics from proto: {}", debug_case_name);
         let error: Status = result.unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
 
@@ -234,9 +239,9 @@ fn test_invalid_slice_load_proto() {
 }
 
 #[test]
-fn test_slice_load_slice_default_value() {
+fn test_slice_metrics_slice_default_value() {
     // Test plan: Verify that when `slice` field is missing in the SliceLoadP proto message,
-    // the SliceLoad can still be successfully parsed from it and the value of `slice` will
+    // the SliceMetrics can still be successfully parsed from it and the value of `slice` will
     // be a full slice.
     let slice_load_proto: &SliceLoadP = SLICE_LOAD_TEST_DATA
         .empty_slice_case
@@ -245,16 +250,16 @@ fn test_slice_load_slice_default_value() {
 
     // Assert that the slice field is not set in the proto.
     assert!(slice_load_proto.slice.is_none());
-    let slice_load: SliceLoad = slice_load_from_proto_for_test(slice_load_proto).unwrap();
+    let slice_metrics: SliceMetrics = slice_metrics_from_proto_for_test(slice_load_proto).unwrap();
 
     // Assert that the slice is a full slice.
-    assert_eq!(slice_load.slice(), Slice::full());
+    assert_eq!(slice_metrics.slice(), Slice::full());
 }
 
 #[test]
-fn test_slice_load_num_replicas_default_value() {
+fn test_slice_metrics_num_replicas_default_value() {
     // Test plan: Verify that when `numReplicas` field is missing in the SliceLoadP proto message,
-    // the SliceLoad can still be successfully parsed from it and the value of `numReplicas` will
+    // the SliceMetrics can still be successfully parsed from it and the value of `numReplicas` will
     // be 1.
     let slice_load_proto: &SliceLoadP = SLICE_LOAD_TEST_DATA
         .empty_num_replicas_case
@@ -263,32 +268,34 @@ fn test_slice_load_num_replicas_default_value() {
 
     // Assert that the num_replicas field is not set in the proto.
     assert!(slice_load_proto.num_replicas.is_none());
-    let slice_load: SliceLoad = slice_load_from_proto_for_test(slice_load_proto).unwrap();
+    let slice_metrics: SliceMetrics = slice_metrics_from_proto_for_test(slice_load_proto).unwrap();
 
     // Assert that the num_replicas is 1.
-    assert_eq!(slice_load.num_replicas(), 1);
+    assert_eq!(slice_metrics.num_replicas(), 1);
 }
 
 #[test]
-fn test_slice_load_proto_round_tripping() {
-    // Test plan: Verify that SliceLoad.from_proto does not throw an exception when given a
-    // valid proto, and that the SliceLoad class and the proto round-trip correctly.
-    // Note: Strictly speaking, SliceLoad.from_proto and SliceLoad.to_proto are not fully
+fn test_slice_metrics_proto_round_tripping() {
+    // Test plan: Verify that SliceMetrics.from_proto does not throw an exception when given a
+    // valid proto, and that the SliceMetrics class and the proto round-trip correctly.
+    // Note: Strictly speaking, SliceMetrics.from_proto and SliceMetrics.to_proto are not fully
     // symmetric, since an empty slice is represented as a full slice in the proto, and the
     // unspecified numReplicas field defaults to 1. This test is intended to ensure that
     // round-tripping works for the case where the slice is not empty and numReplicas is specified.
-    // See `test_slice_load_slice_default_value` and `test_slice_load_num_replicas_default_value`
+    // See `test_slice_metrics_slice_default_value` and `test_slice_metrics_num_replicas_default_value`
     // for the special cases.
     for slice_load_proto in &SLICE_LOAD_TEST_DATA.round_tripping_cases {
-        // Verify that result is a valid SliceLoad.
-        let slice_load: SliceLoad = slice_load_from_proto_for_test(slice_load_proto).unwrap();
+        // Verify that result is a valid SliceMetrics.
+        let slice_metrics: SliceMetrics =
+            slice_metrics_from_proto_for_test(slice_load_proto).unwrap();
 
         // Verify the `to_proto` method produces the same proto.
-        assert_eq!(slice_load_to_proto_for_test(&slice_load), *slice_load_proto);
-        // Verify the from_proto method produces the same SliceLoad.
+        assert_eq!(slice_metrics_to_proto_for_test(&slice_metrics), *slice_load_proto);
+        // Verify the from_proto method produces the same SliceMetrics.
         assert_eq!(
-            slice_load_from_proto_for_test(&slice_load_to_proto_for_test(&slice_load)).unwrap(),
-            slice_load
+            slice_metrics_from_proto_for_test(&slice_metrics_to_proto_for_test(&slice_metrics))
+                .unwrap(),
+            slice_metrics
         );
     }
 }

@@ -10,36 +10,6 @@ use dicer_common_test_proto_test_data_proto::dicer::test::slice_key_test_data_p:
 use dicer_rust_external_types::{HighSliceKey, SliceKey, SliceKeyBuilder};
 use dicer_rust_friend_external_slice_key_accessor::SliceKeyAccessor;
 
-/// Creates a SliceKey using FarmHash Fingerprint64 from a string.
-///
-/// # Examples
-///
-/// ```
-/// use dicer_rust_testing::test_slice_utils::fp;
-///
-/// let key = fp("Fili");
-/// ```
-pub fn fp(application_key: &str) -> SliceKey {
-    SliceKey::fingerprint_builder()
-        .put_string(application_key)
-        .build()
-}
-
-/// Creates a SliceKey using FarmHash Fingerprint64 from raw bytes.
-///
-/// # Examples
-///
-/// ```
-/// use dicer_rust_testing::test_slice_utils::fp_bytes;
-///
-/// let key = fp_bytes(&[1, 2, 3, 4]);
-/// ```
-pub fn fp_bytes(application_key: &[u8]) -> SliceKey {
-    SliceKey::fingerprint_builder()
-        .put_bytes(application_key)
-        .build()
-}
-
 /// Creates a SliceKey with the identity function from a UTF-8 encoded string.
 ///
 /// # Examples
@@ -77,22 +47,6 @@ pub fn identity_bytes(application_key: &[u8]) -> SliceKey {
 /// ```
 pub fn identity_u64(application_key: u64) -> SliceKey {
     SliceKey::from_raw_bytes(&application_key.to_be_bytes())
-}
-
-/// Creates a SliceKey with the identity function from a sequence of byte values.
-///
-/// This is useful for constructing keys from integer literals that represent bytes.
-///
-/// # Examples
-///
-/// ```
-/// use dicer_rust_testing::test_slice_utils::identity_ints;
-///
-/// let key = identity_ints(&[1, 2, 3, 4]);
-/// ```
-pub fn identity_ints(bytes: &[i32]) -> SliceKey {
-    let byte_vec: Vec<u8> = bytes.iter().map(|&b| b as u8).collect();
-    SliceKey::from_raw_bytes(&byte_vec)
 }
 
 /// Returns the successor of the given SliceKey.

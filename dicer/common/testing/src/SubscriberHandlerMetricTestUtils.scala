@@ -9,6 +9,10 @@ import com.databricks.dicer.common.SubscriberHandlerMetrics.TargetMatchedLabels
 import com.databricks.dicer.common.TargetHelper.TargetOps
 import com.databricks.dicer.external.{AppTarget, Target}
 
+/**
+ * Test utilities for reading SubscriberHandler Prometheus metrics from the default collector
+ * registry. Values are process-wide, so callers should use unique targets.
+ */
 object SubscriberHandlerMetricTestUtils {
 
   /** The default metrics collector registry. */

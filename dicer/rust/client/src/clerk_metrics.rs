@@ -42,13 +42,18 @@ impl ResourceType {
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 #[allow(non_snake_case)]
 struct ClerkMetricLabels {
+    /// The cluster URI of the target, or empty if the target names no cluster.
     targetCluster: String,
+    /// The name of the target.
     targetName: String,
+    /// The instance ID of the target, or empty if the target has none.
     targetInstanceId: String,
+    /// The factory context of the Clerk that recorded the metric.
     factoryContext: String,
 }
 
 impl ClerkMetricLabels {
+    /// Creates the labels for `target` and the Clerk's `factory_context`.
     fn new(target: &Target, factory_context: ClerkFactoryContext) -> ClerkMetricLabels {
         let target_labels = TargetMetricLabels::from_target(target);
         ClerkMetricLabels {
@@ -69,14 +74,21 @@ impl ClerkMetricLabels {
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 #[allow(non_snake_case)]
 struct GetStubForKeyMetricLabels {
+    /// The cluster URI of the target, or empty if the target names no cluster.
     targetCluster: String,
+    /// The name of the target.
     targetName: String,
+    /// The instance ID of the target, or empty if the target has none.
     targetInstanceId: String,
+    /// The factory context of the Clerk that recorded the metric.
     factoryContext: String,
+    /// Whether the call supplied a secondary key.
     secondaryKeyProvided: bool,
 }
 
 impl GetStubForKeyMetricLabels {
+    /// Creates the labels for `target` and the Clerk's `factory_context`, with
+    /// secondaryKeyProvided set to `secondary_key_provided`.
     fn new(
         target: &Target,
         factory_context: ClerkFactoryContext,
@@ -98,14 +110,21 @@ impl GetStubForKeyMetricLabels {
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 #[allow(non_snake_case)]
 struct GetNextStubForKeyMetricLabels {
+    /// The cluster URI of the target, or empty if the target names no cluster.
     targetCluster: String,
+    /// The name of the target.
     targetName: String,
+    /// The instance ID of the target, or empty if the target has none.
     targetInstanceId: String,
+    /// The factory context of the Clerk that recorded the metric.
     factoryContext: String,
+    /// The label value of the [`ResourceType`] the call returned.
     resourceType: &'static str,
 }
 
 impl GetNextStubForKeyMetricLabels {
+    /// Creates the labels for `target` and the Clerk's `factory_context`, with the resourceType
+    /// label taken from `resource_type`.
     fn new(
         target: &Target,
         factory_context: ClerkFactoryContext,
@@ -149,7 +168,7 @@ counter!(
 histogram!(
     DICER_CLERK_GETNEXTSTUBFORKEY_PICKED_RESOURCE_COUNT_HISTOGRAM,
     "The number of resources picked so far at a getNextStubForKey call",
-    [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+    [1.0, 2.0, 4.0, 6.0, 8.0, 10.0],
     ClerkMetricLabels
 );
 

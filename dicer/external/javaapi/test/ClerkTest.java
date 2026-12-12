@@ -6,10 +6,13 @@ import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.databricks.backend.common.util.CurrentProject;
-import com.databricks.backend.common.util.Project;
 import com.databricks.rpc.tls.JTLSOptions;
 import com.databricks.testing.DatabricksJavaTest;
+import com.google.common.collect.ImmutableList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterAll;
@@ -27,7 +30,7 @@ final class ClerkTest extends DatabricksJavaTest {
   @BeforeAll
   static void BeforeAll() {
     // Initialize the project context. Required for configuration loading.
-    CurrentProject.initializeProject(Project.TestProject());
+    CurrentProject.initializeProject("test");
   }
 
   @AfterAll
@@ -97,6 +100,105 @@ final class ClerkTest extends DatabricksJavaTest {
     testEnv.stopSlicelet(slicelet1);
     testEnv.stopSlicelet(slicelet2);
     testEnv.stopClerk(clerk);
+  }
+
+  @Test
+  public void testClerkGetAllStubsForKey() {
+    // Test plan: Verify that getAllStubsForKey returns every replica in varying orders and tracks
+    // assignment changes. Assign a slice to three Slicelets and check that each call returns all
+    // three stubs. Call 20 times and check that the results come in more than one order. Replace
+    // the assignment with one replica and check that later calls return only that replica. Check
+    // that a result from the first assignment keeps its original contents.
+    Target replicatedTarget = new Target("all-stubs-test");
+    Slicelet slicelet1 = testEnv.createSlicelet(replicatedTarget);
+    slicelet1.start(1111, Optional.empty());
+    Slicelet slicelet2 = testEnv.createSlicelet(replicatedTarget);
+    slicelet2.start(2222, Optional.empty());
+    Slicelet slicelet3 = testEnv.createSlicelet(replicatedTarget);
+    slicelet3.start(3333, Optional.empty());
+    TestAssignmentBuilder replicatedBuilder = new TestAssignmentBuilder();
+    replicatedBuilder.add(Slice.FULL, ImmutableList.of(slicelet1, slicelet2, slicelet3));
+    TestAssignmentHandle handle =
+        testEnv.setAndFreezeAssignment(replicatedTarget, replicatedBuilder.build());
+    ClerkConfig config =
+        testEnv.setConnectionConfigForNewClerk(ClerkConfig.builder(), slicelet1).build();
+    Clerk<ResourceAddress> clerk =
+        Clerk.create(config, replicatedTarget, "localhost", Function.identity());
+    waitUntilAsserted(() -> assertThat(testEnv.hasReceivedAtLeast(handle, clerk)).isTrue());
+
+    List<ResourceAddress> previousStubs = clerk.getAllStubsForKey(SliceKey.MIN);
+    assertThat(previousStubs)
+        .extracting(address -> address.uri().getPort())
+        .containsExactlyInAnyOrder(1111, 2222, 3333);
+
+    // Three replicas have six orders. A uniform shuffle gives the same order on all 20 calls with
+    // probability (1/6)^19, which is below 1e-14.
+    Set<List<ResourceAddress>> orders = new HashSet<>();
+    for (int i = 0; i < 20; i++) {
+      List<ResourceAddress> stubs = clerk.getAllStubsForKey(SliceKey.MIN);
+      assertThat(stubs).containsExactlyInAnyOrderElementsOf(previousStubs);
+      orders.add(stubs);
+    }
+    assertThat(orders).hasSizeGreaterThan(1);
+
+    TestAssignmentBuilder builder = new TestAssignmentBuilder();
+    builder.add(Slice.FULL, slicelet2);
+    TestAssignmentHandle updatedHandle =
+        testEnv.setAndFreezeAssignment(replicatedTarget, builder.build());
+    waitUntilAsserted(() -> assertThat(testEnv.hasReceivedAtLeast(updatedHandle, clerk)).isTrue());
+    assertThat(clerk.getAllStubsForKey(SliceKey.MIN))
+        .extracting(address -> address.uri().getPort())
+        .containsExactly(2222);
+    assertThat(previousStubs)
+        .extracting(address -> address.uri().getPort())
+        .containsExactlyInAnyOrder(1111, 2222, 3333);
+
+    testEnv.stopClerk(clerk);
+    testEnv.stopSlicelet(slicelet1);
+    testEnv.stopSlicelet(slicelet2);
+    testEnv.stopSlicelet(slicelet3);
+  }
+
+  @Test
+  public void testClerkGetAllStubsForKeyBeforeAssignment() {
+    // Test plan: Verify that getAllStubsForKey returns empty without calling the stub factory
+    // before the Clerk has an assignment. Connect a Clerk to an unavailable Slicelet, then call the
+    // method.
+    Clerk<ResourceAddress> clerk =
+        Clerk.create(
+            ClerkConfig.builder().setSliceletPort(1).build(),
+            new Target("all-stubs-not-ready-test"),
+            "localhost",
+            address -> {
+              throw new AssertionError("The stub factory must not run without an assignment");
+            });
+    assertThat(clerk.getAllStubsForKey(SliceKey.MIN)).isEmpty();
+    testEnv.stopClerk(clerk);
+  }
+
+  @Test
+  public void testClerkGetAllStubsForKeyPropagatesFactoryErrors() {
+    // Test plan: Verify that getAllStubsForKey propagates stub factory exceptions. Use a stub
+    // factory that throws, wait for an assignment, then call the method.
+    Target failureTarget = new Target("all-stubs-factory-failure-test");
+    Slicelet slicelet = testEnv.createSlicelet(failureTarget);
+    slicelet.start(1111, Optional.empty());
+    ClerkConfig config =
+        testEnv.setConnectionConfigForNewClerk(ClerkConfig.builder(), slicelet).build();
+    Clerk<ResourceAddress> clerk =
+        Clerk.create(
+            config,
+            failureTarget,
+            "localhost",
+            address -> {
+              throw new IllegalStateException("Stub factory failed");
+            });
+    assertThatNoException().isThrownBy(() -> clerk.ready().toCompletableFuture().get());
+    assertThatThrownBy(() -> clerk.getAllStubsForKey(SliceKey.MIN))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("Stub factory failed");
+    testEnv.stopClerk(clerk);
+    testEnv.stopSlicelet(slicelet);
   }
 
   @Test

@@ -225,14 +225,14 @@ class SliceLookup private (
         subscriberData match {
           case sliceletData: SliceletData =>
             // Compute load per slice stats.
-            val reportedLoadBySlice: Map[Slice, Double] = sliceletData.attributedLoads.map {
-              load: SliceletData.SliceLoad =>
-                load.slice -> load.primaryRateLoad
+            val reportedLoadBySlice: Map[Slice, Double] = sliceletData.attributedMetrics.map {
+              metrics: SliceletData.SliceMetrics =>
+                metrics.slice -> metrics.primaryRateLoad
             }.toMap
-            val unattributedLoadBySlice: Map[Slice, Double] = sliceletData.unattributedLoadOpt.map {
-              load: SliceletData.SliceLoad =>
-                load.slice -> load.primaryRateLoad
-            }.toMap
+            val unattributedLoadBySlice: Map[Slice, Double] =
+              sliceletData.unattributedMetricsOpt.map { metrics: SliceletData.SliceMetrics =>
+                metrics.slice -> metrics.primaryRateLoad
+              }.toMap
 
             // Compute load per resource stats. To keep `loadByResource` consistent with Assigner
             // side, here it only counts attributed load information.
@@ -241,12 +241,12 @@ class SliceLookup private (
 
             // Compute top key stats.
             val attributedTopKeys: Seq[SliceletData.KeyLoad] =
-              sliceletData.attributedLoads.flatMap { (load: SliceletData.SliceLoad) =>
-                load.topKeys
+              sliceletData.attributedMetrics.flatMap { (metrics: SliceletData.SliceMetrics) =>
+                metrics.topKeys
               }
             val unattributedTopKeys: Seq[SliceletData.KeyLoad] =
-              sliceletData.unattributedLoadOpt
-                .map((_: SliceletData.SliceLoad).topKeys)
+              sliceletData.unattributedMetricsOpt
+                .map((_: SliceletData.SliceMetrics).topKeys)
                 .getOrElse(Seq.empty)
             val combinedTopKeys: Seq[(SliceKey, Double)] =
               (attributedTopKeys ++ unattributedTopKeys).map { keyLoad =>

@@ -190,6 +190,11 @@ message EchoMultiPartCtxCtxRequestP {
   option (scalapb.message).extends = "com.databricks.rpc.RPC[EchoResponseP]";
 }
 
+// Dedicated request types keep the legacy UnaryRpcService test routes distinct by message class.
+message EchoServerStreamingRequestP {}
+message EchoClientStreamingRequestP {}
+message EchoBidiStreamingRequestP {}
+
 // Case 7: field + field
 // Service that exercises a two-part slice key built from two request fields.
 service EchoMultiPartFieldFieldService {
@@ -222,6 +227,18 @@ service EchoMultiPartCtxFieldService {
 service EchoMultiPartCtxCtxService {
     // Echoes the request back, routed by the slice key in its options.
   rpc Echo(EchoMultiPartCtxCtxRequestP) returns (EchoResponseP) {
+
+  }
+
+  rpc EchoServerStreaming(EchoServerStreamingRequestP) returns (stream EchoResponseP) {
+
+  }
+
+  rpc EchoClientStreaming(stream EchoClientStreamingRequestP) returns (EchoResponseP) {
+
+  }
+
+  rpc EchoBidiStreaming(stream EchoBidiStreamingRequestP) returns (stream EchoResponseP) {
 
   }
 }

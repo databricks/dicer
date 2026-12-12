@@ -41,9 +41,6 @@ import com.databricks.dicer.friend.Squid
  *
  * The migration phase continues until all resources have been excluded for one of the reasons
  * described above, or until a single resource remains and no migration is possible.
- *
- * @param config Configuration for the algorithm.
- * @param assignment Mutable assignment that will be updated by the migration phase.
  */
 private[assigner] object MigrationPhase {
 
@@ -53,11 +50,28 @@ private[assigner] object MigrationPhase {
    */
   val LOAD_BALANCE_TIMEOUT: FiniteDuration = 5.seconds
 
+  /**
+   * Improves the load balance of `assignment` in place by moving Slice replicas from hot resources
+   * to cold resources, as described in [[MigrationPhase]]. Stops early, keeping the moves made so
+   * far, if the phase runs longer than [[LOAD_BALANCE_TIMEOUT]].
+   *
+   * PRECONDITION: All slice replicas must already be allocated to some resource.
+   *
+   * @param config Configuration for the algorithm.
+   * @param assignment Mutable assignment that will be updated by the migration phase.
+   */
   def migrate(config: Config, assignment: MutableAssignment): Unit = {
     val migrator = new Migrator(config, assignment)
     migrator.migrate()
   }
 
+  /**
+   * Runs the migration phase described in [[MigrationPhase]] over `assignment`. Each instance is
+   * single-use: call [[migrate]] at most once.
+   *
+   * @param config Configuration for the algorithm.
+   * @param assignment Mutable assignment that the migration phase updates.
+   */
   private class Migrator(config: Config, assignment: MutableAssignment) {
 
     private val logger = PrefixLogger.create(this.getClass, config.target.getLoggerPrefix)

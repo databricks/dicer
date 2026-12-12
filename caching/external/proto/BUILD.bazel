@@ -1,3 +1,4 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_prost_transform")
 load("@rules_proto//proto:defs.bzl", "proto_library")
 load("@rules_scala//scala_proto:scala_proto.bzl", "scala_proto_library")
 
@@ -8,10 +9,15 @@ package(
 proto_library(
     name = "config_scope_specification_proto_library",
     srcs = ["config_scope_specification.proto"],
+    data = [":rust_json_lower_camel_case_transform"],
     deps = ["//wrappers/rpc:scalapb_proto"],
 )
 
 scala_proto_library(
     name = "config_scope_specification",
     deps = [":config_scope_specification_proto_library"],
+)
+
+rust_prost_transform(
+    name = "rust_json_lower_camel_case_transform",
 )

@@ -28,6 +28,7 @@ scala_proto_library(
 proto_library(
     name = "common_proto",
     srcs = ["common.proto"],
+    data = [":rust_json_lower_camel_case_transform"],
     visibility = ["//dicer:internal"],
     deps = [
         "//caching/util/proto:hyper_log_log_proto",
@@ -58,4 +59,8 @@ rust_prost_library(
     crate_name = "dicer_common_proto_dpage_proto_library",
     proto = ":dpage_proto_library",
     visibility = ["//dicer:internal"],
+)
+
+rust_prost_transform(
+    name = "rust_json_lower_camel_case_transform",
 )

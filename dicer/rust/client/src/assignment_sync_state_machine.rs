@@ -130,7 +130,7 @@ pub struct AssignmentSyncStateMachine {
 
     /// Incrementing counter used to correlate responses with requests. Note that this is simply
     /// passed around in-memory between SliceLookup and AssignmentSyncStateMachine (see the docs
-    /// on `SendRequestData` and `ReadResult` for more details).
+    /// on `SendRequestData`, [`ReadSuccess`] and [`ReadFailure`] for more details).
     last_op_id: u64,
 
     /// The known assignment generation and corresponding address known by the last contacted
@@ -883,7 +883,9 @@ impl Drop for ReadScheduler {
 /// Indicates the assignment generation known at the given address.
 #[derive(Debug, PartialEq)]
 struct RemoteKnownGeneration {
+    /// The address of the remote server, or `None` for the default watch address.
     address_opt: Option<Uri>,
+    /// The latest generation known to be held by that server.
     generation: Generation,
 }
 

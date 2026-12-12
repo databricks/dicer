@@ -120,6 +120,7 @@ private[dicer] final class SliceKeySegmentedFingerprintBuilder private () extend
   }
 }
 
+/** Factory and limits for [[SliceKeySegmentedFingerprintBuilder]]. */
 private[dicer] object SliceKeySegmentedFingerprintBuilder {
 
   /**

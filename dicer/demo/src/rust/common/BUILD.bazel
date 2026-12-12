@@ -1,0 +1,17 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_library")
+
+package(
+    default_visibility = ["//dicer/demo/src/rust:__subpackages__"],
+)
+
+rust_library(
+    name = "common",
+    srcs = ["src/lib.rs"],
+    crate_name = "dicer_demo_common",
+    deps = [
+        "//dicer/rust/external:external_lib",
+        "//wrappers/rust/static_flag",
+        "//wrappers/rust/tls",
+        "@crates//:anyhow",
+    ],
+)

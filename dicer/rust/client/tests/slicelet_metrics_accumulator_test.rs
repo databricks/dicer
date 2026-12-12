@@ -14,11 +14,11 @@ use caching_rust_util::caching_errors;
 use caching_rust_util::prefix_info;
 use caching_rust_util::prefix_logger::PrefixLogger;
 use caching_rust_util_testing::fake_clock::FakeClock;
-use dicer_rust_client::SliceletLoadAccumulator;
+use dicer_rust_client::SliceletMetricsAccumulator;
 use dicer_rust_common::{
     load_distribution_from_proto_for_test,
     slice_from_proto,
-    slice_load_from_proto_for_test,
+    slice_metrics_from_proto_for_test,
     Assignment,
     AssignmentBuilder,
     CdfPoint,
@@ -27,7 +27,7 @@ use dicer_rust_common::{
     KeyLoad,
     LoadDistribution,
     SliceAssignment,
-    SliceLoad,
+    SliceMetrics,
     UnixTimeVersion,
 };
 use dicer_rust_external_types::{HighSliceKey, Slice, SliceKey, Target};
@@ -99,8 +99,8 @@ fn create_assignment_from_proto(
     builder.build()
 }
 
-/// Helper function to assert two `SliceLoad` instances are equal, ignoring the top keys ordering.
-fn assert_slice_loads_equal(left: &SliceLoad, right: &SliceLoad) {
+/// Helper function to assert two `SliceMetrics` instances are equal, ignoring the top keys ordering.
+fn assert_slice_metrics_equal(left: &SliceMetrics, right: &SliceMetrics) {
     assert_eq!(left.primary_rate_load(), right.primary_rate_load());
 
     assert_eq!(left.window_low_inclusive(), right.window_low_inclusive());
@@ -133,7 +133,7 @@ fn assert_total_attributed_load_metric_equals(target: &Target, expected_value: u
 }
 
 /// Asserts the unattributed load metric for the given target
-fn assert_unattributed_load_metric_equals(target: &Target, expected_value: u64) {
+fn assert_unattributed_metrics_metric_equals(target: &Target, expected_value: u64) {
     verify_encoded_counter(
         "dicer_slicelet_unattributed_load_total",
         "Per-resource unattributed load information",
@@ -147,25 +147,25 @@ fn verify_no_unexpected_caching_errors() {
     let degraded_error_count = caching_errors::get_caching_error_counter_value_for_test(
         caching_errors::Severity::Degraded,
         caching_error_code::RUST_SLICELET_LOAD_ACCUMULATOR_UNEXPECTED_ERROR,
-        "SliceletLoadAccumulator",
+        "SliceletMetricsAccumulator",
     );
     assert_eq!(degraded_error_count, 0);
     let critical_error_count = caching_errors::get_caching_error_counter_value_for_test(
         caching_errors::Severity::Critical,
         caching_error_code::RUST_SLICELET_LOAD_ACCUMULATOR_UNEXPECTED_ERROR,
-        "SliceletLoadAccumulator",
+        "SliceletMetricsAccumulator",
     );
     assert_eq!(critical_error_count, 0);
 }
 
 #[test]
 fn test_zero_max_key_length_is_rejected() {
-    // Test plan: Verify that a zero max_key_length_bytes is rejected by SliceletLoadAccumulator
-    // factory. Only applies to Rust because Scala SliceletLoadAccumulator doesn't accept such a
+    // Test plan: Verify that a zero max_key_length_bytes is rejected by SliceletMetricsAccumulator
+    // factory. Only applies to Rust because Scala SliceletMetricsAccumulator doesn't accept such a
     // parameter yet.
     let target: Target = Target::new(next_test_target()).unwrap();
     let fake_clock = FakeClock::create(SystemTime::UNIX_EPOCH);
-    let error: Status = SliceletLoadAccumulator::new(
+    let error: Status = SliceletMetricsAccumulator::new(
         fake_clock.into_clock(),
         target,
         /*cdf_point_budget=*/ 0,
@@ -181,13 +181,13 @@ fn test_zero_max_key_length_is_rejected() {
 fn test_unattributed_top_keys_exceeding_max_length_are_dropped() {
     // Test plan: Verify that keys exceeding the configured maximum length are not reported as
     // unattributed top keys. Note that the attributed case is covered by the load-distribution
-    // textproto harness. Verify this by using a SliceletLoadAccumulator whose max_key_length_bytes
+    // textproto harness. Verify this by using a SliceletMetricsAccumulator whose max_key_length_bytes
     // is 4 and which has no assignment, so all load is unattributed, then incrementing load for a
     // 4-byte key and a longer key. Verify that only the 4-byte key is reported as an unattributed
     // top key, and that the longer key is dropped and fires an alert.
     let target: Target = Target::new(next_test_target()).unwrap();
     let fake_clock = FakeClock::create(SystemTime::UNIX_EPOCH);
-    let accumulator: SliceletLoadAccumulator = SliceletLoadAccumulator::new(
+    let accumulator: SliceletMetricsAccumulator = SliceletMetricsAccumulator::new(
         fake_clock.clone().into_clock(),
         target.clone(),
         /*cdf_point_budget=*/ 0,
@@ -202,7 +202,8 @@ fn test_unattributed_top_keys_exceeding_max_length_are_dropped() {
     // accumulator.
     fake_clock.advance(Duration::from_secs(1));
 
-    let (attributed, unattributed): (Vec<SliceLoad>, SliceLoad) = accumulator.read_load().unwrap();
+    let (attributed, unattributed): (Vec<SliceMetrics>, SliceMetrics) =
+        accumulator.read_slice_metrics().unwrap();
     assert!(attributed.is_empty());
     // Only the key within the limit is reported.
     assert_eq!(unattributed.top_keys().len(), 1);
@@ -218,23 +219,23 @@ fn test_unattributed_top_keys_exceeding_max_length_are_dropped() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)] // 8 worker threads for concurrency
-async fn test_slicelet_load_accumulator_thread_safety() {
-    // Test plan: Verify that `SliceletLoadAccumulator` is thread-safe by issuing many concurrent
+async fn test_slicelet_metrics_accumulator_thread_safety() {
+    // Test plan: Verify that `SliceletMetricsAccumulator` is thread-safe by issuing many concurrent
     // calls to **all** public methods, and checking that
     //  - the final assignment has the highest generation number.
     //  - execution completes with no deadlocks or errors.
 
     // Setup: Use randomness in the test, but log the seed, so that test failures can be repro'd.
     let seed: u64 = rand::rng().random();
-    let logger = PrefixLogger::new("SliceletLoadAccumulatorTest", "thread_safety");
+    let logger = PrefixLogger::new("SliceletMetricsAccumulatorTest", "thread_safety");
     prefix_info!(logger, "Creating RNG with seed {}", seed);
     let mut rng: StdRng = StdRng::seed_from_u64(seed);
 
     let target: Target = Target::new(next_test_target()).unwrap();
     let fake_clock = FakeClock::create(SystemTime::UNIX_EPOCH);
     let clock = fake_clock.clone().into_clock();
-    let accumulator: Arc<SliceletLoadAccumulator> = Arc::new(
-        SliceletLoadAccumulator::new(
+    let accumulator: Arc<SliceletMetricsAccumulator> = Arc::new(
+        SliceletMetricsAccumulator::new(
             clock, target, /* cdf_point_budget = */ 100, /* max_key_length_bytes = */ 2,
         )
         .unwrap(),
@@ -246,10 +247,11 @@ async fn test_slicelet_load_accumulator_thread_safety() {
         Arc::new(test_squid_with_uri("s-02")),
     ];
 
-    // Assuming the squid of the current Slicelet (i.e. SliceletLoadAccumulator) is squid1.
+    // The test assumes that the squid of the current Slicelet (i.e. SliceletMetricsAccumulator) is
+    // squid1.
     let current_squid: Arc<Squid> = Arc::clone(&squids[1]);
 
-    // SliceletLoadAccumulator does not take a Squid as an argument, but its `on_assignment_changed`
+    // SliceletMetricsAccumulator does not take a Squid as an argument, but its `on_assignment_changed`
     // method does. In production, the Squid is immutable and has the same lifetime as the Slicelet,
     // so we just need to ensure that every time we call `on_assignment_changed`, we pass the
     // currentSquid.
@@ -320,7 +322,7 @@ async fn test_slicelet_load_accumulator_thread_safety() {
     //  - updates metrics.
     let mut tasks: Vec<JoinHandle<()>> = Vec::with_capacity(num_tasks);
     for i in 0..=num_tasks - 1 {
-        let accumulator: Arc<SliceletLoadAccumulator> = Arc::clone(&accumulator);
+        let accumulator: Arc<SliceletMetricsAccumulator> = Arc::clone(&accumulator);
         let random_assignments_clone: Arc<Vec<Assignment>> = Arc::clone(&random_assignments);
         let squid: Arc<Squid> = Arc::clone(&current_squid);
         let barrier_clone: Arc<Barrier> = Arc::clone(&barrier);
@@ -333,7 +335,7 @@ async fn test_slicelet_load_accumulator_thread_safety() {
                     accumulator.on_assignment_changed(&squid, assignment);
                 }
                 66 => {
-                    accumulator.read_load().unwrap();
+                    accumulator.read_slice_metrics().unwrap();
                 }
                 _ => {
                     // increment_primary_rate_by should be much more frequent.
@@ -354,7 +356,8 @@ async fn test_slicelet_load_accumulator_thread_safety() {
     // let duration = start.elapsed(); // Uncomment this and the next lines to measure performance.
     // println!("Executed {} tasks in {:?}", num_tasks, duration);
 
-    let (attributed_loads, _): (Vec<SliceLoad>, SliceLoad) = accumulator.read_load().unwrap();
+    let (attributed_metrics, _): (Vec<SliceMetrics>, SliceMetrics) =
+        accumulator.read_slice_metrics().unwrap();
 
     // Gets the assignment with the highest generation number.
     let highest_generation_assignment: &Assignment = random_assignments
@@ -373,9 +376,9 @@ async fn test_slicelet_load_accumulator_thread_safety() {
         })
         .collect();
 
-    let actual_assigned_slices: Vec<Slice> = attributed_loads
+    let actual_assigned_slices: Vec<Slice> = attributed_metrics
         .iter()
-        .map(|sl: &SliceLoad| sl.slice().clone())
+        .map(|sl: &SliceMetrics| sl.slice().clone())
         .collect();
 
     assert_eq!(
@@ -390,14 +393,14 @@ async fn test_slicelet_load_accumulator_thread_safety() {
 /// Performs actions for the proto test data on the accumulator, marked as `async` to allow
 /// asynchronous operations like clock advancement.
 async fn perform_actions(
-    accumulator: &SliceletLoadAccumulator,
+    accumulator: &SliceletMetricsAccumulator,
     target: &Target,
     actions: &[ActionP],
     clock: &FakeClock,
 ) -> anyhow::Result<()> {
     // Track the last recorded unattributed / total attributed load for decay checks, updated in
-    // `check_unattributed_load` and `check_attributed_loads`.
-    let mut last_unattributed_load_opt: Option<f64> = None;
+    // `check_unattributed_metrics` and `check_attributed_metrics`.
+    let mut last_unattributed_metrics_opt: Option<f64> = None;
     let mut last_total_attributed_load_opt: Option<f64> = None;
 
     for action in actions {
@@ -426,17 +429,17 @@ async fn perform_actions(
             }
 
             Some(Action::CheckUnattributedLoad(proto)) => {
-                let total_unattributed_load = check_unattributed_load(
+                let total_unattributed_metrics = check_unattributed_metrics(
                     accumulator,
                     target,
                     proto,
-                    last_unattributed_load_opt,
+                    last_unattributed_metrics_opt,
                 )?;
-                last_unattributed_load_opt = Some(total_unattributed_load);
+                last_unattributed_metrics_opt = Some(total_unattributed_metrics);
             }
 
             Some(Action::CheckAttributedLoads(proto)) => {
-                let total_load: f64 = check_attributed_loads(
+                let total_load: f64 = check_attributed_metrics(
                     accumulator,
                     target,
                     proto,
@@ -453,23 +456,23 @@ async fn perform_actions(
 }
 
 /// Checks the unattributed load based on the proto data, and returns the load.
-fn check_unattributed_load(
-    accumulator: &SliceletLoadAccumulator,
+fn check_unattributed_metrics(
+    accumulator: &SliceletMetricsAccumulator,
     target: &Target,
     proto: &CheckUnattributedLoadP,
     last_recorded_load_opt: Option<f64>,
 ) -> anyhow::Result<f64> {
     let debug_message = proto.debug_msg.as_deref().unwrap_or("No debug message");
-    let (_, unattributed_load): (_, SliceLoad) = accumulator.read_load()?;
+    let (_, unattributed_metrics): (_, SliceMetrics) = accumulator.read_slice_metrics()?;
 
     if let Some(expected_value) = proto.expected_value
-        && (unattributed_load.primary_rate_load() - expected_value).abs() > f64::EPSILON
+        && (unattributed_metrics.primary_rate_load() - expected_value).abs() > f64::EPSILON
     {
         return Err(anyhow!(
             "{}: expected unattributed load {:?}, but got {:?}",
             debug_message,
             expected_value,
-            unattributed_load.primary_rate_load()
+            unattributed_metrics.primary_rate_load()
         ));
     }
 
@@ -478,11 +481,11 @@ fn check_unattributed_load(
             last_recorded_load_opt.expect("previous total load is required for decay check");
 
         // Verify that the unattributed load has decayed since the last check.
-        if unattributed_load.primary_rate_load() >= previous_total {
+        if unattributed_metrics.primary_rate_load() >= previous_total {
             return Err(anyhow!(
                 "{}: expected unattributed load to decay, but got {} >= {}",
                 debug_message,
-                unattributed_load.primary_rate_load(),
+                unattributed_metrics.primary_rate_load(),
                 previous_total
             ));
         }
@@ -490,58 +493,58 @@ fn check_unattributed_load(
 
     if let Some(expected_value) = proto.expected_counter_value {
         // Verify the unattributed load metric matches the expected value.
-        assert_unattributed_load_metric_equals(target, expected_value as u64);
+        assert_unattributed_metrics_metric_equals(target, expected_value as u64);
     }
 
-    if unattributed_load.load_distribution_opt().is_some() {
+    if unattributed_metrics.load_distribution_opt().is_some() {
         return Err(anyhow!(
             "{}: unattributed load must not include a distribution",
             debug_message
         ));
     }
 
-    Ok(unattributed_load.primary_rate_load())
+    Ok(unattributed_metrics.primary_rate_load())
 }
 
 /// Checks the attributed loads based on the proto data, and returns the sum load across all
 /// attributed Slices.
-fn check_attributed_loads(
-    accumulator: &SliceletLoadAccumulator,
+fn check_attributed_metrics(
+    accumulator: &SliceletMetricsAccumulator,
     target: &Target,
     proto: &CheckAttributedLoadsP,
     last_recorded_load_opt: Option<f64>,
 ) -> anyhow::Result<f64> {
     let debug_message = proto.debug_msg.as_deref().unwrap_or("No debug message");
-    let (attributed_loads, _): (Vec<SliceLoad>, _) = accumulator.read_load()?;
+    let (attributed_metrics, _): (Vec<SliceMetrics>, _) = accumulator.read_slice_metrics()?;
 
-    let total: f64 = attributed_loads
+    let total: f64 = attributed_metrics
         .iter()
-        .map(|slice_load: &SliceLoad| slice_load.primary_rate_load())
+        .map(|slice_metrics: &SliceMetrics| slice_metrics.primary_rate_load())
         .sum();
 
     if let Some(expected_size) = proto.expected_size
-        && expected_size as usize != attributed_loads.len()
+        && expected_size as usize != attributed_metrics.len()
     {
         return Err(anyhow!(
             "{}: expected {} attributed loads, but got {}",
             debug_message,
             expected_size,
-            attributed_loads.len()
+            attributed_metrics.len()
         ));
     }
 
     // Compare the expected slice info with the actual attributed loads.
     if !proto.expected_slice_info.is_empty() {
-        if proto.expected_slice_info.len() != attributed_loads.len() {
+        if proto.expected_slice_info.len() != attributed_metrics.len() {
             return Err(anyhow!(
                 "{}: expected {} slices, but got {}",
                 debug_message,
                 proto.expected_slice_info.len(),
-                attributed_loads.len()
+                attributed_metrics.len()
             ));
         }
 
-        for (actual, expected) in attributed_loads
+        for (actual, expected) in attributed_metrics
             .iter()
             .zip(proto.expected_slice_info.iter())
         {
@@ -655,23 +658,23 @@ fn check_attributed_loads(
 
     // Exact slice loads check.
     if !proto.expected_loads.is_empty() {
-        let expected_slice_loads: Vec<SliceLoad> = proto
+        let expected_slice_loads: Vec<SliceMetrics> = proto
             .expected_loads
             .iter()
-            .map(slice_load_from_proto_for_test)
+            .map(slice_metrics_from_proto_for_test)
             .collect::<Result<Vec<_>, _>>()?;
 
-        if expected_slice_loads.len() != attributed_loads.len() {
+        if expected_slice_loads.len() != attributed_metrics.len() {
             return Err(anyhow!(
                 "{}: expected {} slice loads, but got {}",
                 debug_message,
                 expected_slice_loads.len(),
-                attributed_loads.len()
+                attributed_metrics.len()
             ));
         }
 
-        for (actual, expected) in attributed_loads.iter().zip(expected_slice_loads.iter()) {
-            assert_slice_loads_equal(actual, expected);
+        for (actual, expected) in attributed_metrics.iter().zip(expected_slice_loads.iter()) {
+            assert_slice_metrics_equal(actual, expected);
         }
     }
 
@@ -686,7 +689,7 @@ async fn run_valid_cases(valid_cases: &[ValidCaseP]) {
         let target: Target = Target::new(next_test_target()).unwrap();
         let fake_clock = FakeClock::create(SystemTime::UNIX_EPOCH);
 
-        // Resolve the factory parameters for SliceletLoadAccumulator.
+        // Resolve the factory parameters for SliceletMetricsAccumulator.
         let (cdf_point_budget, max_key_length_bytes): (usize, usize) = {
             match valid_case.factory_parameter_opt {
                 Some(factory_parameter) => (
@@ -702,7 +705,7 @@ async fn run_valid_cases(valid_cases: &[ValidCaseP]) {
             }
         };
 
-        let accumulator: SliceletLoadAccumulator = SliceletLoadAccumulator::new(
+        let accumulator: SliceletMetricsAccumulator = SliceletMetricsAccumulator::new(
             fake_clock.clone().into_clock(),
             target.clone(),
             cdf_point_budget,
@@ -719,16 +722,16 @@ async fn run_valid_cases(valid_cases: &[ValidCaseP]) {
 
 #[tokio::test]
 async fn test_basic_valid_cases() {
-    // Test plan: Verify that SliceletLoadAccumulator correctly handles basic valid cases that do
+    // Test plan: Verify that SliceletMetricsAccumulator correctly handles basic valid cases that do
     // not create load distributions -- no errors and all actions execute successfully.
     run_valid_cases(&SLICELET_LOAD_ACCUMULATOR_TEST_DATA.valid_cases).await;
 }
 
-// Separated from test_basic_valid_cases because Scala SliceletLoadAccumulator doesn't support load
+// Separated from test_basic_valid_cases because Scala SliceletMetricsAccumulator doesn't support load
 // distribution.
 #[tokio::test]
 async fn test_load_distribution_cases() {
-    // Test plan: Verify that SliceletLoadAccumulator correctly handles load distribution cases.
+    // Test plan: Verify that SliceletMetricsAccumulator correctly handles load distribution cases.
     // No errors and all actions execute successfully.
     run_valid_cases(&SLICELET_LOAD_ACCUMULATOR_DISTRIBUTION_TEST_DATA.valid_cases).await;
 }

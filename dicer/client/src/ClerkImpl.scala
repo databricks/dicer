@@ -5,6 +5,7 @@ import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 
+import scala.collection.immutable
 import scala.concurrent.duration._
 import scala.concurrent.{Future, Promise}
 
@@ -172,6 +173,13 @@ private[dicer] class ClerkImpl[Stub <: AnyRef] private (
     clerkMetrics.incrementClerkGetStubForKeyCallCount(secondaryKeyProvided = false)
     resourceRouter.getStubForKey(key)
   }
+
+  /**
+   * See [[com.databricks.dicer.external.Clerk.getAllStubsForKey]]. After [[stop]], the returned
+   * stubs may refer to resources from an older assignment.
+   */
+  def getAllStubsForKey(key: SliceKey): immutable.Seq[Stub] =
+    resourceRouter.getAllStubsForKey(key)
 
   /**
    * Two-level sharding variant of [[getStubForKey]]. See specs for
@@ -632,7 +640,7 @@ private[dicer] object ClerkImpl {
     // servers from being overloaded by misbehaving clients that create too many Clerks, but each
     // creation will still leak resources (threads) in the client.
     val sec: SequentialExecutionContext =
-      createExecutor(secPoolOpt, sliceLookupConfig.target, clerkIndex, secNameSuffix = "")
+      createExecutor(secPoolOpt, sliceLookupConfig.target, clerkIndex)
 
     // TODO(<internal bug>): Once lookup reuse is rolled out everywhere, we should be able to retire the
     // reuseLookups flag usage in tests and instead use different clientIds to instantiate distinct
@@ -712,17 +720,12 @@ private[dicer] object ClerkImpl {
    * inject a shared thread pool. The SEC is passed down to the background components of ClerkImpl
    * but is not used for the ClerkImpl's own isolation. The ClerkImpl is thread-safe because all
    * its internal components are thread-safe, and it doesn't hold any cross-component invariant.
-   *
-   * @param secNameSuffix A suffix to append to the SEC name, used to distinguish between different
-   *                      SECs for the same clerk (e.g., "" for the main SEC, "-proto-logger" for
-   *                      the proto logger SEC).
    */
   private def createExecutor(
       secPoolOpt: Option[SequentialExecutionContextPool],
       target: Target,
-      clerkIndex: Int,
-      secNameSuffix: String): SequentialExecutionContext = {
-    val secName: String = s"ClerkExecutor-$target-$clerkIndex$secNameSuffix"
+      clerkIndex: Int): SequentialExecutionContext = {
+    val secName: String = s"ClerkExecutor-$target-$clerkIndex"
     secPoolOpt match {
       case Some(secPool: SequentialExecutionContextPool) =>
         SequentialExecutionContext.create(secPool, secName)

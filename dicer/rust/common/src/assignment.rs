@@ -618,7 +618,7 @@ pub struct InternalSliceAssignment {
     generation: Generation,
 
     /// The primary rate load measurement for this slice as of `generation`. (See
-    /// `SliceLoad::primary_rate_load` for more details on this measurement.) If this measurement
+    /// `SliceMetrics::primary_rate_load` for more details on this measurement.) If this measurement
     /// changes significantly between assignments, `ProposedAssignment.commit()` may choose to
     /// update this value and advance `generation`, even if nothing else has changed in the Slice
     /// assignment. In this case, the subslice annotations still capture assignment continuity, but

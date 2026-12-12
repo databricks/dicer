@@ -32,7 +32,7 @@ import com.databricks.caching.util.{
 import com.databricks.conf.trusted.LocationConfTestUtils
 import com.databricks.dicer.common.{Assignment, ClientType, ClerkData, SliceletData, SliceletState}
 import com.databricks.dicer.common.testing.{TestAssigner}
-import com.databricks.dicer.common.SliceletData.{KeyLoad, SliceLoad}
+import com.databricks.dicer.common.SliceletData.{KeyLoad, SliceMetrics}
 import com.databricks.dicer.common.testing.TestAssigner.AssignerReplyType
 import com.databricks.dicer.common.testing.SliceTestUtils.{createTestSquid, sampleProposal}
 import com.databricks.dicer.external.{Slice, SliceKey}
@@ -240,17 +240,18 @@ abstract class ScalaSliceLookupSuiteBase(watchFromDataPlane: Boolean)
       squid1,
       SliceletState.Running,
       kubernetesNamespace,
-      attributedLoads = Vector(
-        SliceLoad(
+      attributedMetrics = Vector(
+        SliceMetrics(
           primaryRateLoad = 100.0,
           windowLowInclusive = Instant.EPOCH,
           windowHighExclusive = Instant.EPOCH,
           slice = Slice.FULL,
           topKeys = Seq(KeyLoad(SliceKey.MIN, 100)),
-          numReplicas = 1
+          numReplicas = 1,
+          loadDistributionOpt = None
         )
       ),
-      unattributedLoadOpt = None,
+      unattributedMetricsOpt = None,
       keyCardinalityEstimateOpt = None
     )
 
@@ -363,15 +364,16 @@ abstract class ScalaSliceLookupSuiteBase(watchFromDataPlane: Boolean)
       squid2,
       SliceletState.Running,
       kubernetesNamespace,
-      attributedLoads = Vector.empty,
-      unattributedLoadOpt = Some(
-        SliceLoad(
+      attributedMetrics = Vector.empty,
+      unattributedMetricsOpt = Some(
+        SliceMetrics(
           primaryRateLoad = 100.0,
           windowLowInclusive = Instant.EPOCH,
           windowHighExclusive = Instant.EPOCH,
           slice = Slice.FULL,
           topKeys = Seq(KeyLoad(SliceKey.MIN, 200)),
-          numReplicas = 1
+          numReplicas = 1,
+          loadDistributionOpt = None
         )
       ),
       keyCardinalityEstimateOpt = None

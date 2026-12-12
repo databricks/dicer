@@ -17,7 +17,7 @@ import com.databricks.dicer.assigner.AssignmentStats.{
 }
 import com.databricks.dicer.assigner.algorithm.{Algorithm, LoadMap, MetricMap, Resources}
 import com.databricks.dicer.common.Assignment.DiffUnused
-import com.databricks.dicer.common.{Assignment, Generation, SliceAssignment}
+import com.databricks.dicer.common.{Assignment, Generation, SliceAssignment, SliceletState}
 import com.databricks.dicer.common.TargetHelper.TargetOps
 import com.databricks.dicer.external.{AppTarget, Slice, Target}
 import com.databricks.dicer.friend.Squid
@@ -257,13 +257,29 @@ object TargetMetrics {
       .inc()
   }
 
-  /** Number of resources per target whose Slicelets reported a given health status. */
-  private val podSetSizeReported: Gauge = Gauge
+  /** Number of Slicelet heartbeats per target and reported state. */
+  private val receivedSliceletHeartbeats: Counter = Counter
     .build()
-    .name("dicer_assigner_reported_health_status_podset_size")
-    .labelNames("targetCluster", "targetName", "targetInstanceId", "healthStatus")
-    .help("Number of resources for the target whose Slicelets reported healthStatus status")
+    .name("dicer_assigner_received_slicelet_heartbeat_total")
+    .labelNames("targetCluster", "targetName", "targetInstanceId", "status")
+    .help("Number of Slicelet heartbeats received by HealthWatcher, by reported state")
     .register()
+
+  /** Every [[SliceletState]], so that a target's heartbeat series can all be removed. */
+  private val ALL_SLICELET_STATES: Seq[SliceletState] =
+    Seq(SliceletState.NotReady, SliceletState.Running, SliceletState.Terminating)
+
+  /** Records one Slicelet heartbeat for `target` that reports `sliceletState`. */
+  def incrementReceivedSliceletHeartbeats(target: Target, sliceletState: SliceletState): Unit = {
+    receivedSliceletHeartbeats
+      .labels(
+        target.getTargetClusterLabel,
+        target.getTargetNameLabel,
+        target.getTargetInstanceIdLabel,
+        receivedSliceletHeartbeatStatusLabel(sliceletState)
+      )
+      .inc()
+  }
 
   /** Number of resources per target that the Assigner computed to have a given health status. */
   private val podSetSizeComputed: Gauge = Gauge
@@ -273,23 +289,12 @@ object TargetMetrics {
     .help("Number of resources for the target with the given healthStatus")
     .register()
 
-  /** Sets the counts of pods whose status was reported and computed as [[statusName]]. */
+  /** Sets the count of pods whose computed status is `statusName`. */
   def setPodSetSize(
       target: Target,
       statusName: String,
-      reportedCount: Int,
       computedCount: Int,
       ownerTeamName: String): Unit = {
-
-    podSetSizeReported
-      .labels(
-        target.getTargetClusterLabel,
-        target.getTargetNameLabel,
-        target.getTargetInstanceIdLabel,
-        statusName
-      )
-      .set(reportedCount)
-
     podSetSizeComputed
       .labels(
         target.getTargetClusterLabel,
@@ -1508,9 +1513,9 @@ object TargetMetrics {
   }
 
   /**
-   * Clears gauge metrics tied to the lifecycle of the assignment generator for the given `target`
-   * and the currently known `resourcesOpt` to prevent stale metrics from being retained after the
-   * generator shuts down.
+   * Clears per-target metrics tied to the lifecycle of the assignment generator for the given
+   * `target` and the currently known `resourcesOpt` to prevent stale metrics from being retained
+   * after the generator shuts down.
    */
   def clearTerminatedGeneratorFromMetrics(
       target: Target,
@@ -1532,13 +1537,14 @@ object TargetMetrics {
         statusName,
         ownerTeamName
       )
-      podSetSizeReported.remove(
+    }
+    for (sliceletState: SliceletState <- ALL_SLICELET_STATES) {
+      receivedSliceletHeartbeats.remove(
         targetClusterLabel,
         targetNameLabel,
         targetInstanceIdLabel,
-        statusName
+        receivedSliceletHeartbeatStatusLabel(sliceletState)
       )
-
     }
 
     // Clean up the metrics that reflect the latest written assignment. Theoretically, we could
@@ -1754,6 +1760,18 @@ object TargetMetrics {
   }
 
   /**
+   * Returns the `status` label value of [[receivedSliceletHeartbeats]] for `sliceletState`. Each
+   * value is written explicitly, so that renaming a [[SliceletState]] does not change the label
+   * values.
+   */
+  private def receivedSliceletHeartbeatStatusLabel(sliceletState: SliceletState): String =
+    sliceletState match {
+      case SliceletState.NotReady => "NotReady"
+      case SliceletState.Running => "Running"
+      case SliceletState.Terminating => "Terminating"
+    }
+
+  /**
    * Sets this load distribution to the [[assignmentLoadDistributionHistogram]] gauge. Overwrites
    * any values previously written for the given `target`.
    */
@@ -1844,6 +1862,7 @@ object TargetMetrics {
       // Clear all counters
       assignmentGenerationDecisions.clear()
       healthStatusComputedDiffersFromReported.clear()
+      receivedSliceletHeartbeats.clear()
       numDistributedAssignments.clear()
       numUnusedAssignmentDiffs.clear()
       reportedAlternativeTargets.clear()
@@ -1857,7 +1876,6 @@ object TargetMetrics {
       // Clear all gauges
       numAssignmentSlices.clear()
       podSetSizeComputed.clear()
-      podSetSizeReported.clear()
       numActiveGenerators.clear()
       targetsWithActiveGenerators.clear()
       assignmentGeneratorAttemptingToWatchTarget.clear()

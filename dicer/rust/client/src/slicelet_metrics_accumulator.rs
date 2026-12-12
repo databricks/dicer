@@ -27,8 +27,8 @@ use dicer_rust_common::{
     LoadDistribution,
     PartialSliceMapBuilder,
     SliceAssignment,
-    SliceLoad,
     SliceMap,
+    SliceMetrics,
     TargetMetricLabels,
 };
 use dicer_rust_external_types::{Slice, SliceKey, Target};
@@ -110,7 +110,8 @@ counter!(
 ///   because of the fine-grained locks. We use this approach to minimize the overhead of
 ///   load reporting, because load reporting lies on the critical path for request processing
 ///   in Dicer-sharded services.
-pub struct SliceletLoadAccumulator {
+pub struct SliceletMetricsAccumulator {
+    /// Clock used to timestamp load increments and reads.
     clock: Clock,
 
     /// A reference to the current assignment for which load is being accumulated. When the
@@ -159,7 +160,7 @@ pub struct SliceletLoadAccumulator {
     /// A zero budget disables per-Slice load-distribution recording and reporting.
     cdf_point_budget: usize,
 
-    /// The maximum length of SliceKeys that the SliceletLoadAccumulator will include in the load
+    /// The maximum length of SliceKeys that the SliceletMetricsAccumulator will include in the load
     /// report. SliceKeys longer than this are dropped from the top keys and CDF points in the
     /// load report.
     ///
@@ -170,11 +171,11 @@ pub struct SliceletLoadAccumulator {
     target_for_debug: Target,
 }
 
-// Ensure that `SliceletLoadAccumulator` is `Send` and `Sync`.
-static_assertions::assert_impl_all!(SliceletLoadAccumulator: Send, Sync);
+// Ensure that `SliceletMetricsAccumulator` is `Send` and `Sync`.
+static_assertions::assert_impl_all!(SliceletMetricsAccumulator: Send, Sync);
 
-impl SliceletLoadAccumulator {
-    /// Creates a new [`SliceletLoadAccumulator`]. Returns an error if `max_key_length_bytes` is zero.
+impl SliceletMetricsAccumulator {
+    /// Creates a new [`SliceletMetricsAccumulator`]. Returns an error if `max_key_length_bytes` is zero.
     pub fn new(
         clock: Clock,
         target: Target,
@@ -185,7 +186,7 @@ impl SliceletLoadAccumulator {
             return Err(Status::invalid_argument("max_key_length_bytes must be positive"));
         }
 
-        let logger = PrefixLogger::new("SliceletLoadAccumulator", target.to_string());
+        let logger = PrefixLogger::new("SliceletMetricsAccumulator", target.to_string());
 
         let unattributed_accumulator: SliceAccumulator =
             Self::create_unattributed_accumulator(&clock, max_key_length_bytes, &target)?;
@@ -207,7 +208,7 @@ impl SliceletLoadAccumulator {
             .get_or_create_owned(&target_metric_labels)
             .clone();
 
-        Ok(SliceletLoadAccumulator {
+        Ok(SliceletMetricsAccumulator {
             clock,
             assignment_accumulator,
             unattributed_accumulator,
@@ -307,8 +308,8 @@ impl SliceletLoadAccumulator {
     /// the current Slicelet.
     ///
     /// Returns an `InvalidArgument` error if the clock is after
-    /// [`SliceLoad::MAX_WINDOW_EPOCH_SECONDS`].
-    pub fn read_load(&self) -> Result<(Vec<SliceLoad>, SliceLoad), Status> {
+    /// [`SliceMetrics::MAX_WINDOW_EPOCH_SECONDS`].
+    pub fn read_slice_metrics(&self) -> Result<(Vec<SliceMetrics>, SliceMetrics), Status> {
         let now: DateTime<Utc> = self.clock.now().into();
 
         // Access the accumulator SliceMap for the current assignment. Use Arc::clone to avoid
@@ -357,7 +358,7 @@ impl SliceletLoadAccumulator {
 
         // Now calculate the attributed SliceLoads from the measurements.
         let mut remaining_budget: usize = self.cdf_point_budget;
-        let mut attributed_loads: Vec<SliceLoad> = measurements
+        let mut attributed_metrics: Vec<SliceMetrics> = measurements
             .into_iter()
             .map(|(slice, primary_rate_value, slice_accumulator)| {
                 // Split the total available load distribution budget across the assigned Slices,
@@ -380,35 +381,33 @@ impl SliceletLoadAccumulator {
                     rounded_down_budget
                 };
                 remaining_budget -= slice_cdf_budget;
-                slice_accumulator.to_slice_load(slice, now, slice_cdf_budget)
+                slice_accumulator.to_slice_metrics(slice, now, slice_cdf_budget)
             })
             .collect::<Result<_, _>>()?;
 
         // Restore Slice order for the report, just for the purpose of easier debugging.
-        attributed_loads.sort_by(|a: &SliceLoad, b: &SliceLoad| {
+        attributed_metrics.sort_by(|a: &SliceMetrics, b: &SliceMetrics| {
             a.slice().low_inclusive().cmp(b.slice().low_inclusive())
         });
 
         // Take a snapshot of the unattributed load. Use the full Slice for unattributed load so
         // that any possible top keys are covered by it. Unattributed load tracks no load
         // distribution, so the CDF-point budget is not used.
-        let mut unattributed_load: SliceLoad = self.unattributed_accumulator.to_slice_load(
-            Slice::full().clone(),
-            now,
-            /* cdf_point_budget= */ 0,
-        )?;
+        let mut unattributed_metrics: SliceMetrics = self
+            .unattributed_accumulator
+            .to_slice_metrics(Slice::full().clone(), now, /* cdf_point_budget= */ 0)?;
 
         // Calculate threshold and filter out keys that do not meet the threshold.
-        let total_load: f64 = unattributed_load.primary_rate_load() + total_attributed_load;
+        let total_load: f64 = unattributed_metrics.primary_rate_load() + total_attributed_load;
         let threshold: f64 = total_load * TOP_KEYS_MINIMUM_LOAD_FRACTION;
 
         // Filter to only keep the top keys that are above the threshold.
-        for attributed_load in attributed_loads.iter_mut() {
+        for attributed_load in attributed_metrics.iter_mut() {
             attributed_load.filter_keys_above_threshold(threshold);
         }
-        unattributed_load.filter_keys_above_threshold(threshold);
+        unattributed_metrics.filter_keys_above_threshold(threshold);
 
-        Ok((attributed_loads, unattributed_load))
+        Ok((attributed_metrics, unattributed_metrics))
     }
 
     /// Creates a new [`SliceAccumulator`] for unattributed load, where [`EwmaCounter`] and
@@ -725,13 +724,13 @@ impl SliceAccumulator {
         })
     }
 
-    /// Converts the current accumulated load data into a [`SliceLoad`] object.
-    fn to_slice_load(
+    /// Converts the current accumulated load data into a [`SliceMetrics`] object.
+    fn to_slice_metrics(
         &self,
         slice: Slice,
         now: DateTime<Utc>,
         cdf_point_budget: usize,
-    ) -> Result<SliceLoad, Status> {
+    ) -> Result<SliceMetrics, Status> {
         let mut state = self.state.lock().unwrap();
         let primary_rate_value: EwmaValue = state.primary_rate_counter.value(now);
 
@@ -774,7 +773,7 @@ impl SliceAccumulator {
             .as_ref()
             .and_then(|summary| self.build_load_distribution(summary, cdf_point_budget));
 
-        SliceLoad::new(
+        SliceMetrics::new(
             primary_rate_value.weighted_value,
             primary_rate_value.window_low_inclusive,
             primary_rate_value.window_high_exclusive,

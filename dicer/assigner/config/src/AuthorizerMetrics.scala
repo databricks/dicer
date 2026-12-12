@@ -1,12 +1,18 @@
 package com.databricks.dicer.assigner.config
 
+import scala.concurrent.duration._
+
 import io.prometheus.client.Counter
 
+import com.databricks.caching.util.PrefixLogger
 import com.databricks.dicer.common.TargetHelper.TargetOps
 import com.databricks.dicer.external.Target
 
 /** Metrics emitted while authorizing or rejecting Dicer target watch requests. */
 object AuthorizerMetrics {
+
+  /* A logger to record watch request errors. */
+  private val logger: PrefixLogger = PrefixLogger.create(getClass, "")
 
   /** An error describing why a watch failed. */
   sealed trait WatchError
@@ -67,15 +73,29 @@ object AuthorizerMetrics {
     .labelNames("targetCluster", "targetName", "targetInstanceId", "reason")
     .register()
 
-  /** Records a rejected watch request for `target`. */
-  def incrementNumTargetWatchErrors(target: Target, reason: WatchError): Unit = {
+  /** Records a watch request rejected due to authorization failure. */
+  def recordAuthorizationFailure(target: Target, reason: WatchError): Unit = {
+    // The untrusted Assigner looks up the target config by name before authorization. This bounds
+    // targetName to configured names. We omit the caller-supplied cluster and instance IDs because
+    // their values can be unbounded. Each Assigner logs the declared target and reason for at most
+    // one authorization failure every 30 seconds.
+    numTargetWatchErrors.labels("", target.getTargetNameLabel, "", reason.toString).inc()
+    logger.warn(
+      s"Watch authorization failed for declared target $target ($reason).",
+      every = 30.seconds
+    )
+  }
+
+  /** Records a watch request rejected due to a missing target config. */
+  def recordMissingTargetConfig(target: Target, includeTargetLabels: Boolean): Unit = {
+    val (targetCluster, targetName, targetInstanceId): (String, String, String) =
+      if (includeTargetLabels) {
+        (target.getTargetClusterLabel, target.getTargetNameLabel, target.getTargetInstanceIdLabel)
+      } else {
+        ("", "", "")
+      }
     numTargetWatchErrors
-      .labels(
-        target.getTargetClusterLabel,
-        target.getTargetNameLabel,
-        target.getTargetInstanceIdLabel,
-        reason.toString
-      )
+      .labels(targetCluster, targetName, targetInstanceId, WatchError.NO_CONFIG.toString)
       .inc()
   }
 

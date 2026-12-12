@@ -109,8 +109,9 @@ dicer/demo/scripts/cleanup.sh
 ## Scenarios
 
 You can try out various scenarios in the demo environment and observe how Dicer handles them. Every
-pod (the Assigner, demo server and demo client) exposes an info service at port 7777. By performing
-kubernetes port forwarding, you can browse this info server. For example, to look at the Dicer assigner:
+pod (the Assigner and the Scala demo server and client) exposes an info service at port 7777. The
+Rust demo server and client pods have no info service. By performing kubernetes port forwarding, you
+can browse this info server. For example, to look at the Dicer assigner:
 
 ```sh
 kubectl port-forward -n dicer-assigner deployment/dicer-assigner 7777:7777
@@ -238,4 +239,4 @@ kubectl port-forward -n dicer-assigner deployment/dicer-assigner 7777:7777
 - **[`deploy/`](deploy/)**: Kubernetes Helm charts and Docker configuration. See [deploy/helm/README.md](deploy/helm/README.md) for Helm deployment details and internals.
 - **[`proto/`](proto/)**: Protocol buffer definitions for the demo cache service.
 - **[`scripts/`](scripts/)**: Setup, cleanup, and installation scripts.
-- **[`src/`](src/)**: Source code (client/, server/, common/).
+- **[`src/`](src/)**: Source code (Scala `client/`, `server/`, `common/`, and Rust `rust/`).

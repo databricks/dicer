@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use moka::sync::Cache;
-use rand::prelude::IndexedRandom;
+use rand::prelude::{IndexedRandom, SliceRandom};
 use caching_rust_util::consistent_hash_ring::ConsistentHashRing;
 use caching_rust_util::watch_cell::{Ref, Watcher};
 use dicer_client_proto_client_proto_library::dicer::RetryTokenP;
@@ -105,6 +105,26 @@ where
         };
 
         self.get_or_create_stub(squid).map(Some)
+    }
+
+    /// Returns stubs for all resources assigned to `key` from one assignment snapshot.
+    /// Returns an empty vector if no assignment is known. The order is unspecified.
+    /// Returns an error if the stub factory fails for any resource.
+    pub fn get_all_stubs_for_key(&self, key: &SliceKey) -> anyhow::Result<Vec<S>> {
+        let assignment: Ref<ClerkAssignmentCellValue> = self.assignment_watcher.get();
+        let slice_assignment: SliceAssignment = match assignment.assignment_opt() {
+            Some(assignment) => assignment.look_up(key),
+            None => return Ok(Vec::new()),
+        };
+        let mut stubs: Vec<S> = slice_assignment
+            .resources()
+            .iter()
+            .map(|squid: &Arc<Squid>| self.get_or_create_stub(squid))
+            .collect::<anyhow::Result<Vec<S>>>()?;
+        // Shuffle so that a caller that always uses the first stub does not send all its load to
+        // the same replica.
+        stubs.shuffle(&mut rand::rng());
+        Ok(stubs)
     }
 
     /// Two-level sharding variant of [`Self::get_stub_for_key`]. The `primary_key` selects the set

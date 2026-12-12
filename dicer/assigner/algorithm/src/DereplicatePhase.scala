@@ -16,6 +16,20 @@ import com.databricks.dicer.assigner.config.InternalTargetConfig.SizeLimitMetric
  * (see [[MutableAssignment.lockReplicaCounts]]).
  */
 private[assigner] object DereplicatePhase {
+
+  /**
+   * Removes replicas from cold Slices of `assignment`. For each Slice whose raw load per replica is
+   * below `config.desiredLoadRange.deReplicateThreshold`, sets the replica count to the largest
+   * value that brings the load per replica to at least that threshold, but never below the
+   * resource-adjusted minimum replicas.
+   *
+   * When `config.sizeLimitConfigOpt` is defined, then removes more replicas until the total target
+   * size is at or below `sizeLimitHint * numAvailableResources / SIZE_LIMIT_HEADROOM_RATIO`, or
+   * until no more replicas can be removed. This pass never takes a Slice below the minimum replicas
+   * or its raw load per replica above `config.desiredLoadRange.replicateThreshold`.
+   *
+   * PRECONDITION: The replica counts of `assignment` are not locked.
+   */
   def deReplicate(config: Config, assignment: MutableAssignment): Unit = {
     for (entry <- assignment.sliceAssignmentsIterator) {
       val sliceAssignment: assignment.MutableSliceAssignment = entry

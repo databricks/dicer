@@ -53,9 +53,13 @@ import com.databricks.dicer.common.TargetHelper.TargetOps
  * "Assigner" for direct Clerks).
  */
 sealed trait WatchSourceType
+
+/** The Clerk watches assignments directly from the Assigner (direct Clerks). */
 object WatchSourceAssigner extends WatchSourceType {
   override def toString: String = "Assigner"
 }
+
+/** The Clerk watches assignments from a Slicelet (regular Clerks). */
 object WatchSourceSlicelet extends WatchSourceType {
   override def toString: String = "Slicelet"
 }
@@ -337,6 +341,72 @@ abstract class ClerkSuiteBase extends DatabricksTest with TestName {
         .getStubForKey(SliceKey.MIN)
         .contains(assignment.sliceMap.entries.head.resourcesSet.head.resourceAddress)
     )
+  }
+
+  test("getAllStubsForKey returns an empty sequence before the Clerk has an assignment") {
+    // Test plan: Verify that getAllStubsForKey returns empty before the Clerk has an assignment.
+    // Block assignments before creating the Clerk, then call the method.
+    val target = Target(getUniqueTargetName)
+    testAssigner.blockAssignment(target)
+    val (clerk, _): (ClerkHarness, _) =
+      createClerk(target, Some(LOCATION_CONFIG_MAP_DEV_AWS_US_WEST_2))
+    assert(clerk.getAllStubsForKey(SliceKey.MIN).isEmpty)
+  }
+
+  test("getAllStubsForKey returns every replica in varying orders and tracks assignment changes") {
+    // Test plan: Verify that getAllStubsForKey returns every replica in varying orders and tracks
+    // assignment changes. Assign slices to one, two, and three Slicelets, and check boundary and
+    // interior keys. Call 20 times for a three-replica key and check that the results come in more
+    // than one order. Replace the assignment and check that calls return only the new replicas.
+    // Check that a result from the first assignment keeps its original contents.
+    val target = Target(getUniqueTargetName)
+    val proposal = createProposal(
+      ("" -- fp("Fili")) -> Seq("Pod0", "Pod1"),
+      (fp("Fili") -- fp("Nori")) -> Seq("Pod0", "Pod1", "Pod2"),
+      (fp("Nori") -- ∞) -> Seq("Pod0")
+    )
+    TestUtils.awaitResult(testAssigner.setAndFreezeAssignment(target, proposal), Duration.Inf)
+    val (clerk, _): (ClerkHarness, _) =
+      createClerk(target, Some(LOCATION_CONFIG_MAP_DEV_AWS_US_WEST_2))
+    TestUtils.awaitResult(clerk.ready, Duration.Inf)
+
+    val expectedResourcesByKey: Map[SliceKey, Set[ResourceAddress]] = Map(
+      SliceKey.MIN -> Set("Pod0", "Pod1"),
+      fp("Dori") -> Set("Pod0", "Pod1"),
+      fp("Fili") -> Set("Pod0", "Pod1", "Pod2"),
+      fp("Kili") -> Set("Pod0", "Pod1", "Pod2"),
+      fp("Nori") -> Set("Pod0"),
+      fp("Ori") -> Set("Pod0")
+    )
+    for (entry: (SliceKey, Set[ResourceAddress]) <- expectedResourcesByKey) {
+      val (key, expected): (SliceKey, Set[ResourceAddress]) = entry
+      val stubs: Seq[ResourceAddress] = clerk.getAllStubsForKey(key)
+      assert(stubs.toSet == expected)
+      assert(stubs.size == expected.size)
+    }
+    // Three replicas have six orders. A uniform shuffle gives the same order on all 20 calls with
+    // probability (1/6)^19, which is below 1e-14.
+    val replicatedKey: SliceKey = fp("Kili")
+    val orders: Set[Seq[ResourceAddress]] = (1 to 20).map { _: Int =>
+      clerk.getAllStubsForKey(replicatedKey)
+    }.toSet
+    assert(orders.size > 1)
+    val previousStubs: Seq[ResourceAddress] = clerk.getAllStubsForKey(SliceKey.MIN)
+
+    val updatedProposal = createProposal(("" -- ∞) -> Seq("Pod1", "Pod2"))
+    val updatedAssignment: Assignment = TestUtils.awaitResult(
+      testAssigner.setAndFreezeAssignment(target, updatedProposal),
+      Duration.Inf
+    )
+    AssertionWaiter("Clerk receives the updated assignment").await {
+      assert(clerk.getLatestGenerationOpt.contains(updatedAssignment.generation))
+    }
+    for (key: SliceKey <- expectedResourcesByKey.keys) {
+      val stubs: Seq[ResourceAddress] = clerk.getAllStubsForKey(key)
+      assert(stubs.toSet == Set(ResourceAddress(new URI("Pod1")), ResourceAddress(new URI("Pod2"))))
+      assert(stubs.size == 2)
+    }
+    assert(previousStubs.toSet == expectedResourcesByKey(SliceKey.MIN))
   }
 
   test("Randomly and uniformly get resources from multiple Slice replicas") {

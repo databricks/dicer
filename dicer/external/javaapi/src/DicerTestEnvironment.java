@@ -31,7 +31,7 @@ import scala.compat.java8.OptionConverters;
  *   @BeforeAll
  *   static void beforeAll() {
  *     // Required for Slicelet and Clerk creation.
- *     CurrentProject.initializeProject(Project.TestProject());
+ *     CurrentProject.initializeProject("test");
  *   }
  *
  *   // Environment should be stopped after all tests are done.

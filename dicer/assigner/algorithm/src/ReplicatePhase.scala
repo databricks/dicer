@@ -10,6 +10,15 @@ import com.databricks.dicer.assigner.algorithm.Algorithm.Config
  * per-replica load.
  */
 private[assigner] object ReplicatePhase {
+
+  /**
+   * Adds replicas to hot Slices of `assignment`. For each Slice whose raw load per replica is above
+   * `config.desiredLoadRange.replicateThreshold`, sets the replica count to the smallest value that
+   * brings the load per replica to at most that threshold, but never above the resource-adjusted
+   * maximum replicas. Other Slices are unchanged.
+   *
+   * PRECONDITION: The replica counts of `assignment` are not locked.
+   */
   def replicate(config: Config, assignment: MutableAssignment): Unit = {
     val remainingCandidateSlices =
       mutable.PriorityQueue

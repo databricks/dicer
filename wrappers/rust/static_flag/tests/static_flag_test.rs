@@ -250,7 +250,7 @@ fn configured_values_are_read_for_every_supported_type() {
         assert_eq!(*DICER_WATCH_SERVER_TIMEOUT_SECONDS.get(), 300);
         assert_eq!(*DICER_ENABLE_RATE_LIMITING_OVERRIDE.get(), Some(false));
         assert_eq!(*DICER_WATCH_RPC_TIMEOUT_MILLIS.get(), Some(1500));
-        assert_eq!(CLIENT_BRANCH_NAME.get(), "release-2026-10-29");
+        assert_eq!(CLIENT_BRANCH_NAME.get(), "test-branch-name");
     }
 }
 

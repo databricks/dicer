@@ -23,7 +23,7 @@ rust_library(
         "src/slicelet_impl.rs",
         "src/slicelet_internal.rs",
         "src/slicelet_key_cardinality_estimator.rs",
-        "src/slicelet_load_accumulator.rs",
+        "src/slicelet_metrics_accumulator.rs",
         "src/watch_address.rs",
         "src/watch_address_helper.rs",
         "src/watch_stub_manager.rs",
@@ -113,8 +113,8 @@ rust_test(
 )
 
 rust_test(
-    name = "slicelet_load_accumulator_test",
-    srcs = ["tests/slicelet_load_accumulator_test.rs"],
+    name = "slicelet_metrics_accumulator_test",
+    srcs = ["tests/slicelet_metrics_accumulator_test.rs"],
     crate_features = ["test"],
     deps = [
         ":client_lib",
@@ -134,8 +134,8 @@ rust_test(
 )
 
 rust_binary(
-    name = "slicelet_load_accumulator_benchmark",
-    srcs = ["tests/slicelet_load_accumulator_benchmark.rs"],
+    name = "slicelet_metrics_accumulator_benchmark",
+    srcs = ["tests/slicelet_metrics_accumulator_benchmark.rs"],
     testonly = True,
     deps = [
         ":client_lib",

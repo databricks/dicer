@@ -246,8 +246,8 @@ object PreferredAssignerTestUtils {
         squid,
         SliceletState.Running,
         "localhostNamespace",
-        attributedLoads = Vector.empty,
-        unattributedLoadOpt = None,
+        attributedMetrics = Vector.empty,
+        unattributedMetricsOpt = None,
         keyCardinalityEstimateOpt = None
       ),
       supportsSerializedAssignment = true,

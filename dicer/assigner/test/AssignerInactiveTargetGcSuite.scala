@@ -164,8 +164,8 @@ class AssignerInactiveTargetGcSuite extends DatabricksTest with TestName {
         createTestSquid("pod0"),
         SliceletState.Running,
         "localhostNamespace",
-        attributedLoads = Vector.empty,
-        unattributedLoadOpt = None,
+        attributedMetrics = Vector.empty,
+        unattributedMetricsOpt = None,
         keyCardinalityEstimateOpt = None
       ),
       supportsSerializedAssignment = true,

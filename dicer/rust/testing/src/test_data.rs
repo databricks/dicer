@@ -140,7 +140,7 @@ pub static TRANSFER_TEST_DATA: LazyLock<TransferTestDataP> = LazyLock::new(|| {
     )
 });
 
-/// Test data for SliceLoad suites.
+/// Test data for SliceMetrics suites.
 pub static SLICE_LOAD_TEST_DATA: LazyLock<SliceLoadTestDataP> = LazyLock::new(|| {
     parse_test_data::<buffa_test_data::SliceLoadTestDataP, _>(
         "dicer/common/test/data/slice_load_test_data.textproto",
@@ -154,7 +154,7 @@ pub static SLICELET_DATA_TEST_DATA: LazyLock<SliceletDataTestDataP> = LazyLock::
     )
 });
 
-/// Test data for SliceletLoadAccumulator suites.
+/// Test data for SliceletMetricsAccumulator suites.
 pub static SLICELET_LOAD_ACCUMULATOR_TEST_DATA: LazyLock<SliceletLoadAccumulatorTestDataP> =
     LazyLock::new(|| {
         parse_test_data::<buffa_test_data::SliceletLoadAccumulatorTestDataP, _>(
@@ -163,8 +163,8 @@ pub static SLICELET_LOAD_ACCUMULATOR_TEST_DATA: LazyLock<SliceletLoadAccumulator
     });
 
 /// Test data for per-Slice load-distribution reporting. Separated from
-/// SLICELET_LOAD_ACCUMULATOR_TEST_DATA because Scala SliceletLoadAccumulator doesn't support load
-/// distribution reporting yet, so we can run them only against Rust SliceletLoadAccumulator.
+/// SLICELET_LOAD_ACCUMULATOR_TEST_DATA because Scala SliceletMetricsAccumulator doesn't support load
+/// distribution reporting yet, so we can run them only against Rust SliceletMetricsAccumulator.
 pub static SLICELET_LOAD_ACCUMULATOR_DISTRIBUTION_TEST_DATA: LazyLock<
     SliceletLoadAccumulatorTestDataP,
 > = LazyLock::new(|| {

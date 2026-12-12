@@ -310,8 +310,8 @@ scala_library(
     srcs = [
         "src/SliceletImpl.scala",
         "src/SliceletKeyCardinalityEstimator.scala",
-        "src/SliceletLoadAccumulator.scala",
         "src/SliceletMetrics.scala",
+        "src/SliceletMetricsAccumulator.scala",
     ],
     deps = [
         ":config",
@@ -860,8 +860,8 @@ scala_test(
 )
 
 scala_test(
-    name = "slicelet_load_accumulator_test",
-    srcs = ["test/SliceletLoadAccumulatorSuite.scala"],
+    name = "slicelet_metrics_accumulator_test",
+    srcs = ["test/SliceletMetricsAccumulatorSuite.scala"],
     data = ["//dicer/common/test/data"],
     timeout = "short",
     deps = [

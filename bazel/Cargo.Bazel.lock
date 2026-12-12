@@ -1,5 +1,5 @@
 {
-  "checksum": "41c5f56cb286f475d273b464d280e976251c0f281403601285522a5552fc3ef0",
+  "checksum": "de65db1f048771f707b85f5b545442acc5e5a6bfbdab0629574f8946049a4288",
   "crates": {
     "adler2 2.0.1": {
       "name": "adler2",
@@ -4606,7 +4606,20 @@
           "common": [
             "std"
           ],
-          "selects": {}
+          "selects": {
+            "aarch64-apple-darwin": [
+              "default"
+            ],
+            "aarch64-unknown-linux-gnu": [
+              "default"
+            ],
+            "x86_64-unknown-linux-gnu": [
+              "default"
+            ],
+            "x86_64-unknown-nixos-gnu": [
+              "default"
+            ]
+          }
         },
         "deps": {
           "common": [],
@@ -14466,6 +14479,58 @@
       ],
       "license_file": "LICENSE-APACHE"
     },
+    "signal-hook-registry 1.4.8": {
+      "name": "signal-hook-registry",
+      "version": "1.4.8",
+      "package_url": "https://github.com/vorner/signal-hook",
+      "repository": {
+        "Http": {
+          "url": "https://static.crates.io/crates/signal-hook-registry/1.4.8/download",
+          "sha256": "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "signal_hook_registry",
+            "crate_root": "src/lib.rs",
+            "srcs": {
+              "allow_empty": true,
+              "include": [
+                "**/*.rs"
+              ]
+            }
+          }
+        }
+      ],
+      "library_target_name": "signal_hook_registry",
+      "common_attrs": {
+        "compile_data_glob": [
+          "**"
+        ],
+        "deps": {
+          "common": [
+            {
+              "id": "errno 0.3.13",
+              "target": "errno"
+            },
+            {
+              "id": "libc 0.2.189",
+              "target": "libc"
+            }
+          ],
+          "selects": {}
+        },
+        "edition": "2015",
+        "version": "1.4.8"
+      },
+      "license": "MIT OR Apache-2.0",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "license_file": "LICENSE-APACHE"
+    },
     "simd-adler32 0.3.10": {
       "name": "simd-adler32",
       "version": "0.3.10",
@@ -15788,6 +15853,8 @@
             "net",
             "rt",
             "rt-multi-thread",
+            "signal",
+            "signal-hook-registry",
             "socket2",
             "sync",
             "test-util",
@@ -15822,6 +15889,10 @@
                 "target": "libc"
               },
               {
+                "id": "signal-hook-registry 1.4.8",
+                "target": "signal_hook_registry"
+              },
+              {
                 "id": "socket2 0.6.3",
                 "target": "socket2"
               }
@@ -15830,6 +15901,10 @@
               {
                 "id": "libc 0.2.189",
                 "target": "libc"
+              },
+              {
+                "id": "signal-hook-registry 1.4.8",
+                "target": "signal_hook_registry"
               },
               {
                 "id": "socket2 0.6.3",
@@ -15858,6 +15933,10 @@
                 "target": "libc"
               },
               {
+                "id": "signal-hook-registry 1.4.8",
+                "target": "signal_hook_registry"
+              },
+              {
                 "id": "socket2 0.6.3",
                 "target": "socket2"
               }
@@ -15866,6 +15945,10 @@
               {
                 "id": "libc 0.2.189",
                 "target": "libc"
+              },
+              {
+                "id": "signal-hook-registry 1.4.8",
+                "target": "signal_hook_registry"
               },
               {
                 "id": "socket2 0.6.3",

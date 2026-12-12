@@ -1,0 +1,23 @@
+load("//bazel/rules/rust:rules_rust.bzl", "rust_binary")
+
+rust_binary(
+    name = "demo_server",
+    srcs = ["src/main.rs"],
+    proc_macro_deps = ["@crates//:async-trait"],
+    deps = [
+        "//caching/rust/util:util_lib",
+        "//dicer/demo/proto:demo_proto_prost_lib",
+        "//dicer/demo/src/rust/common",
+        "//dicer/rust/external:external_lib",
+        "//wrappers/rust/draining",
+        "//wrappers/rust/server",
+        "//wrappers/rust/tls",
+        "@crates//:anyhow",
+        "@crates//:futures",
+        "@crates//:moka",
+        "@crates//:rangemap",
+        "@crates//:tokio",
+        "@crates//:tonic",
+        "@crates//:tracing-subscriber",
+    ],
+)

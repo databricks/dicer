@@ -79,7 +79,7 @@ import com.databricks.dicer.common.{
   SliceletState
 }
 import com.databricks.dicer.common.testing.{
-  AppIdentifierTestUtils,
+  DicerAppIdentifierTestUtils,
   InternalDicerTestEnvironment,
   TestAssigner,
   SliceTestUtils
@@ -110,6 +110,7 @@ import com.databricks.testing.DatabricksTest
  */
 abstract class SliceletSuiteBase extends DatabricksTest with TestName {
 
+  /** Language-neutral Slicelet test data shared with the Rust tests, such as debug-name cases. */
   private val TEST_DATA: SliceletTestDataP =
     loadTestData[SliceletTestDataP]("dicer/common/test/data/slicelet_test_data.textproto")
 
@@ -333,10 +334,9 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
   protected def readPrometheusMetric(metricName: String, labels: Vector[(String, String)]): Double
 
   /**
-   * Returns the latest assignment generation number for the given target and assigner service
-   * info.
+   * Returns the latest assignment generation number for [[expectedSliceletTargetIdentifier]] and
+   * the given assigner service info.
    *
-   * @param targetIdentifier The target who the assignment was generated for.
    * @param assignerServiceInfo The service info of the Assigner that generated the assignment.
    */
   private def getLatestGenerationNumber(assignerServiceInfo: AssignerServiceInfo): Double = {
@@ -350,10 +350,9 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
   }
 
   /**
-   * Returns the latest assignment store incarnation for the given target and assigner service
-   * info.
+   * Returns the latest assignment store incarnation for [[expectedSliceletTargetIdentifier]] and
+   * the given assigner service info.
    *
-   * @param targetIdentifier The target whose assignment metrics should be read.
    * @param assignerServiceInfo The service info of the Assigner that generated the assignment.
    */
   private def getLatestIncarnationNumber(assignerServiceInfo: AssignerServiceInfo): Double = {
@@ -1530,17 +1529,17 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
 
       // Verify that the SliceletData includes load attributed to the two Slices assigned to the
       // Slicelet.
-      assert(sliceletData.attributedLoads.size == 2)
-      val attributed1: SliceletData.SliceLoad = sliceletData.attributedLoads.head
-      val attributed2: SliceletData.SliceLoad = sliceletData.attributedLoads.last
+      assert(sliceletData.attributedMetrics.size == 2)
+      val attributed1: SliceletData.SliceMetrics = sliceletData.attributedMetrics.head
+      val attributed2: SliceletData.SliceMetrics = sliceletData.attributedMetrics.last
       assert(attributed1.primaryRateLoad > 0)
       assert(attributed1.slice == ("" -- "Kili"))
       assert(attributed2.primaryRateLoad > 0)
       assert(attributed2.slice == ("Nori" -- ∞))
 
       // Verify that the SliceletData includes unattributed load.
-      assert(sliceletData.unattributedLoadOpt.isDefined)
-      assert(sliceletData.unattributedLoadOpt.get.primaryRateLoad > 0)
+      assert(sliceletData.unattributedMetricsOpt.isDefined)
+      assert(sliceletData.unattributedMetricsOpt.get.primaryRateLoad > 0)
     }
     slicelet.stop()
   }
@@ -1604,10 +1603,10 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
 
       // Verify: the SliceletData includes load attributed to the three Slices assigned to the
       // Slicelet.
-      assert(sliceletData.attributedLoads.size == 3)
-      val attributedMinToFili: SliceletData.SliceLoad = sliceletData.attributedLoads.head
-      val attributedFiliToKili: SliceletData.SliceLoad = sliceletData.attributedLoads(1)
-      val attributedNoriToInf: SliceletData.SliceLoad = sliceletData.attributedLoads.last
+      assert(sliceletData.attributedMetrics.size == 3)
+      val attributedMinToFili: SliceletData.SliceMetrics = sliceletData.attributedMetrics.head
+      val attributedFiliToKili: SliceletData.SliceMetrics = sliceletData.attributedMetrics(1)
+      val attributedNoriToInf: SliceletData.SliceMetrics = sliceletData.attributedMetrics.last
 
       // Verify: Load values and number of replicas in the watch reqeust is as expected.
 
@@ -1660,9 +1659,9 @@ abstract class SliceletSuiteBase extends DatabricksTest with TestName {
       }
 
       val totalAttributedLoad: Double =
-        sliceletData.attributedLoads.map((_: SliceletData.SliceLoad).primaryRateLoad).sum
+        sliceletData.attributedMetrics.map((_: SliceletData.SliceMetrics).primaryRateLoad).sum
       assert(totalAttributedLoad == 0.0)
-      assert(sliceletData.unattributedLoadOpt.get.primaryRateLoad == 0.0)
+      assert(sliceletData.unattributedMetricsOpt.get.primaryRateLoad == 0.0)
     }
 
     slicelet.stop()
@@ -2519,7 +2518,10 @@ object SliceletSuiteBase {
     assignerServiceInfoOpt = Some(SliceletSuite.TEST_ASSIGNER_SERVICE_INFO)
   )
 
+  /** Readiness status that tests set. All suite variants in the process share it. */
   private val readinessStatus: WatchValueCell[ProbeStatus] = new WatchValueCell[ProbeStatus]
+
+  /** Readiness source of [[testEnv]]. Reports [[readinessStatus]], or OK if it was never set. */
   private val readinessSource: ProbeStatusSource = new ProbeStatusSource {
     override def getStatus: ProbeStatus =
       readinessStatus.getLatestValueOpt.getOrElse(ProbeStatuses.ok("dicer-test"))
@@ -2548,11 +2550,11 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
   final override protected def configureAppIdentifierForTest(
       name: String,
       instanceId: String): Unit = {
-    AppIdentifierTestUtils.configureForTest(name, instanceId)
+    DicerAppIdentifierTestUtils.configureForTest(name, instanceId)
   }
 
   final override protected def clearAppIdentifierForTest(): Unit = {
-    AppIdentifierTestUtils.clearForTest()
+    DicerAppIdentifierTestUtils.clearForTest()
   }
 
   override def beforeEach(): Unit = {
@@ -2729,9 +2731,9 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
   test("Slicelet sends heartbeats without load when reading the load fails") {
     // Test plan: Verify that when reading the load fails, the Slicelet still sends heartbeats,
     // without load, and fires a DEGRADED alert. Verify this by starting a Slicelet whose clock is
-    // 1 hour before SliceLoad.MAX_WINDOW_EPOCH_SECONDS and waiting for a heartbeat with load. Then
-    // move the clock past the limit, which makes reading the load fail, and wait for a heartbeat
-    // with no load and for the alert.
+    // 1 hour before SliceMetrics.MAX_WINDOW_EPOCH_SECONDS and waiting for a heartbeat with load.
+    // Then move the clock past the limit, which makes reading the load fail, and wait for a
+    // heartbeat with no load and for the alert.
 
     // Note: this test is Scala-only because the Rust Slicelet always uses the system clock.
     val initialProposal = createProposal(("" -- ∞) -> Seq("other_pod"))
@@ -2743,7 +2745,7 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
       FakeSequentialExecutionContext.create("fake-clock-slicelet")
     val fakeClock: FakeTypedClock = sliceletSec.getClock
     val secondsToLimit: Long =
-      SliceletData.SliceLoad.MAX_WINDOW_EPOCH_SECONDS - fakeClock.instant().getEpochSecond
+      SliceletData.SliceMetrics.MAX_WINDOW_EPOCH_SECONDS - fakeClock.instant().getEpochSecond
     fakeClock.advanceBy((secondsToLimit - 1.hour.toSeconds).seconds)
 
     val conf: SliceletConf = createSliceletConf(
@@ -2787,8 +2789,8 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
     }
     AssertionWaiter("Wait for a heartbeat with load").await {
       val sliceletData: SliceletData = getLatestSliceletData
-      assert(sliceletData.attributedLoads.nonEmpty)
-      assert(sliceletData.unattributedLoadOpt.isDefined)
+      assert(sliceletData.attributedMetrics.nonEmpty)
+      assert(sliceletData.unattributedMetricsOpt.isDefined)
     }
 
     val alertCountTracker: MetricUtils.ChangeTracker[Int] = MetricUtils.ChangeTracker { () =>
@@ -2801,8 +2803,8 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
     fakeClock.advanceBy(2.hours)
     AssertionWaiter("Wait for a heartbeat without load and the alert").await {
       val sliceletData: SliceletData = getLatestSliceletData
-      assert(sliceletData.attributedLoads.isEmpty)
-      assert(sliceletData.unattributedLoadOpt.isEmpty)
+      assert(sliceletData.attributedMetrics.isEmpty)
+      assert(sliceletData.unattributedMetricsOpt.isEmpty)
       assert(alertCountTracker.totalChange() >= 1)
     }
 
@@ -3110,9 +3112,9 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
     val attributedLoad: Double =
       TestClientUtils.getAttributedLoadMetric(expectedSliceletTargetIdentifier)
     assert(attributedLoad == 0)
-    val unattributedLoad: Double =
+    val unattributedMetrics: Double =
       TestClientUtils.getUnattributedLoadMetric(expectedSliceletTargetIdentifier)
-    assert(unattributedLoad == testKeys.size)
+    assert(unattributedMetrics == testKeys.size)
 
     assertThrow[IllegalStateException]("Slicelet must be started before accessing squid") {
       slicelet.resourceAddress
@@ -3139,7 +3141,7 @@ abstract class ScalaSliceletSuite extends SliceletSuiteBase {
     )
     assert(
       TestClientUtils
-        .getUnattributedLoadMetric(expectedSliceletTargetIdentifier) == unattributedLoad
+        .getUnattributedLoadMetric(expectedSliceletTargetIdentifier) == unattributedMetrics
     )
 
     // `resourceAddress` should no longer throw.

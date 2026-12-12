@@ -15,7 +15,7 @@ import com.databricks.caching.util.{
   Severity,
   TypedClock
 }
-import com.databricks.dicer.client.SliceletLoadAccumulator.{
+import com.databricks.dicer.client.SliceletMetricsAccumulator.{
   EWMA_HALF_LIFE_SECONDS,
   SliceAccumulator,
   TOP_KEYS_ERROR,
@@ -57,6 +57,7 @@ import com.databricks.dicer.common.SliceMapHelper.SLICE_ASSIGNMENT_ACCESSOR
  *    unassigned. We instead rely on the Dicer Assigner waiting until it has stable load information
  *    before reassigning Slices.
  *
+ * @param clock Clock used to timestamp load increments and reads.
  * @param cdfPointBudget Maximum number of CDF points reported across all assigned Slices per load
  *                       report. The budget is split proportionally to primary EWMA load: Slices
  *                       with more load get more points. The higher load a Slice has, the higher
@@ -64,7 +65,7 @@ import com.databricks.dicer.common.SliceMapHelper.SLICE_ASSIGNMENT_ACCESSOR
  *                       more useful for the Assigner to make split and load balancing decisions. A
  *                       zero budget disables per-Slice load-distribution recording and reporting.
  *                       Must be non-negative.
- * @param maxKeyLengthBytes The maximum length of SliceKeys that the SliceletLoadAccumulator will
+ * @param maxKeyLengthBytes The maximum length of SliceKeys that the SliceletMetricsAccumulator will
  *                          include in the load report. SliceKeys longer than this are dropped from
  *                          the top keys and load distribution, but still count toward total load.
  *                          Must be positive.
@@ -73,14 +74,14 @@ import com.databricks.dicer.common.SliceMapHelper.SLICE_ASSIGNMENT_ACCESSOR
  * @throws IllegalArgumentException if `maxKeyLengthBytes` is not positive.
  */
 @ThreadSafe
-private[dicer] class SliceletLoadAccumulator @throws[IllegalArgumentException]()(
+private[dicer] class SliceletMetricsAccumulator @throws[IllegalArgumentException]()(
     clock: TypedClock,
     target: Target,
     metrics: SliceletMetrics,
     cdfPointBudget: Int,
     maxKeyLengthBytes: Int) {
 
-  import SliceletLoadAccumulator.AssignmentAccumulator
+  import SliceletMetricsAccumulator.AssignmentAccumulator
 
   // Rust enforces this with the unsigned `usize` type.
   require(cdfPointBudget >= 0, "cdf_point_budget must be non-negative")
@@ -187,8 +188,8 @@ private[dicer] class SliceletLoadAccumulator @throws[IllegalArgumentException]()
    * Returns a snapshot of all load attributed to assigned Slices and all unattributed load for the
    * current Slicelet.
    */
-  @throws[IllegalArgumentException]("if the clock is after SliceLoad.MAX_WINDOW_EPOCH_SECONDS")
-  def readLoad(): (Vector[SliceletData.SliceLoad], SliceletData.SliceLoad) = {
+  @throws[IllegalArgumentException]("if the clock is after SliceMetrics.MAX_WINDOW_EPOCH_SECONDS")
+  def readSliceMetrics(): (Vector[SliceletData.SliceMetrics], SliceletData.SliceMetrics) = {
     val now: Instant = clock.instant()
 
     // Access the accumulator SliceMap for the current assignment.
@@ -223,9 +224,9 @@ private[dicer] class SliceletLoadAccumulator @throws[IllegalArgumentException]()
         leftLoad > rightLoad
     }
 
-    // Now calculate the attributed SliceLoads from the measurements.
+    // Calculate the attributed SliceMetrics from the measurements.
     var remainingBudget: Int = cdfPointBudget
-    val unorderedAttributedLoads: Seq[SliceletData.SliceLoad] = sortedMeasurements.map {
+    val unorderedAttributedMetrics: Seq[SliceletData.SliceMetrics] = sortedMeasurements.map {
       measurement: (Double, SliceAccumulator) =>
         val (primaryRateLoad, sliceAccumulator): (Double, SliceAccumulator) = measurement
         // Split the total available load distribution budget across the assigned Slices,
@@ -247,36 +248,38 @@ private[dicer] class SliceletLoadAccumulator @throws[IllegalArgumentException]()
           roundedDownBudget
         }
         remainingBudget -= sliceCdfBudget
-        sliceAccumulator.toSliceletDataSliceLoad(now, sliceCdfBudget)
+        sliceAccumulator.toSliceMetrics(now, sliceCdfBudget)
     }
 
     // Restore Slice order for the report, just for the purpose of easier debugging.
-    val attributedLoads: Vector[SliceletData.SliceLoad] = unorderedAttributedLoads.sortWith {
-      (left: SliceletData.SliceLoad, right: SliceletData.SliceLoad) =>
+    val attributedMetrics: Vector[SliceletData.SliceMetrics] = unorderedAttributedMetrics.sortWith {
+      (left: SliceletData.SliceMetrics, right: SliceletData.SliceMetrics) =>
         left.slice.lowInclusive.compare(right.slice.lowInclusive) < 0
     }.toVector
 
     // Take a snapshot of the unattributed load. Unattributed load tracks no load distribution, so
     // the CDF-point budget is not used.
-    val unattributedLoad: SliceletData.SliceLoad =
-      unattributedAccumulator.toSliceletDataSliceLoad(now, cdfPointBudget = 0)
+    val unattributedMetrics: SliceletData.SliceMetrics =
+      unattributedAccumulator.toSliceMetrics(now, cdfPointBudget = 0)
 
     // Calculate threshold and filter out keys that do not meet the threshold.
-    val totalLoad: Double = unattributedLoad.primaryRateLoad + totalAttributedLoad
+    val totalLoad: Double = unattributedMetrics.primaryRateLoad + totalAttributedLoad
     val threshold: Double = totalLoad * TOP_KEYS_MINIMUM_LOAD_FRACTION
     // Filter to only keep the top keys that are above the threshold.
-    def filterKeysAboveThreshold(sliceLoad: SliceletData.SliceLoad): SliceletData.SliceLoad = {
-      val newTopKeys = sliceLoad.topKeys.filter { keyLoad: KeyLoad =>
+    def filterKeysAboveThreshold(
+        sliceMetrics: SliceletData.SliceMetrics): SliceletData.SliceMetrics = {
+      val newTopKeys = sliceMetrics.topKeys.filter { keyLoad: KeyLoad =>
         keyLoad.underestimatedPrimaryRateLoad >= threshold
       }
-      sliceLoad.copy(topKeys = newTopKeys)
+      sliceMetrics.copy(topKeys = newTopKeys)
     }
-    (attributedLoads.map(filterKeysAboveThreshold), filterKeysAboveThreshold(unattributedLoad))
+    (attributedMetrics.map(filterKeysAboveThreshold), filterKeysAboveThreshold(unattributedMetrics))
   }
 
   /**
    * Creates a new [[SliceAccumulator]] for unattributed load, where [[EwmaCounter]] and
-   * [[LossyEwmaCounter]] have the default configuration parameters in [[SliceletLoadAccumulator]].
+   * [[LossyEwmaCounter]] have the default configuration parameters in
+   * [[SliceletMetricsAccumulator]].
    */
   private def createUnattributedAccumulator(): SliceAccumulator = {
     val startTime = clock.instant()
@@ -305,7 +308,7 @@ private[dicer] class SliceletLoadAccumulator @throws[IllegalArgumentException]()
   }
 }
 
-private[client] object SliceletLoadAccumulator {
+private[client] object SliceletMetricsAccumulator {
 
   // Configuration for the rate load measurements follows. All these parameters are somewhat
   // arbitrarily chosen.
@@ -380,8 +383,8 @@ private[client] object SliceletLoadAccumulator {
     iassert(numReplicas > 0, "Number of replicas must be positive.")
 
     /**
-     * Lock protecting mutable state. See the comment in [[SliceletLoadAccumulator]] for why we are
-     * using fine-grained locks.
+     * Lock protecting mutable state. See the comment in [[SliceletMetricsAccumulator]] for why we
+     * are using fine-grained locks.
      */
     private val lock = new ReentrantLock()
 
@@ -394,10 +397,10 @@ private[client] object SliceletLoadAccumulator {
     }
 
     /**
-     * Converts the currently accumulated load data into a [[SliceletData.SliceLoad]] object, with a
-     * load distribution of at most `cdfPointBudget` points.
+     * Converts the currently accumulated load data into a [[SliceletData.SliceMetrics]] object,
+     * with a load distribution of at most `cdfPointBudget` points.
      */
-    def toSliceletDataSliceLoad(now: Instant, cdfPointBudget: Int): SliceletData.SliceLoad =
+    def toSliceMetrics(now: Instant, cdfPointBudget: Int): SliceletData.SliceMetrics =
       withLock(lock) {
         val value: EwmaCounter.Value = primaryRateCounter.value(now)
         val topKeys: Seq[SliceletData.KeyLoad] = {
@@ -422,7 +425,7 @@ private[client] object SliceletLoadAccumulator {
             buildLoadDistribution(summary, cdfPointBudget)
         }
 
-        SliceletData.SliceLoad(
+        SliceletData.SliceMetrics(
           primaryRateLoad = value.weightedValue,
           value.windowLowInclusive,
           value.windowHighExclusive,

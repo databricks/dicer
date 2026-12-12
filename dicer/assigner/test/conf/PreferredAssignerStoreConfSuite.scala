@@ -72,18 +72,6 @@ class PreferredAssignerStoreConfSuite extends DatabricksTest {
     }
   }
 
-  test("Initialize PA store when PA mode is enabled") {
-    // Test plan: verify that when the preferred assigner mode is enabled and etcd endpoints are
-    // non-empty, an `EtcdPreferredAssignerStore` instance can be created successfully.
-    val confString: Map[String, Any] = generateConfigMap(
-      preferredAssignerEnabled = true,
-      preferredAssignerStoreIncarnation = STORE_INCARNATION,
-      etcdEndpoints = ETCD_ENDPOINTS
-    )
-    val assignerConf = new DicerAssignerConf(Configs.parseMap(confString))
-    Assigner.createPreferredAssignerStore(assignerConf)
-  }
-
   test("createPreferredAssignerDriver selects the driver by PA mode") {
     // Test plan: verify enabled PA mode creates an EtcdPreferredAssignerDriver and disabled PA mode
     // creates a DisabledPreferredAssignerDriver.

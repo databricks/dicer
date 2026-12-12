@@ -1,6 +1,5 @@
 package com.databricks.dicer.assigner
 
-import com.databricks.caching.util.TestUtils.assertThrow
 import com.databricks.caching.util.{
   AssertionWaiter,
   CachingErrorCode,
@@ -88,38 +87,6 @@ class EtcdPreferredAssignerStoreStateMachineSuite extends DatabricksTest {
       )
     )
     stateMachine
-  }
-
-  test("PreferredAssignerStore.Config must be within the valid range") {
-    // Test plan: Verify that the store configuration is within the valid range.
-    // 1. The minWatchRetryDelay must be non-negative.
-    assertThrow[IllegalArgumentException]("") {
-      EtcdPreferredAssignerStore.Config(
-        minWatchRetryDelay = Duration.Zero - 1.nanos,
-        maxWatchRetryDelay = 1.second
-      )
-    }
-
-    // 2. The maxWatchRetryDelay must be larger than the minWatchRetryDelay.
-    assertThrow[IllegalArgumentException]("") {
-      EtcdPreferredAssignerStore.Config(
-        minWatchRetryDelay = 1.second,
-        maxWatchRetryDelay = 1.second
-      )
-    }
-
-    // 3. The maxWatchRetryDelay must be less than 5 minutes.
-    assertThrow[IllegalArgumentException]("") {
-      EtcdPreferredAssignerStore.Config(
-        minWatchRetryDelay = 1.second,
-        maxWatchRetryDelay = 6.minutes
-      )
-    }
-
-    // 4. A valid config.
-    val validConfig = EtcdPreferredAssignerStore.Config(5.second, 2.minutes)
-    assert(validConfig.minWatchRetryDelay == 5.second)
-    assert(validConfig.maxWatchRetryDelay == 2.minutes)
   }
 
   test("Requests an etcd watch when first advanced") {

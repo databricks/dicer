@@ -38,7 +38,7 @@ use dicer_rust_common::{
     ClientType,
     DicerAppIdentifier,
     Generation,
-    SliceLoad,
+    SliceMetrics,
     SliceletAssignmentCellValue,
     SliceletData,
     SubscriberData,
@@ -72,7 +72,7 @@ use crate::{
     SliceLookupConfig,
     SliceLookupConfigBuilder,
     SliceletAssignmentServer,
-    SliceletLoadAccumulator,
+    SliceletMetricsAccumulator,
     SubscriberDataSource,
     WatchAddress,
     DEFAULT_WATCH_RPC_TIMEOUT,
@@ -232,7 +232,7 @@ struct SliceletInner {
     slicelet_uuid: Uuid,
 
     /// Accumulates load observed by this Slicelet.
-    load_accumulator: Arc<SliceletLoadAccumulator>,
+    load_accumulator: Arc<SliceletMetricsAccumulator>,
 
     /// Holds an estimate of the cardinality of recently-seen keys for telemetry.
     key_cardinality_estimator: Arc<SliceletKeyCardinalityEstimator>,
@@ -250,6 +250,7 @@ struct SliceletInner {
     /// The port on which the Slicelet's watch server listens.
     slicelet_rpc_port: u16,
 
+    /// Logger prefixed with the Slicelet's subscriber debug name.
     logger: PrefixLogger,
 }
 
@@ -552,7 +553,7 @@ impl SliceletInner {
 /// Provides the subscriber data to be included in the watch requests for Slicelets.
 struct SliceletSubscriberDataSource {
     state: Arc<Mutex<SliceletState>>,
-    load_accumulator: Arc<SliceletLoadAccumulator>,
+    load_accumulator: Arc<SliceletMetricsAccumulator>,
     key_cardinality_estimator: Arc<SliceletKeyCardinalityEstimator>,
     readiness_provider: ReadinessProvider,
     slicelet_kubernetes_namespace: String,
@@ -582,27 +583,29 @@ impl SubscriberDataSource for SliceletSubscriberDataSource {
             StateEnum::Terminating => StateP::Terminating,
         };
 
-        let (attributed_loads, unattributed_load_opt): (Vec<SliceLoad>, Option<SliceLoad>) =
-            match self.load_accumulator.read_load() {
-                Ok((attributed_loads, unattributed_load)) => {
-                    (attributed_loads, Some(unattributed_load))
-                }
-                Err(e) => {
-                    // Report the error to the metric which will trigger an alert. Failing to report
-                    // the load may cause Dicer to make suboptimal load balancing decisions. It
-                    // needs root cause investigation but it's not a critical error that should
-                    // cause the entire Slicelet to crash.
-                    prefix_degraded_alert!(
-                        self.logger,
-                        caching_error_code::RUST_SLICELET_LOAD_ACCUMULATOR_UNEXPECTED_ERROR,
-                        log_every_n_sec = 30,
-                        "Failed to read load: {}",
-                        e
-                    );
-                    // Return empty loads on error.
-                    (Vec::new(), None)
-                }
-            };
+        let (attributed_metrics, unattributed_metrics_opt): (
+            Vec<SliceMetrics>,
+            Option<SliceMetrics>,
+        ) = match self.load_accumulator.read_slice_metrics() {
+            Ok((attributed_metrics, unattributed_metrics)) => {
+                (attributed_metrics, Some(unattributed_metrics))
+            }
+            Err(e) => {
+                // Report the error to the metric which will trigger an alert. Failing to report
+                // the load may cause Dicer to make suboptimal load balancing decisions. It
+                // needs root cause investigation but it's not a critical error that should
+                // cause the entire Slicelet to crash.
+                prefix_degraded_alert!(
+                    self.logger,
+                    caching_error_code::RUST_SLICELET_LOAD_ACCUMULATOR_UNEXPECTED_ERROR,
+                    log_every_n_sec = 30,
+                    "Failed to read load: {}",
+                    e
+                );
+                // Return empty loads on error.
+                (Vec::new(), None)
+            }
+        };
 
         let slicelet_state_metric_labels = SliceletStateLabels::new(&self.target, state_enum_proto);
         DICER_SLICELET_CURRENT_STATE_TOTAL
@@ -613,8 +616,8 @@ impl SubscriberDataSource for SliceletSubscriberDataSource {
             squid,
             state_enum_proto,
             self.slicelet_kubernetes_namespace.clone(),
-            attributed_loads,
-            unattributed_load_opt,
+            attributed_metrics,
+            unattributed_metrics_opt,
             Some(self.key_cardinality_estimator.recent()),
         )))
     }
@@ -769,6 +772,7 @@ fn assignment_update_signals(
 
 /// Contains all the mutable state of the [`Slicelet`].
 struct SliceletState {
+    /// The current lifecycle state of the Slicelet.
     state_enum: StateEnum,
 
     /// The SQUID of the current server.
@@ -1007,8 +1011,8 @@ impl SliceletBuilderImpl {
         } else {
             0
         };
-        let load_accumulator: Arc<SliceletLoadAccumulator> =
-            Arc::new(SliceletLoadAccumulator::new(
+        let load_accumulator: Arc<SliceletMetricsAccumulator> =
+            Arc::new(SliceletMetricsAccumulator::new(
                 system_clock(),
                 fully_qualified_target_if_needed.clone(),
                 load_distribution_cdf_point_budget,
@@ -1146,6 +1150,9 @@ impl SliceletBuilderImpl {
 
 /// Test-only extensions for configuring [`SliceletBuilderImpl`].
 impl SliceletBuilderImpl {
+    /// Overrides the Assigner host and port that otherwise come from the
+    /// `databricks.dicer.assigner.host` and `databricks.dicer.assigner.rpc.port` static flags.
+    /// Only tests should call this. See `SliceletBuilderForTest::with_test_assigner`.
     pub fn with_test_assigner(mut self, host: String, port: u16) -> Self {
         self.assigner_host = host;
         self.assigner_port = port;
@@ -1158,6 +1165,9 @@ impl SliceletBuilderImpl {
         self
     }
 
+    /// Overrides the watch settings that otherwise come from the
+    /// `databricks.dicer.client.watchFromDataPlane` and `databricks.dicer.slicelet.rpc.port` static
+    /// flags. Only tests should call this. See `SliceletBuilderForTest::with_test_watch_config`.
     pub fn with_test_watch_config(mut self, from_data_plane: bool, rpc_port: u16) -> Self {
         self.watch_from_data_plane = from_data_plane;
         self.slicelet_rpc_port = rpc_port;
@@ -1176,6 +1186,8 @@ impl SliceletBuilderImpl {
         self
     }
 
+    /// Allows the build to succeed even if a Slicelet already exists in this process. By default
+    /// only one Slicelet may exist per process. Only tests should call this.
     pub fn allow_multiple_instances(mut self) -> Self {
         self.allow_multiple_instances = true;
         self

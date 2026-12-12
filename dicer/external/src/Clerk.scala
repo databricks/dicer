@@ -2,6 +2,7 @@ package com.databricks.dicer.external
 
 import javax.annotation.concurrent.ThreadSafe
 
+import scala.collection.immutable
 import scala.concurrent.Future
 
 import com.databricks.dicer.client.{ClerkImpl, WatchAddress}
@@ -34,6 +35,16 @@ final class Clerk[Stub <: AnyRef] private[dicer] (private[dicer] val impl: Clerk
    * assignment by checking the value of the [[ready()]] future.
    */
   def getStubForKey(key: SliceKey): Option[Stub] = impl.getStubForKey(key)
+
+  /**
+   * Returns a stub for every resource assigned to `key`, including all replicas. The order is
+   * unspecified. Returns an empty sequence if the Clerk has no assignment yet.
+   *
+   * The result reflects the current assignment known to the Clerk.
+   *
+   * If the stub factory throws, this method propagates the exception. It returns no partial result.
+   */
+  def getAllStubsForKey(key: SliceKey): immutable.Seq[Stub] = impl.getAllStubsForKey(key)
 
   /**
    * A future that succeeds when this Clerk has received an initial resource mapping and is ready to

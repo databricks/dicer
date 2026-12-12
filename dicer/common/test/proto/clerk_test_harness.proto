@@ -34,6 +34,10 @@ service ClerkTestHarness {
   // Calls the `get_stub_for_key` method on a previously created Rust `Clerk` instance.
   rpc ClerkGetStubForKey(ClerkGetStubForKeyRequestP) returns (ClerkGetStubForKeyResponseP);
 
+  // Calls `get_all_stubs_for_key` on a previously created Rust `Clerk` instance.
+  rpc ClerkGetAllStubsForKey(ClerkGetAllStubsForKeyRequestP)
+      returns (ClerkGetAllStubsForKeyResponseP);
+
   // Calls the two-level sharding `get_stub_for_key` friend accessor for a previously created Rust
   // `Clerk` instance.
   rpc ClerkGetStubForKeyTwoLevel(ClerkGetStubForKeyTwoLevelRequestP)
@@ -118,6 +122,21 @@ message ClerkGetStubForKeyRequestP {
 message ClerkGetStubForKeyResponseP {
   // The resource address for the key, if one is assigned.
   optional string resource_address = 1;
+}
+
+// A request to call `get_all_stubs_for_key` on a Rust `Clerk`.
+message ClerkGetAllStubsForKeyRequestP {
+  // The ID returned by a `CreateClerk` request.
+  optional int64 clerk_id = 1;
+
+  // The slice key to look up.
+  optional bytes slice_key = 2;
+}
+
+// The response to a `ClerkGetAllStubsForKey` request.
+message ClerkGetAllStubsForKeyResponseP {
+  // All resource addresses assigned to the key. Empty if the Clerk has no assignment yet.
+  repeated string resource_addresses = 1;
 }
 
 // A request to call the two-level sharding `get_stub_for_key` accessor on a Rust `Clerk`.

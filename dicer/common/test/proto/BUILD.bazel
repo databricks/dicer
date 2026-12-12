@@ -1,11 +1,12 @@
 load("//bazel/rules/java:java.bzl", "java_proto_library")
-load("//bazel/rules/rust:rules_rust.bzl", "rust_buffa_library", "rust_prost_library")
+load("//bazel/rules/rust:rules_rust.bzl", "rust_buffa_library", "rust_prost_library", "rust_prost_transform")
 load("@rules_proto//proto:defs.bzl", "proto_library")
 load("@rules_scala//scala_proto:scala_proto.bzl", "scala_proto_library")
 
 proto_library(
     name = "echo_proto",
     srcs = ["echo.proto"],
+    data = [":rust_json_lower_camel_case_transform"],
     visibility = ["//dicer:internal"],
     deps = ["//wrappers/rpc:scalapb_proto"],
 )
@@ -20,6 +21,7 @@ rust_prost_library(
 proto_library(
     name = "test_data_proto",
     srcs = ["test_data.proto"],
+    data = [":rust_json_lower_camel_case_transform"],
     testonly = True,
     visibility = ["//dicer:internal"],
     deps = [
@@ -64,6 +66,7 @@ scala_proto_library(
 proto_library(
     name = "clerk_test_harness_proto",
     srcs = ["clerk_test_harness.proto"],
+    data = [":rust_json_lower_camel_case_transform"],
     testonly = True,
     visibility = ["//dicer:internal"],
     deps = [
@@ -83,6 +86,7 @@ scala_proto_library(
 proto_library(
     name = "slicelet_test_harness_proto",
     srcs = ["slicelet_test_harness.proto"],
+    data = [":rust_json_lower_camel_case_transform"],
     testonly = True,
     visibility = ["//dicer:internal"],
     deps = [
@@ -118,6 +122,7 @@ rust_prost_library(
 proto_library(
     name = "assignment_control_proto",
     srcs = ["assignment_control.proto"],
+    data = [":rust_json_lower_camel_case_transform"],
     testonly = True,
     visibility = ["//dicer:internal"],
     deps = [
@@ -133,4 +138,8 @@ rust_prost_library(
     proto = ":assignment_control_proto",
     testonly = True,
     visibility = ["//dicer:internal"],
+)
+
+rust_prost_transform(
+    name = "rust_json_lower_camel_case_transform",
 )

@@ -124,6 +124,16 @@ where
         self.imp.get_stub_for_key(key)
     }
 
+    /// Returns a stub for every resource assigned to `key`, including all replicas. The order is
+    /// unspecified. Returns an empty vector if the Clerk has no assignment yet.
+    ///
+    /// The result reflects the current assignment known to the Clerk.
+    ///
+    /// Returns an error if the stub factory fails for any resource. Returns no partial result.
+    pub fn get_all_stubs_for_key(&self, key: &SliceKey) -> anyhow::Result<Vec<S>> {
+        self.imp.get_all_stubs_for_key(key)
+    }
+
     /// An async function that completes when this Clerk has received an initial resource mapping
     /// and is ready to route requests.
     ///

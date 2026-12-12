@@ -20,7 +20,7 @@ import com.databricks.api.proto.dicer.common.{
 import com.databricks.caching.util.TestUtils.{assertThrow, loadTestData}
 import com.databricks.caching.util.{CachingErrorCode, HyperLogLog, MetricUtils, Severity}
 import com.google.protobuf.ByteString
-import com.databricks.dicer.common.SliceletData.{KeyLoad, SliceLoad}
+import com.databricks.dicer.common.SliceletData.{KeyLoad, SliceMetrics}
 import com.databricks.dicer.common.testing.{SliceTestUtils}
 import com.databricks.dicer.common.testing.SliceTestUtils.{
   LowInclusiveStringFluent,
@@ -156,8 +156,8 @@ class ClientRequestSuite extends DatabricksTest {
   private val SLICE_LOAD_TEST_DATA: SliceLoadTestDataP =
     loadTestData[SliceLoadTestDataP]("dicer/common/test/data/slice_load_test_data.textproto")
 
-  test("Invalid SliceLoad proto") {
-    // Test plan: verify that the `SliceLoad.fromProto` method throws an exception when
+  test("Invalid SliceMetrics proto") {
+    // Test plan: verify that the `SliceMetrics.fromProto` method throws an exception when
     // given an invalid proto.
     val invalidCases: Seq[ProtoValidityTestCaseP] = SLICE_LOAD_TEST_DATA.invalidCases
 
@@ -167,7 +167,7 @@ class ClientRequestSuite extends DatabricksTest {
       val debugCaseName = caseP.debugName.getOrElse(fail("expect non empty debug name"))
 
       try {
-        SliceLoad.fromProto(sliceLoadProto)
+        SliceMetrics.fromProto(sliceLoadProto)
         fail(s"Expected exception for case: $debugCaseName")
       } catch {
         case exception: IllegalArgumentException =>
@@ -180,93 +180,97 @@ class ClientRequestSuite extends DatabricksTest {
     }
   }
 
-  test("SliceLoad rejects window timestamps outside the allowed range") {
-    // Test plan: verify that the `SliceLoad` constructor accepts the earliest and latest allowed
+  test("SliceMetrics rejects window timestamps outside the allowed range") {
+    // Test plan: verify that the `SliceMetrics` constructor accepts the earliest and latest allowed
     // window timestamps and rejects timestamps one second outside them. Do this by creating a
-    // SliceLoad whose window covers the whole allowed range, then ones that start one second too
+    // SliceMetrics whose window covers the whole allowed range, then ones that start one second too
     // early or end one second too late.
-    val minTimestamp: Instant = Instant.ofEpochSecond(SliceLoad.MIN_WINDOW_EPOCH_SECONDS)
-    val maxTimestamp: Instant = Instant.ofEpochSecond(SliceLoad.MAX_WINDOW_EPOCH_SECONDS)
-    def createSliceLoad(windowLowInclusive: Instant, windowHighExclusive: Instant): SliceLoad = {
-      SliceLoad(
+    val minTimestamp: Instant = Instant.ofEpochSecond(SliceMetrics.MIN_WINDOW_EPOCH_SECONDS)
+    val maxTimestamp: Instant = Instant.ofEpochSecond(SliceMetrics.MAX_WINDOW_EPOCH_SECONDS)
+    def createSliceMetrics(
+        windowLowInclusive: Instant,
+        windowHighExclusive: Instant): SliceMetrics = {
+      SliceMetrics(
         primaryRateLoad = 1.0,
         windowLowInclusive,
         windowHighExclusive,
         slice = "a" -- "c",
         topKeys = Seq.empty,
-        numReplicas = 1
+        numReplicas = 1,
+        loadDistributionOpt = None
       )
     }
 
-    val fullRange: SliceLoad = createSliceLoad(minTimestamp, maxTimestamp)
-    assert(fullRange.windowDuration == SliceLoad.MAX_WINDOW_EPOCH_SECONDS.seconds)
+    val fullRange: SliceMetrics = createSliceMetrics(minTimestamp, maxTimestamp)
+    assert(fullRange.windowDuration == SliceMetrics.MAX_WINDOW_EPOCH_SECONDS.seconds)
     assertThrow[IllegalArgumentException]("Window timestamp must be within") {
-      createSliceLoad(minTimestamp.minusSeconds(1), maxTimestamp)
+      createSliceMetrics(minTimestamp.minusSeconds(1), maxTimestamp)
     }
     assertThrow[IllegalArgumentException]("Window timestamp must be within") {
-      createSliceLoad(minTimestamp, maxTimestamp.plusSeconds(1))
+      createSliceMetrics(minTimestamp, maxTimestamp.plusSeconds(1))
     }
   }
 
-  test("SliceLoad.ageAt") {
+  test("SliceMetrics.ageAt") {
     // Test plan: verify that `ageAt` returns how long before `now` the window ended, returns zero
     // for a window that ends after `now`, and caps the age at the largest `FiniteDuration` when
     // `now` is far later than any allowed window timestamp. Do this by calling `ageAt` on one
-    // SliceLoad with each kind of `now`.
+    // SliceMetrics with each kind of `now`.
     val windowHighExclusive: Instant = Instant.ofEpochSecond(1000)
-    val sliceLoad = SliceLoad(
+    val sliceMetrics = SliceMetrics(
       primaryRateLoad = 1.0,
       windowLowInclusive = windowHighExclusive.minusSeconds(60),
       windowHighExclusive,
       slice = "a" -- "c",
       topKeys = Seq.empty,
-      numReplicas = 1
+      numReplicas = 1,
+      loadDistributionOpt = None
     )
 
-    assert(sliceLoad.ageAt(windowHighExclusive.plusMillis(1500)) == 1500.millis)
-    assert(sliceLoad.ageAt(windowHighExclusive) == Duration.Zero)
-    assert(sliceLoad.ageAt(windowHighExclusive.minusSeconds(5)) == Duration.Zero)
-    assert(sliceLoad.ageAt(Instant.MAX) == Duration.fromNanos(Long.MaxValue))
+    assert(sliceMetrics.ageAt(windowHighExclusive.plusMillis(1500)) == 1500.millis)
+    assert(sliceMetrics.ageAt(windowHighExclusive) == Duration.Zero)
+    assert(sliceMetrics.ageAt(windowHighExclusive.minusSeconds(5)) == Duration.Zero)
+    assert(sliceMetrics.ageAt(Instant.MAX) == Duration.fromNanos(Long.MaxValue))
   }
 
-  test("SliceLoad.slice default value") {
+  test("SliceMetrics.slice default value") {
     // Test plan: Verify that when `slice` field is missing in the SliceLoadP proto message,
-    // the SliceLoad can still be successfully parsed from it and the value of `slice` will
+    // the SliceMetrics can still be successfully parsed from it and the value of `slice` will
     // be a full slice.
     val emptySliceCase: SliceLoadP = SLICE_LOAD_TEST_DATA.getEmptySliceCase
 
     assert(emptySliceCase.slice.isEmpty)
-    assert(SliceLoad.fromProto(emptySliceCase).slice == Slice.FULL)
+    assert(SliceMetrics.fromProto(emptySliceCase).slice == Slice.FULL)
   }
 
-  test("SliceLoad.numReplicas default value") {
+  test("SliceMetrics.numReplicas default value") {
     // Test plan: Verify that when `numReplicas` field is missing in the SliceLoadP proto message,
-    // the SliceLoad can still be successfully parsed from it and the value of `numReplicas` will
+    // the SliceMetrics can still be successfully parsed from it and the value of `numReplicas` will
     // be 1.
     val protoWithoutNumReplicas: SliceLoadP = SLICE_LOAD_TEST_DATA.getEmptyNumReplicasCase
 
     assert(protoWithoutNumReplicas.numReplicas.isEmpty)
-    assert(SliceLoad.fromProto(protoWithoutNumReplicas).numReplicas == 1)
+    assert(SliceMetrics.fromProto(protoWithoutNumReplicas).numReplicas == 1)
   }
 
-  test("SliceLoad roundtripping") {
-    // Test plan: Verify that SliceLoad.fromProto does not throw an exception when given a
-    // valid proto, and that the SliceLoad class and the proto round-trip correctly.
-    // Note: Strictly speaking, SliceLoad.fromProto and SliceLoad.toProto are not fully
+  test("SliceMetrics roundtripping") {
+    // Test plan: Verify that SliceMetrics.fromProto does not throw an exception when given a
+    // valid proto, and that the SliceMetrics class and the proto round-trip correctly.
+    // Note: Strictly speaking, SliceMetrics.fromProto and SliceMetrics.toProto are not fully
     // symmetric, since an empty slice is represented as a full slice in the proto, and the
     // unspecified numReplicas field defaults to 1. This test is intended to ensure that
     // round-tripping works for the case where the slice is not empty and numReplicas is specified.
-    // See `SliceLoad.slice default value` and `SliceLoad.numReplicas default value` for
+    // See `SliceMetrics.slice default value` and `SliceMetrics.numReplicas default value` for
     // the special cases.
     val validCases: Seq[SliceLoadP] = SLICE_LOAD_TEST_DATA.roundTrippingCases
 
     for (sliceLoadP: SliceLoadP <- validCases) {
-      val sliceLoad = SliceLoad.fromProto(sliceLoadP)
-      val sliceLoadProto: SliceLoadP = sliceLoad.toProto
+      val sliceMetrics = SliceMetrics.fromProto(sliceLoadP)
+      val sliceLoadProto: SliceLoadP = sliceMetrics.toProto
 
       assert(sliceLoadProto == sliceLoadP)
       // Also test that the `toProto` method returns a valid proto.
-      assert(SliceLoad.fromProto(sliceLoad.toProto) == sliceLoad)
+      assert(SliceMetrics.fromProto(sliceMetrics.toProto) == sliceMetrics)
     }
 
     // Test combinations of various valid parameters.
@@ -275,15 +279,16 @@ class ClientRequestSuite extends DatabricksTest {
       numReplicas: Int <- Seq(1, 2, 10, 100)) {
       // Get current Instant, but with seconds precision.
       val now = Instant.ofEpochSecond(Instant.now().getEpochSecond)
-      val sliceLoad = SliceLoad(
+      val sliceMetrics = SliceMetrics(
         primaryRateLoad,
         windowLowInclusive = now.minusSeconds(1),
         windowHighExclusive = now,
         slice = "a" -- "c",
         topKeys,
-        numReplicas
+        numReplicas,
+        loadDistributionOpt = None
       )
-      assert(sliceLoad == SliceLoad.fromProto(sliceLoad.toProto))
+      assert(sliceMetrics == SliceMetrics.fromProto(sliceMetrics.toProto))
     }
   }
 
@@ -405,8 +410,8 @@ class ClientRequestSuite extends DatabricksTest {
       squid = createTestSquid(CLUSTER_URI1.toString),
       state = SliceletState.Running,
       kubernetesNamespace = "test-namespace",
-      attributedLoads = Vector.empty,
-      unattributedLoadOpt = None,
+      attributedMetrics = Vector.empty,
+      unattributedMetricsOpt = None,
       keyCardinalityEstimateOpt = None
     )
     val sliceletRequest = ClientRequest(
@@ -480,6 +485,9 @@ class ClientRequestSuite extends DatabricksTest {
   }
 
   test("roundtrip key cardinality estimate") {
+    // Test plan: Verify that SliceletData round-trips its HyperLogLog key cardinality estimate
+    // through SliceletDataP. Do this by adding 1001 keys to an HLL, converting SliceletData to
+    // proto and back, and checking that the estimates match.
     val hll = new HyperLogLog()
     for (i <- 0 to 1000) {
       hll.add(ByteString.copyFrom(BigInt(i.toLong).toByteArray))
@@ -489,8 +497,8 @@ class ClientRequestSuite extends DatabricksTest {
       squid = createTestSquid(CLUSTER_URI1.toString),
       state = SliceletState.Running,
       kubernetesNamespace = "test-namespace",
-      attributedLoads = Vector.empty,
-      unattributedLoadOpt = None,
+      attributedMetrics = Vector.empty,
+      unattributedMetricsOpt = None,
       keyCardinalityEstimateOpt = Some(hll)
     )
 
@@ -502,12 +510,15 @@ class ClientRequestSuite extends DatabricksTest {
   }
 
   test("drop malformed key cardinality estimate") {
+    // Test plan: Verify that SliceletData.fromProto drops a malformed key cardinality estimate
+    // instead of throwing. Do this by replacing the serialized HLL bytes in a valid proto with
+    // garbage and checking that keyCardinalityEstimateOpt is empty.
     val sliceletData = SliceletData(
       squid = createTestSquid(CLUSTER_URI1.toString),
       state = SliceletState.Running,
       kubernetesNamespace = "test-namespace",
-      attributedLoads = Vector.empty,
-      unattributedLoadOpt = None,
+      attributedMetrics = Vector.empty,
+      unattributedMetricsOpt = None,
       keyCardinalityEstimateOpt = Some(new HyperLogLog())
     )
 

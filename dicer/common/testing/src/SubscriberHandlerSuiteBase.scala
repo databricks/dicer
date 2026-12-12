@@ -61,6 +61,12 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
   /** Timeout to request for watch requests. */
   protected val TIMEOUT: FiniteDuration = 1.minute
 
+  /**
+   * Poll interval to use when asserting metrics values. Longer than default to avoid frequent
+   * polling metrics from Rust subprocess.
+   */
+  private val METRICS_ASSERTION_POLL_INTERVAL: FiniteDuration = 50.milliseconds
+
   // As defined above, the default client watch RPC timeout in this test is 1 minute, so the
   // expected server-side watch processing timeout without jitter is 55 seconds. A jitter ratio
   // of 40% gives +/-20%, or +/-11 seconds. However, in this case, since the client watch RPC
@@ -74,12 +80,6 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
 
   /** Maximum processing timeout with jitter for requests using this suite's TIMEOUT. */
   protected final def getMaxWatchRequestTimeoutWithJitter: FiniteDuration = 57.5.seconds
-
-  /**
-   * Poll interval to use when asserting metrics values. Longer than default to avoid frequent
-   * polling metrics from Rust subprocess.
-   */
-  private val METRICS_ASSERTION_POLL_INTERVAL: FiniteDuration = 50.milliseconds
 
   /** Target to use for the current test. */
   protected def target: Target =
@@ -117,8 +117,8 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
       createTestSquid(uri),
       SliceletState.Running,
       "localhostNamespace",
-      attributedLoads = Vector.empty,
-      unattributedLoadOpt = None,
+      attributedMetrics = Vector.empty,
+      unattributedMetricsOpt = None,
       keyCardinalityEstimateOpt = None
     )
   }

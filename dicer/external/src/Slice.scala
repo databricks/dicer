@@ -58,6 +58,7 @@ final class Slice(val lowInclusive: SliceKey, val highExclusive: HighSliceKey)
   override def toString: String = s"[$lowInclusive .. $highExclusive)"
 }
 
+/** Factories and constants for [[Slice]]s. */
 object Slice {
 
   /** A Slice containing all keys. */

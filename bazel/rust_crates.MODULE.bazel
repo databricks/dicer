@@ -188,6 +188,7 @@ crate.spec(
         "net",
         "rt",
         "rt-multi-thread",
+        "signal",
         "sync",
         "test-util",
         "time",
