@@ -7,7 +7,13 @@ import com.databricks.dicer.common.test.AssignerServiceInfoTestDataP.Constructor
 import com.databricks.dicer.common.test.AssignerServiceInfoTestDataP.ValidInfoTestCaseP
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[AssignerServiceInfo]]. */
 class AssignerServiceInfoSuite extends DatabricksTest {
+
+  /**
+   * Shared, language-neutral test data for [[AssignerServiceInfo]], from
+   * assigner_service_info_test_data.textproto.
+   */
   private val TEST_DATA: AssignerServiceInfoTestDataP =
     loadTestData[AssignerServiceInfoTestDataP](
       "dicer/common/test/data/assigner_service_info_test_data.textproto"

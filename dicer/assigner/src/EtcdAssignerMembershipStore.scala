@@ -10,6 +10,7 @@ import scala.util.{Failure, Success, Try}
 
 import com.databricks.caching.util.EtcdClient
 import com.databricks.caching.util.EtcdClient.{
+  DeleteResponse,
   NamespaceReadResponse,
   Version,
   VersionedValue,
@@ -52,11 +53,24 @@ final class EtcdAssignerMembershipStore private (client: EtcdClient) {
         version,
         // The value is empty as we are only interested in the row's key and version.
         ByteString.EMPTY,
-        previousVersionOpt,
-        isIncremental = false
+        previousVersionOpt
       )
     } match {
       case Success(response: Future[WriteResponse]) => response
+      case Failure(exception: Throwable) => Future.failed(exception)
+    }
+
+  /**
+   * Attempts one deletion that succeeds only if the row's current version is exactly
+   * `expectedVersion`. Returns the client's complete response: an absent row and a row at another
+   * version are reported separately, and a conflicting row is preserved with its current version.
+   * Client errors fail the returned future. This method never retries against a different version.
+   */
+  def delete(assignerInfo: AssignerInfo, expectedVersion: Version): Future[DeleteResponse] =
+    Try {
+      client.delete(encodeKey(assignerInfo), expectedVersion)
+    } match {
+      case Success(response: Future[DeleteResponse]) => response
       case Failure(exception: Throwable) => Future.failed(exception)
     }
 

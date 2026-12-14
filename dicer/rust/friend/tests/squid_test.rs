@@ -1,6 +1,6 @@
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
-use lazy_static::lazy_static;
 use caching_rust_util::system_clock;
 use caching_rust_util_testing::fake_clock::FakeClock;
 use caching_rust_util_testing::test_utils::check_rel_ops;
@@ -12,14 +12,14 @@ use dicer_rust_testing::data_helpers;
 use dicer_rust_testing::test_data::SQUID_TEST_DATA;
 use uuid::Uuid;
 
-lazy_static! {
-    /// A list of squids in expected sort order.
-    static ref ORDERED_SQUIDS: Vec<Squid> = SQUID_TEST_DATA
+/// A list of squids in expected sort order.
+static ORDERED_SQUIDS: LazyLock<Vec<Squid>> = LazyLock::new(|| {
+    SQUID_TEST_DATA
         .ordered_squids
         .iter()
         .map(|proto| Squid::from_proto(proto).unwrap())
-        .collect();
-}
+        .collect()
+});
 
 /// Truncates a `SystemTime` to millisecond precision.
 fn truncate_to_millis(time: SystemTime) -> SystemTime {

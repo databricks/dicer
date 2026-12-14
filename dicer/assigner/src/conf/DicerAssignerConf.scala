@@ -104,19 +104,19 @@ trait PreferredAssignerConf extends DbConf {
     configure("databricks.dicer.assigner.preferredAssigner.storeIncarnation", 1L)
 
   /**
-   * The service endpoints of the etcd instance that the Assigner uses for the preferred assigner.
-   */
-  val preferredAssignerEtcdEndpoints: Seq[String] =
-    configure("databricks.dicer.assigner.preferredAssigner.etcd.endpoints", Seq.empty[String])
-
-  /**
-   * Configures the etcd client within the Assigner to use SSL to establish a connection to etcd.
+   * The port of a second Assigner RPC server that serves only `PreferredAssignerService`. Every
+   * Assigner starts this server. The server has its own request admission, so Watch requests
+   * cannot use up its capacity. Zero selects an ephemeral port.
    *
-   * TODO(<internal bug>): Merge `preferredAssignerEtcdSslEnabled` and the ssl arguments into one single
-   * unified field, e.g. `preferredAssignerEtcdSslArgsOpt`.
+   * Starting the server does not change where standbys send heartbeats: they still use the port in
+   * the preferred assigner's published URI, which the main RPC server serves.
    */
-  val preferredAssignerEtcdSslEnabled: Boolean =
-    configure("databricks.dicer.assigner.preferredAssigner.etcd.sslEnabled", true)
+  val preferredAssignerRpcPort: Int =
+    configure("databricks.dicer.assigner.preferredAssigner.rpcPort", 24502)
+  require(
+    preferredAssignerRpcPort >= 0 && preferredAssignerRpcPort <= 65535,
+    s"preferredAssignerRpcPort must be between 0 and 65535: $preferredAssignerRpcPort"
+  )
 }
 
 /**
@@ -133,7 +133,7 @@ trait PreferredAssignerConf extends DbConf {
  *  - `GeneratorConf`: Configuration for Assignment Generator.
  *  - `WatchServerConf`: Configuration for the Assignment Watch server.
  *  - `CommonSslConf`: SSL configuration for Assigner servers.
- *  - `PreferredAssignerConf`: Configuration for the preferred assigner, including etcd settings.
+ *  - `PreferredAssignerConf`: Configuration for the preferred assigner.
  *  - `DynamicConf`: Support dynamic configuration of Dicer targets using SAFE.
  */
 class DicerAssignerConf(config: Config)
@@ -198,6 +198,10 @@ class DicerAssignerConf(config: Config)
       "replicaCount must be 1 if not preferredAssignerEnabled."
     )
   }
+  require(
+    preferredAssignerRpcPort == 0 || preferredAssignerRpcPort != dicerAssignerRpcPort,
+    s"preferredAssignerRpcPort must differ from dicerAssignerRpcPort ($dicerAssignerRpcPort)."
+  )
 
   /**
    * The number of threads in the [[SequentialExecutionContextPool]] backing the Assigner's
@@ -335,6 +339,26 @@ class DicerAssignerConf(config: Config)
       }
     )
 
+  /** Endpoints of the etcd cluster, including support for deployments using the original key. */
+  val etcdEndpoints: Seq[String] = {
+    // TODO(<internal bug>): Drop this fallback once all supported manifests provide the shared key.
+    val legacyEndpoints =
+      configure("databricks.dicer.assigner.preferredAssigner.etcd.endpoints", Seq.empty[String])
+    configure("databricks.dicer.assigner.etcd.endpoints", legacyEndpoints)
+  }
+
+  /**
+   * Configures the etcd client within the Assigner to use SSL to establish a connection to etcd.
+   *
+   * TODO(<internal bug>): Merge `etcdSslEnabled` and the SSL arguments into one field.
+   */
+  val etcdSslEnabled: Boolean = {
+    // TODO(<internal bug>): Drop this fallback once all supported manifests provide the shared key.
+    val legacySslEnabled =
+      configure("databricks.dicer.assigner.preferredAssigner.etcd.sslEnabled", true)
+    configure("databricks.dicer.assigner.etcd.sslEnabled", legacySslEnabled)
+  }
+
   /**
    * Store namespace prefix used to construct a store namespace in which the assigner stores data.
    * This value must be unique per deployed assigner service to ensure that separate deployments do
@@ -354,6 +378,10 @@ class DicerAssignerConf(config: Config)
    */
   val assignerMembershipStoreIncarnation: Long =
     configure("databricks.dicer.assigner.assignerMembership.storeIncarnation", 0L)
+
+  /** Incarnation used for the AssignerConfig namespace, independent of the other stores. */
+  val assignerConfigStoreIncarnation: Long =
+    configure("databricks.dicer.assigner.assignerConfig.storeIncarnation", 0L)
 
   /**
    * Whether the assigner performs validation of the target in a watch request using App

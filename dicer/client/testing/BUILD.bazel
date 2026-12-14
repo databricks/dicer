@@ -43,17 +43,10 @@ scala_library(
         "//dicer/common:client_request",
         "//dicer/common:generation",
         "//dicer/common:sliceset_impl",
-        "//dicer/common:zpage_helpers",
         "//dicer/external:external_common",
         "//dicer/friend:squid",
-        "//wrappers/conf:core",
-        "//wrappers/conf:dbconf",
-        "//wrappers/logging",
-        "//wrappers/rpc:client",
-        "//wrappers/rpc:rpc_context",
         "//wrappers/util:async_test_helpers",
         "//wrappers/util:databricks-test",
-        "@scala_proto_rules_grpc_api",
     ],
 )
 

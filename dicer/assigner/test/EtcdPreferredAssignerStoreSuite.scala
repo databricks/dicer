@@ -384,11 +384,9 @@ class EtcdPreferredAssignerStoreSuite extends DatabricksTest with TestName {
       EtcdPreferredAssignerStore.create(STORE_INCARNATION, etcdClient, testRandom, CONFIG, sec)
 
     // Write a set of values prior to the watch.
-    var commitTime = clock.instant().toEpochMilli
     var prevCommittedAssignerOpt: Option[PreferredAssignerValue] = None
     for (assignerInfo: AssignerInfo <- ASSIGNERS) {
       clock.advanceBy(2.seconds)
-      commitTime = clock.instant().toEpochMilli
 
       val preferredAssignerProposal =
         PreferredAssignerProposal(
@@ -418,7 +416,6 @@ class EtcdPreferredAssignerStoreSuite extends DatabricksTest with TestName {
     // Write additional values and ensure that they are observed by the watch.
     for (assignerInfo: AssignerInfo <- ASSIGNERS.reverse) {
       clock.advanceBy(2.seconds)
-      commitTime = clock.instant().toEpochMilli
 
       val preferredAssignerProposal =
         PreferredAssignerProposal(
@@ -548,8 +545,7 @@ class EtcdPreferredAssignerStoreSuite extends DatabricksTest with TestName {
         key = EtcdPreferredAssignerStore.ForTest.key,
         version = newVersion,
         value = ByteString.copyFrom("corrupted_value".getBytes),
-        previousVersionOpt = Some(version),
-        isIncremental = false // No incremental writes are needed.
+        previousVersionOpt = Some(version)
       ),
       Duration.Inf
     )
@@ -571,8 +567,7 @@ class EtcdPreferredAssignerStoreSuite extends DatabricksTest with TestName {
         key = EtcdPreferredAssignerStore.ForTest.key,
         version = newVersion2,
         value = ByteString.copyFrom(correctedPreferredAssigner.toSpecProto.toByteArray),
-        previousVersionOpt = Some(newVersion),
-        isIncremental = false // No incremental writes are needed.
+        previousVersionOpt = Some(newVersion)
       ),
       Duration.Inf
     )

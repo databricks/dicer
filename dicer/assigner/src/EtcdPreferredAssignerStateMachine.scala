@@ -320,6 +320,10 @@ class EtcdPreferredAssignerStateMachine(
     incorporatePreferredAssigner(tickerTime, preferredAssigner, outputBuilder)
   }
 
+  /**
+   * Responds to [[Event.HeartbeatRequestReceived]] by asking the driver to answer the heartbeat
+   * with this assigner's latest knowledge of the preferred assigner.
+   */
   private def onHeartbeatRequest(
       request: HeartbeatRequest,
       opaqueContext: Promise[HeartbeatResponse],
@@ -553,6 +557,7 @@ object EtcdPreferredAssignerStateMachine {
     // exceeds the deadline.
   }
 
+  /** Actions the state machine asks [[EtcdPreferredAssignerDriver]] to perform. */
   sealed trait DriverAction
   object DriverAction {
 
@@ -591,6 +596,11 @@ object EtcdPreferredAssignerStateMachine {
    * generation but not the assigner info, which by definition is the state machine's assigner.
    */
   sealed trait RunState {
+
+    /**
+     * The generation of the preferred assigner value known in this state, or None if no value is
+     * known.
+     */
     def generationOpt: Option[Generation]
   }
   object RunState {
@@ -619,6 +629,7 @@ object EtcdPreferredAssignerStateMachine {
 
       override def generationOpt: Option[Generation] = Some(generation)
 
+      /** Returns a copy of this state with `newHeartbeatState` as its heartbeat state. */
       def withHeartbeatState(newHeartbeatState: HeartbeatState): Standby = {
         Standby(assignerInfo, generation, newHeartbeatState)
       }

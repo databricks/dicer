@@ -8,8 +8,10 @@ import com.databricks.dicer.common.test.TargetTestDataP
 import com.databricks.dicer.external.{AppTarget, KubernetesTarget, Target}
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[AppTarget]]: validation, parsing, proto conversion, equality and metric labels. */
 private class AppTargetSuite extends DatabricksTest {
 
+  /** Shared, language-neutral test data for targets, from target_test_data.textproto. */
   private val TEST_DATA: TargetTestDataP =
     loadTestData[TargetTestDataP]("dicer/common/test/data/target_test_data.textproto")
 
@@ -21,6 +23,7 @@ private class AppTargetSuite extends DatabricksTest {
   private val LONGEST_INSTANCE_ID: String = TEST_DATA.validInstanceIds.last
   assert(LONGEST_INSTANCE_ID.length == 63)
 
+  /** Valid instance IDs from `TEST_DATA.validInstanceIds`. */
   private val INSTANCE_IDS: Seq[String] = TEST_DATA.validInstanceIds
 
   /** Valid target permutations constructed using `TEST_DATA.validTargetNames`. */
@@ -37,7 +40,7 @@ private class AppTargetSuite extends DatabricksTest {
   }
 
   /** An invalid identifier that exceeds the length limit. */
-  private val TOO_LONG_NAME = TEST_DATA.invalidTargetNames.last
+  private val TOO_LONG_NAME: String = TEST_DATA.invalidTargetNames.last
   assert(TOO_LONG_NAME.length == 64)
 
   test("Valid names") {

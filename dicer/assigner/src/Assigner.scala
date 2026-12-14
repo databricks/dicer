@@ -61,6 +61,7 @@ import scala.compat.java8.FutureConverters._
 import scala.concurrent.Future
 import scala.concurrent.duration._
 import scala.util.Random
+import scala.util.control.NonFatal
 
 /**
  * The main controlling class for the Assigner. It is the entry point to start the Assigner.
@@ -135,6 +136,16 @@ class Assigner private (
    */
   @GuardedBy("sec")
   private[this] var server: DatabricksServerWrapper = _
+
+  /**
+   * The RPC server that serves only `PreferredAssignerService`. This is a separate RPC server
+   * from `server` so that preferred assignment requests are not affected by admission control for
+   * watch requests (see <internal bug> for details).
+   *
+   * Initialized in [[start()]] which the factory method ensures is always called.
+   */
+  @GuardedBy("sec")
+  private[this] var preferredAssignerServer: DatabricksServerWrapper = _
 
   /**
    * The preferred assigner config for this assigner.
@@ -398,6 +409,8 @@ class Assigner private (
         allowDefaultConfigForExperimentalTargets =
           conf.allowDefaultTargetConfigForExperimentalTargets,
         enforceRateLimit = conf.enableWatchRequestRateLimiting,
+        enableTargetValidationViaHeaders = conf.enableTargetValidationViaAppIdentifierHeaders,
+        trustedWatchAnyTargetServices = conf.trustedWatchAnyTargetServices,
         clock = rateLimitingSec.getClock
       )
     )
@@ -409,7 +422,20 @@ class Assigner private (
       serviceBuilder,
       rateLimitingStrategyOpt = rateLimitingStrategyOpt
     )
-    server.start()
+    // Start the preferred assigner server first. If it fails to start, this Assigner serves no
+    // requests, rather than serving Watch requests before its startup completes. The server also
+    // listens before this Assigner can become the preferred assigner.
+    preferredAssignerServer = createAndStartPreferredAssignerServer(conf.preferredAssignerRpcPort)
+    try {
+      server.start()
+    } catch {
+      case NonFatal(e: Throwable) =>
+        // Stop the preferred assigner server, so that a failed startup leaves no RPC server
+        // running. Do not wait for it to stop: it first finishes its requests, which also run on
+        // `sec`. A failure after the main server starts leaves both servers running.
+        preferredAssignerServer.stopAsync()
+        throw e
+    }
     assignerInfo =
       AssignerInfo(uuid, AssignerUri(host = hostName, port = server.activePort()).toUri)
     // Dedicated SEC for proto logging operations to avoid blocking the main SEC.
@@ -444,6 +470,37 @@ class Assigner private (
       }
     })
     server
+  }
+
+  /**
+   * Creates and starts a [[DatabricksServerWrapper]] on `port` that serves only
+   * `PreferredAssignerService`. The server has the same settings as the main RPC server, but its
+   * own executor and request admission, and no Watch rate limiter (so Watch requests to the main
+   * RPC server cannot use up its capacity).
+   */
+  @GuardedBy("sec")
+  private[this] def createAndStartPreferredAssignerServer(port: Int): DatabricksServerWrapper = {
+    sec.assertCurrentContext()
+    val serviceBuilder: GenericRpcServiceBuilder = GenericRpcServiceBuilder.create()
+    PreferredAssignerServerHelper.registerPreferredAssignerService(
+      serviceBuilder,
+      (req: HeartbeatRequestP) => this.handleHeartbeat(req)
+    )
+    // Build this server with the Watch server helper and the same `conf` as the main RPC server.
+    // This gives it the same TLS, timeout, thread, and request limit settings. With the same TLS
+    // settings, standbys can send heartbeats to either server with one client. It is still a
+    // separate server: it serves only the services in `serviceBuilder`, with its own executor and
+    // its own limit on concurrent requests.
+    val rpcServer: DatabricksServerWrapper = WatchServerHelper.createWatchServer(
+      conf,
+      port,
+      localPort = None,
+      serviceBuilder,
+      rateLimitingStrategyOpt = None
+    )
+    rpcServer.start()
+    logger.info(s"Started the preferred assigner RPC server on port ${rpcServer.activePort()}")
+    rpcServer
   }
 
   /**
@@ -724,6 +781,10 @@ class Assigner private (
       return
     }
 
+    // TODO(<internal bug>): Once every Watch reaching this handler has passed HTTP target authorization
+    // in `WatchRequestRateLimitingStrategy`, verify that the body target matches the authorized
+    // header target and apply the client-type rules here. Then we can avoid this config lookup
+    // and the repeated target authorization in checkWatchAuthorization.
     val authorizerOpt: Option[Authorizer] =
       configProvider.getLatestTargetConfigMap
         .getClusterScoped(TargetName.forTarget(target))
@@ -796,10 +857,21 @@ class Assigner private (
       activeTargetManagers.get(target).flatMap((_: TargetManager).forTest.getGeneratorOpt())
     }
 
-    /** Stops the assigner watch server asynchronously. */
+    /** Stops the assigner RPC servers asynchronously. */
     def stopAsync(): Future[Unit] = sec.flatCall {
       onAssignerTerminating()
-      server.stopAsync().toScala.map(_ => ())(sec)
+      val servers: Seq[DatabricksServerWrapper] = Seq(server, preferredAssignerServer)
+      val stopped: Seq[Future[Unit]] = servers.map { rpcServer: DatabricksServerWrapper =>
+        rpcServer.stopAsync().toScala.map(_ => ())(sec)
+      }
+      // The explicit type lets Scala 2.13 infer the result collection of `Future.sequence`.
+      val allStopped: Future[Seq[Unit]] = Future.sequence(stopped)(implicitly, sec)
+      allStopped.map((_: Seq[Unit]) => ())(sec)
+    }
+
+    /** Returns the port of the RPC server that serves only `PreferredAssignerService`. */
+    def getPreferredAssignerRpcPort: Future[Int] = sec.call {
+      preferredAssignerServer.activePort()
     }
 
     /** Returns the [[TargetUnmarshaller]] this Assigner uses to read targets from requests. */
@@ -1079,6 +1151,9 @@ object Assigner {
   /** The [[EtcdClient]] namespace suffix in which Assigner membership records are written. */
   private[dicer] val ASSIGNER_MEMBERSHIP_ETCD_NAMESPACE_SUFFIX = "assigner-membership"
 
+  /** The [[EtcdClient]] namespace suffix for Assigner configuration records. */
+  private[dicer] val ASSIGNER_CONFIG_ETCD_NAMESPACE_SUFFIX: String = "assigner-config"
+
   /**
    * The priority at which to register the Assigner shutdown hook, which triggers the Assigner to
    * abdicate if it is the preferred Assigner. This priority is higher than the default priority
@@ -1205,7 +1280,7 @@ object Assigner {
 
   /**
    * REQUIRES: `conf.preferredAssignerEnabled` is true.
-   * REQUIRES: `conf.preferredAssignerEtcdEndpoints` is non-empty.
+   * REQUIRES: `conf.etcdEndpoints` is non-empty.
    *
    * Returns a new preferred assigner store, or throws [[IllegalArgumentException]] if the `conf`
    * isn't valid for creating a preferred assigner store. See [[EtcdPreferredAssignerStore.create]]
@@ -1278,6 +1353,12 @@ object Assigner {
     getEtcdNamespace(conf, ASSIGNER_MEMBERSHIP_ETCD_NAMESPACE_SUFFIX)
   }
 
+  /** Returns the etcd namespace for this deployment's Assigner configuration records. */
+  private[dicer] def getAssignerConfigEtcdNamespace(
+      conf: DicerAssignerConf): EtcdClient.KeyNamespace = {
+    getEtcdNamespace(conf, ASSIGNER_CONFIG_ETCD_NAMESPACE_SUFFIX)
+  }
+
   /** Combines the deployment's store prefix with an etcd namespace suffix. */
   private def getEtcdNamespace(conf: DicerAssignerConf, suffix: String): EtcdClient.KeyNamespace = {
     val prefixSeparator: String = if (conf.storeNamespacePrefix.isEmpty) "" else "-"
@@ -1290,9 +1371,9 @@ object Assigner {
   private[this] def createEtcdClient(
       conf: DicerAssignerConf,
       etcdKeyNamespace: EtcdClient.KeyNamespace): EtcdClient = {
-    val endpoints: Seq[String] = conf.preferredAssignerEtcdEndpoints
+    val endpoints: Seq[String] = conf.etcdEndpoints
     val tlsOptionsOpt: Option[TLSOptions] =
-      if (conf.preferredAssignerEtcdSslEnabled) conf.dicerTlsOptions else None
+      if (conf.etcdSslEnabled) conf.dicerTlsOptions else None
     logger.info("Creating etcd client with endpoints: " + endpoints)
     EtcdClient.create(
       endpoints,

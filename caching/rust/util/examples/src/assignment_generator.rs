@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use caching_rust_util::watch_cell::WatchCell;
 use caching_rust_util::{caching_error_code, watch_cell, Clock};
@@ -207,12 +207,17 @@ impl StateMachine {
     }
 
     /// Schedules the next advance for when the oldest resource expires.
-    fn schedule_next_advance(&self, output: &mut StateMachineOutput<Action>) {
+    fn schedule_next_advance(
+        &self,
+        instant: Instant,
+        system_time: SystemTime,
+        output: &mut StateMachineOutput<Action>,
+    ) {
         // Schedule the next advance for when the oldest resource expires.
         if let Some((oldest_time, _)) = self.heartbeat_times.iter().next()
             && let Some(next_expiry_time) = oldest_time.checked_add(HEARTBEAT_TIMEOUT)
         {
-            output.ensure_advance_by(next_expiry_time);
+            output.ensure_advance_by_wall_time(next_expiry_time, instant, system_time);
         }
     }
 }
@@ -223,7 +228,8 @@ impl state_machine::StateMachine for StateMachine {
 
     fn advance(
         &mut self,
-        now: SystemTime,
+        instant: Instant,
+        system_time: SystemTime,
         events: Vec<Self::Event>,
     ) -> StateMachineOutput<Self::Action> {
         let mut output = StateMachineOutput::new();
@@ -232,13 +238,13 @@ impl state_machine::StateMachine for StateMachine {
         for event in events {
             match event {
                 Event::ResourceHeartbeat(resource) => {
-                    self.on_resource_heartbeat(resource, now);
+                    self.on_resource_heartbeat(resource, system_time);
                 }
             }
         }
         // After processing all events (including heartbeats), remove any stale
         // resources.
-        self.remove_stale_resources(now);
+        self.remove_stale_resources(system_time);
 
         // Generate a new assignment if necessary.
         if self.should_generate_assignment() {
@@ -246,7 +252,7 @@ impl state_machine::StateMachine for StateMachine {
         }
 
         // Schedule the next advance for when the oldest resource expires.
-        self.schedule_next_advance(&mut output);
+        self.schedule_next_advance(instant, system_time, &mut output);
 
         output
     }

@@ -46,15 +46,16 @@ fn test_in_explicit_cluster_with_invalid_cluster_uri() {
     // Test plan: Verify that `new_kubernetes_target` returns an error if the cluster URI is
     // invalid.
     for test_case in &TARGET_TEST_DATA.invalid_uri_test_cases {
-        println!("{}", test_case.description.as_ref().unwrap());
+        let description = test_case.description.as_ref().unwrap();
         let e =
             new_kubernetes_target(test_case.cluster_uri.as_ref().unwrap(), "softstore-storelet")
-                .unwrap_err();
+                .expect_err(description);
 
         let expected_error_message = test_case.expected_error_message.as_ref().unwrap();
         assert!(
             e.to_string().contains(expected_error_message),
-            "Expected error message containing {expected_error_message:?}, but was {:?}",
+            "{description}: Expected error message containing {expected_error_message:?}, but was \
+             {:?}",
             e.to_string()
         );
     }

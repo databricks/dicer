@@ -43,15 +43,24 @@ import com.databricks.caching.util.TestUtils
 import com.databricks.dicer.common.{AssignerServiceInfo, Assignment}
 import com.databricks.dicer.common.testing.{DicerAppIdentifierTestUtils}
 
+/**
+ * Tests AssignerMain service and etcd-bootstrapper startup paths against real etcd and a fake
+ * Kubernetes API server.
+ */
 class AssignerMainSuite extends DatabricksTest with TestName {
   val etcd: EtcdTestEnvironment = EtcdTestEnvironment.create()
 
+  /** Execution context on which [[fakeServer]] runs. */
   private val fakeServerSec: SequentialExecutionContext =
     SequentialExecutionContext.createWithDedicatedPool(
       name = "fake-k8s-assigner-main",
       alertOwnerTeam = AlertOwnerTeam.CACHING_TEAM_NAME
     )
+
+  /** Fake Kubernetes API server that the Assigners under test talk to. */
   private val fakeServer: FakeKubernetesServer = FakeKubernetesServer.createAndStart(fakeServerSec)
+
+  /** Factory for Kubernetes API clients that connect to [[fakeServer]]. */
   private val localClusterApiClientFactory: KubernetesApiClientFactory =
     new KubernetesApiClientFactory {
       override def create(): ApiClient = KubernetesTestUtils.buildApiClient(fakeServer)
@@ -105,16 +114,21 @@ class AssignerMainSuite extends DatabricksTest with TestName {
     }
   }
 
-  test("etcd bootstrapper initializes the preferred-assigner namespace") {
-    // Test plan: Verify that running AssignerMain in etcd_bootstrapper mode initializes the
-    // preferred-assigner EtcdClient namespace with its corresponding incarnation.
-    val conf = new DicerAssignerConf(
+  gridTest("etcd bootstrapper initializes each namespace with its own incarnation")(
+    Seq("", "untrusted")
+  ) { prefix: String =>
+    // Test plan: Bootstrap an empty store and a store with an existing PA watermark. Verify the
+    // exact keys and versions so a missing prefix or swapped incarnation is visible.
+    val conf: DicerAssignerConf = new DicerAssignerConf(
       Configs.parseMap(
         Map(
           "databricks.dicer.assigner.executionMode" -> "etcd_bootstrapper",
+          "databricks.dicer.assigner.storeNamespacePrefix" -> prefix,
           "databricks.dicer.assigner.preferredAssigner.storeIncarnation" -> 42,
-          "databricks.dicer.assigner.preferredAssigner.etcd.sslEnabled" -> false,
-          "databricks.dicer.assigner.preferredAssigner.etcd.endpoints" ->
+          "databricks.dicer.assigner.assignerMembership.storeIncarnation" -> 7,
+          "databricks.dicer.assigner.assignerConfig.storeIncarnation" -> 9,
+          "databricks.dicer.assigner.etcd.sslEnabled" -> false,
+          "databricks.dicer.assigner.etcd.endpoints" ->
           DatabricksObjectMapper.toJson(
             Seq(etcd.endpoint)
           )
@@ -122,22 +136,36 @@ class AssignerMainSuite extends DatabricksTest with TestName {
       )
     )
 
-    val result: Either[Assigner, Int] =
-      AssignerMain.staticForTest
+    def bootstrap(): Unit = {
+      val result: Either[Assigner, Int] = AssignerMain.staticForTest
         .wrappedMainInternal(conf, KubernetesApiClientFactory.localCluster())
-    assert(result == Right(EtcdBootstrapper.ExitCode.SUCCESS.value))
+      assert(result == Right(EtcdBootstrapper.ExitCode.SUCCESS.value))
+    }
 
-    assert(
-      etcd
-        .getKey(
-          EtcdKeyValueMapper.ForTest
-            .getVersionHighWatermarkKeyString(Assigner.getPreferredAssignerEtcdNamespace(conf))
-        )
-        .contains(
-          EtcdKeyValueMapper.ForTest
-            .toVersionValueString(EtcdClient.Version(42, UnixTimeVersion.MIN))
-        )
-    )
+    val base: String = if (prefix.isEmpty) "" else s"$prefix-"
+    val expected: Map[String, String] =
+      Map[String, Long](
+        "preferred-assigner" -> 42L,
+        "assigner-membership" -> 7L,
+        "assigner-config" -> 9L
+      ).map {
+        case (suffix, incarnation) =>
+          s"$base$suffix/__version_high_watermark" -> EtcdKeyValueMapper.ForTest
+            .toVersionValueString(
+              EtcdClient.Version(incarnation, UnixTimeVersion.MIN)
+            )
+      }
+    bootstrap()
+    assert(etcd.getAll() == expected)
+
+    etcd.deleteAll()
+    // No existing valid watermarks should be modified by the bootstrapper.
+    val paKey: String = s"${base}preferred-assigner/__version_high_watermark"
+    val existing: String =
+      EtcdKeyValueMapper.ForTest.toVersionValueString(EtcdClient.Version(52, 123))
+    etcd.put(paKey, existing)
+    bootstrap()
+    assert(etcd.getAll() == expected.updated(paKey, existing))
   }
 
   test("etcd bootstrapper exits with error when initialization fails") {
@@ -151,8 +179,8 @@ class AssignerMainSuite extends DatabricksTest with TestName {
       Configs.parseMap(
         Map(
           "databricks.dicer.assigner.executionMode" -> "etcd_bootstrapper",
-          "databricks.dicer.assigner.preferredAssigner.etcd.sslEnabled" -> false,
-          "databricks.dicer.assigner.preferredAssigner.etcd.endpoints" ->
+          "databricks.dicer.assigner.etcd.sslEnabled" -> false,
+          "databricks.dicer.assigner.etcd.endpoints" ->
           DatabricksObjectMapper.toJson(
             Seq(address)
           )
@@ -301,5 +329,10 @@ object AssignerMainSuite {
 
   /** Base config used in all tests that actually start the Assigner. */
   private[assigner] val BASE_CONFIG: Config =
-    Configs.parseMap(Map("databricks.dicer.assigner.rpc.port" -> 0))
+    Configs.parseMap(
+      Map(
+        "databricks.dicer.assigner.rpc.port" -> 0,
+        "databricks.dicer.assigner.preferredAssigner.rpcPort" -> 0
+      )
+    )
 }

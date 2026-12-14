@@ -81,7 +81,7 @@ case class Assignment @throws[IllegalArgumentException]()(
         s"to assignment generation $generation"
       }
     )
-    val fullAssignmentRequired = diffGeneration.incarnation != generation.incarnation ||
+    val fullAssignmentRequired: Boolean = diffGeneration.incarnation != generation.incarnation ||
       generation.incarnation.isLoose
     val diffSliceMap: DiffAssignmentSliceMap =
       if (fullAssignmentRequired) {
@@ -396,7 +396,7 @@ object Assignment {
       resourceIndexMap.get(resource) match {
         case Some(index) => index // given resource is already known
         case None =>
-          val index = resources.size
+          val index: Int = resources.size
           resources += resource
           resourceIndexMap.put(resource, index)
           index

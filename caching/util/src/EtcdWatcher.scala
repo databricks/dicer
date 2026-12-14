@@ -570,9 +570,7 @@ object EtcdWatcher {
      * [[handleWatchEvent()]] and delivers it to the callback if it is valid and newer than
      * the current latest known version.
      *
-     * In the event the key-value pair is invalid, the state machine will emit an action to cancel
-     * the watch. The cancellation status will be set to DATA_LOSS if the key is malformed, or
-     * FAILED_PRECONDITION if the key is incorrectly a global log versioned key.
+     * A malformed key cancels the watch with DATA_LOSS.
      *
      * Returns false if the value was invalid, true otherwise.
      *
@@ -613,30 +611,13 @@ object EtcdWatcher {
             true
         }
       } catch {
-        // Handle invalid VersionedValue.
         case _: IllegalArgumentException =>
-          try {
-            EtcdKeyValueMapper.parseGlobalLogVersionedKey(kv.getKey)
-            outputBuilder.appendAction(
-              DriverAction.CancelWatch(
-                Status.FAILED_PRECONDITION.withDescription(
-                  s"Expected versioned key but got global log versioned key: ${kv.getKey}"
-                )
-              )
+          outputBuilder.appendAction(
+            DriverAction.CancelWatch(
+              Status.DATA_LOSS.withDescription(s"Data corruption: malformed key: ${kv.getKey}")
             )
-            false
-          } catch {
-            case _: IllegalArgumentException =>
-              // The key is neither a regular versioned key nor a global log versioned key.
-              outputBuilder.appendAction(
-                DriverAction.CancelWatch(
-                  Status.DATA_LOSS.withDescription(
-                    s"Data corruption: malformed key: ${kv.getKey}"
-                  )
-                )
-              )
-              false
-          }
+          )
+          false
       } finally {
         val isWatchLagging: Boolean = latestBackupPollingVersionOpt.exists { backupPollingVersion =>
           backupPollingVersion.compare(latestWatchVersionOpt) > 0

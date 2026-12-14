@@ -479,6 +479,7 @@ class InternalDicerTestEnvironment private (
       val newConfig = TestAssigner.Config.create(
         assignerConf = oldConfig.assignerConf,
         designatedDicerAssignerRpcPort = Some(previousPort),
+        designatedPreferredAssignerRpcPort = Some(oldConfig.assignerConf.preferredAssignerRpcPort),
         preferredAssignerDriverConfig = oldConfig.preferredAssignerDriverConfig,
         preferredAssignerDriverFactoryOverride = oldConfig.preferredAssignerDriverFactoryOverride,
         assignerServiceInfoOpt = oldConfig.assignerServiceInfoOpt

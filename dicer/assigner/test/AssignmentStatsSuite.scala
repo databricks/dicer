@@ -37,6 +37,7 @@ import com.databricks.dicer.friend.Squid
 import com.databricks.testing.DatabricksTest
 import com.google.common.primitives.Longs
 
+/** Tests for [[AssignmentChangeStats]] and [[AssignmentLoadStats]]. */
 class AssignmentStatsSuite extends DatabricksTest with TestName {
 
   /** Clock used to determine assignment generations. */

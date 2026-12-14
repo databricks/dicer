@@ -37,7 +37,7 @@ case class SubsliceAnnotation(
       stateTransferOpt.map { transfer: Transfer =>
         transfer.toProto(resourceBuilder)
       }
-    val resourceIndex = resourceBuilder.getIndex(ownerResource)
+    val resourceIndex: Int = resourceBuilder.getIndex(ownerResource)
     SubsliceAnnotationP(
       resourceId = Some(resourceIndex),
       subslice = Some(subslice.toProto),

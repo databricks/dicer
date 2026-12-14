@@ -47,19 +47,25 @@ import com.google.protobuf.InvalidProtocolBufferException
 import scala.concurrent.duration._
 import scala.util.control.NonFatal
 
+/** Tests for [[ClientRequest]], [[ClientResponse]], [[SliceletData]] and their protos. */
 class ClientRequestSuite extends DatabricksTest {
 
+  /** Shared, language-neutral test data for [[ClientRequest]], from client_request_test_data. */
   private val CLIENT_REQUEST_TEST_DATA: ClientRequestTestDataP =
     loadTestData[ClientRequestTestDataP](
       "dicer/common/test/data/client_request_test_data.textproto"
     )
 
+  /** Shared, language-neutral test data for [[ClientResponse]], from client_response_test_data. */
   private val CLIENT_RESPONSE_TEST_DATA: ClientResponseTestDataP =
     loadTestData[ClientResponseTestDataP](
       "dicer/common/test/data/client_response_test_data.textproto"
     )
 
+  /** A valid Kubernetes cluster URI used as the cluster of test requests and Slicelets. */
   private val CLUSTER_URI1 = URI.create("kubernetes-cluster:test-env/cloud1/public/region8/clustertype2/01")
+
+  /** A valid Kubernetes cluster URI that differs from [[CLUSTER_URI1]]. */
   private val CLUSTER_URI2 = URI.create("kubernetes-cluster:test-env/cloud1/public/region1/clustertype3/01")
 
   test("Invalid ClientRequest") {
@@ -88,7 +94,7 @@ class ClientRequestSuite extends DatabricksTest {
       // Add the cluster URI to the proto for the test cases that do not have it.
       for (requestProto <- testCases) {
         // Determine the appropriate unmarshaller based on the request type
-        val unmarshaller = requestProto.subscriberDataP match {
+        val unmarshaller: TargetUnmarshaller = requestProto.subscriberDataP match {
           case SubscriberDataP.ClerkFields(_) =>
             // Clerk requests will be unmarshalled by the client unmarshaller.
             TargetUnmarshaller.CLIENT_UNMARSHALLER
@@ -163,8 +169,9 @@ class ClientRequestSuite extends DatabricksTest {
 
     for (caseP: ProtoValidityTestCaseP <- invalidCases) {
       val sliceLoadProto = caseP.sliceLoad.getOrElse(fail("expect non empty SliceLoadP"))
-      val expectedErrorMsg = caseP.expectedError.getOrElse(fail("expect non empty error message"))
-      val debugCaseName = caseP.debugName.getOrElse(fail("expect non empty debug name"))
+      val expectedErrorMsg: String =
+        caseP.expectedError.getOrElse(fail("expect non empty error message"))
+      val debugCaseName: String = caseP.debugName.getOrElse(fail("expect non empty debug name"))
 
       try {
         SliceMetrics.fromProto(sliceLoadProto)
@@ -327,7 +334,7 @@ class ClientRequestSuite extends DatabricksTest {
     val testCases: Seq[RoundTrippingTestCaseP] = CLIENT_RESPONSE_TEST_DATA.roundTrippingCases
 
     for (testCase <- testCases) {
-      val caseName = testCase.caseName.getOrElse(fail("expect a name for each test case"))
+      val caseName: String = testCase.caseName.getOrElse(fail("expect a name for each test case"))
       val responseProto = testCase.getClientResponse
       val response: ClientResponse = ClientResponse.fromProto(responseProto)
       val roundtrip: ClientResponseP = response.toProto

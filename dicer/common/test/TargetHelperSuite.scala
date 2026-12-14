@@ -2,6 +2,7 @@ package com.databricks.dicer.common
 
 import com.databricks.caching.util.TestUtils.loadTestData
 import com.databricks.dicer.common.test.ShouldServeRequestTargetTestDataP
+import com.databricks.dicer.common.test.ShouldServeRequestTargetTestDataP.TestCaseP
 import com.databricks.testing.DatabricksTest
 
 /** Tests for [[TargetHelper.shouldServeRequestTarget]] over shared test data. */
@@ -18,14 +19,14 @@ class TargetHelperSuite extends DatabricksTest {
     // test cases defined in TEST_DATA.
 
     // Cases that should not be served.
-    for (testCase <- TEST_DATA.shouldNotServeTestCases) {
+    for (testCase: TestCaseP <- TEST_DATA.shouldNotServeTestCases) {
       val localTarget = TargetHelper.fromProto(testCase.getLocalTarget)
       val requestTarget = TargetHelper.fromProto(testCase.getRequestTarget)
-      val description = testCase.description.getOrElse(
+      val description: String = testCase.description.getOrElse(
         throw new IllegalArgumentException("Require a description for test case")
       )
 
-      val shouldServe = TargetHelper.shouldServeRequestTarget(localTarget, requestTarget)
+      val shouldServe: Boolean = TargetHelper.shouldServeRequestTarget(localTarget, requestTarget)
       assert(
         !shouldServe,
         s"Test case '$description': Expected shouldServeRequestTarget(" +
@@ -34,14 +35,14 @@ class TargetHelperSuite extends DatabricksTest {
     }
 
     // Cases that should be served.
-    for (testCase <- TEST_DATA.shouldServeTestCases) {
+    for (testCase: TestCaseP <- TEST_DATA.shouldServeTestCases) {
       val localTarget = TargetHelper.fromProto(testCase.getLocalTarget)
       val requestTarget = TargetHelper.fromProto(testCase.getRequestTarget)
-      val description = testCase.description.getOrElse(
+      val description: String = testCase.description.getOrElse(
         throw new IllegalArgumentException("Require a description for test case")
       )
 
-      val shouldServe = TargetHelper.shouldServeRequestTarget(localTarget, requestTarget)
+      val shouldServe: Boolean = TargetHelper.shouldServeRequestTarget(localTarget, requestTarget)
       assert(
         shouldServe,
         s"Test case '$description': Expected shouldServeRequestTarget(" +

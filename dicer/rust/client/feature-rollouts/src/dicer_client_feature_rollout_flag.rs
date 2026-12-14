@@ -22,8 +22,8 @@ pub const SLICELET_LOAD_DISTRIBUTION_REPORT_FLAG_NAME: &str = "slicelet-load-dis
 pub trait DicerClientFeatureRolloutFlag: Send + Sync {
     /// Returns whether the feature identified by `flag_name` is enabled for `target` in the current
     /// region. Returns false when the feature has no configured rollout for the current region,
-    /// when `flag_name` matches no known feature, or when the deployment environment or region
-    /// cannot be resolved at process startup. In these unexpected cases, an CachingDegradedError
-    /// alert will be fired.
+    /// when `flag_name` matches no known feature, when the deployment environment or region
+    /// cannot be resolved at process startup, or when the configuration files cannot be loaded at
+    /// process startup. In these unexpected cases, an CachingDegradedError alert will be fired.
     fn is_enabled(&self, flag_name: &str, target: &Target) -> bool;
 }

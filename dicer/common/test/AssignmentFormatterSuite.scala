@@ -25,12 +25,16 @@ import com.databricks.caching.util.TestUtils.assertThrow
 import com.databricks.dicer.external.{Slice, SliceKey}
 import com.databricks.dicer.friend.{SliceMap, Squid}
 
+/**
+ * Golden tests for [[AssignmentFormatter]] and the toString of [[Assignment]], [[DiffAssignment]]
+ * and [[SliceAssignment]].
+ */
 class AssignmentFormatterSuite extends DatabricksTest {
 
   /** Returns the contents of the file at `path` as a string. */
   private def readFile(path: String): String = {
     val source = Source.fromFile(path, "UTF-8")
-    val result = source.mkString
+    val result: String = source.mkString
     source.close()
     result
   }
@@ -147,7 +151,7 @@ class AssignmentFormatterSuite extends DatabricksTest {
     )
 
     // Read the expected output from a file, the table has too many lines to fit in the Scala file.
-    val expectedOutput =
+    val expectedOutput: String =
       readFile("dicer/common/test/golden_files/assignment_with_many_intersections.txt")
     assert(
       assignment.toString() ==
@@ -684,7 +688,7 @@ class AssignmentFormatterSuite extends DatabricksTest {
     )
 
     // Read the expected output from a file, the table is too wide for the 100 character line limit.
-    val expectedOutput =
+    val expectedOutput: String =
       readFile("dicer/common/test/golden_files/assignment_with_top_keys_defined.txt")
     assert(
       builder.toString() ==
@@ -743,7 +747,7 @@ class AssignmentFormatterSuite extends DatabricksTest {
       squidFilterOpt = None
     )
     // Read the expected output from a file, the table is too wide for the 100 character line limit.
-    val expectedOutput =
+    val expectedOutput: String =
       readFile("dicer/common/test/golden_files/assignment_with_state_transfer.txt")
     assert(
       builder.toString() ==

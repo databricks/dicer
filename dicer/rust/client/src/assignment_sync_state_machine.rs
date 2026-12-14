@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use backoff::backoff::Backoff;
 use backoff::ExponentialBackoff;
@@ -498,12 +498,13 @@ impl AssignmentSyncStateMachine {
     /// Returns an error if unexpected internal errors occur, caller should fire an alert.
     fn on_advance_internal(
         &mut self,
-        now: SystemTime,
+        instant: Instant,
+        system_time: SystemTime,
         output: &mut StateMachineOutput<DriverAction>,
     ) {
         if let Some(latest_read_state) = &self.latest_read_state_opt {
             // There is an outstanding request.
-            if now >= latest_read_state.deadline {
+            if system_time >= latest_read_state.deadline {
                 // The outstanding request is at or past its deadline. Count it as
                 // `ResponseOutcome::TimedOut`, then clear `latest_read_state_opt` by calling
                 // `setup_retry` to ensure that a new watch request is initiated or scheduled below.
@@ -520,19 +521,19 @@ impl AssignmentSyncStateMachine {
                     ResponseOutcome::TimedOut,
                     ResponseHasAssignment::NoResponse,
                 );
-                self.setup_retry(now);
+                self.setup_retry(system_time);
             }
         }
         if let Some(latest_read_state) = &self.latest_read_state_opt {
             // There is an outstanding request. Make sure the state machine is advanced when it's at
             // its deadline. (Note that `latest_read_state_opt` would have been cleared above were
             // we already at or past the deadline.)
-            output.ensure_advance_by(latest_read_state.deadline);
-        } else if self.read_scheduler.try_acquire_read_permission(now) {
+            output.ensure_advance_by_wall_time(latest_read_state.deadline, instant, system_time);
+        } else if self.read_scheduler.try_acquire_read_permission(system_time) {
             // No read is outstanding, and we're due to start one.
             self.last_op_id += 1;
             let op_id: u64 = self.last_op_id;
-            let deadline: SystemTime = now + self.watch_rpc_timeout;
+            let deadline: SystemTime = system_time + self.watch_rpc_timeout;
 
             let sync_state: SyncAssignmentState = match self.assignment_opt.as_ref() {
                 Some(assignment)
@@ -595,7 +596,7 @@ impl AssignmentSyncStateMachine {
             // Update the last watch address if it's different from the current one.
             if self.last_watch_address_opt.as_ref() != self.redirect.address_opt() {
                 self.last_watch_address_opt = self.redirect.address_opt().cloned();
-                self.last_watch_address_used_since = now;
+                self.last_watch_address_used_since = system_time;
             }
 
             output.append_action(DriverAction::SendRequest(Box::new(SendRequestData {
@@ -604,10 +605,14 @@ impl AssignmentSyncStateMachine {
                 sync_assignment_state: sync_state,
                 watch_rpc_timeout: self.watch_rpc_timeout,
             })));
-            output.ensure_advance_by(deadline);
+            output.ensure_advance_by_wall_time(deadline, instant, system_time);
         } else {
             // No read is outstanding, too early to schedule. Call back at the next schedule time.
-            output.ensure_advance_by(self.read_scheduler.get_scheduled_time());
+            output.ensure_advance_by_wall_time(
+                self.read_scheduler.get_scheduled_time(),
+                instant,
+                system_time,
+            );
         }
     }
 
@@ -629,7 +634,12 @@ impl StateMachine for AssignmentSyncStateMachine {
     type Event = Event;
     type Action = DriverAction;
 
-    fn advance(&mut self, now: SystemTime, events: Vec<Event>) -> StateMachineOutput<DriverAction> {
+    fn advance(
+        &mut self,
+        instant: Instant,
+        system_time: SystemTime,
+        events: Vec<Event>,
+    ) -> StateMachineOutput<DriverAction> {
         if self.state == State::Cancelled {
             return StateMachineOutput::new(); // Returns an empty output.
         }
@@ -649,7 +659,7 @@ impl StateMachine for AssignmentSyncStateMachine {
             match event {
                 Event::ReadSuccessReceived(read_success) => {
                     self.on_read_success(
-                        now,
+                        system_time,
                         read_success.address_opt,
                         read_success.op_id,
                         read_success.response,
@@ -657,7 +667,7 @@ impl StateMachine for AssignmentSyncStateMachine {
                     );
                 }
                 Event::ReadFailureReceived(read_failure) => {
-                    self.on_read_failure(now, read_failure.op_id);
+                    self.on_read_failure(system_time, read_failure.op_id);
                 }
                 Event::WatchRequestReceived(watch_request) => {
                     self.on_watch_request(&watch_request, &mut output);
@@ -670,7 +680,7 @@ impl StateMachine for AssignmentSyncStateMachine {
             }
         }
 
-        self.on_advance_internal(now, &mut output);
+        self.on_advance_internal(instant, system_time, &mut output);
 
         output
     }

@@ -128,8 +128,13 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
   override protected def readPrometheusMetric(
       metricName: String,
       labels: Vector[(String, String)]): Double = {
-    // Shared tests read totals across response types when that label is not specified.
-    MetricUtils.getMetricValuesSum(CollectorRegistry.defaultRegistry, metricName, labels.toMap)
+    val samples = MetricUtils.getMetricSamplesFilteredByLabels(
+      CollectorRegistry.defaultRegistry,
+      metricName,
+      metricName,
+      labels.toMap
+    )
+    samples.headOption.fold(0.0)(_.value)
   }
 
   /**
@@ -188,24 +193,6 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
       .uri("/")
       .build()
   }
-
-  /** Reads the response histogram's count or sum by response type. */
-  private def readResponseHistogram(
-      suffix: String,
-      handlerLocation: Location = Location.Assigner): Map[String, Double] =
-    Vector("Assignment", "ReportServerGeneration", "EchoClientGeneration").map {
-      responseType: String =>
-        responseType -> readPrometheusMetric(
-          s"dicer_client_response_size_bytes_histogram_$suffix",
-          Vector(
-            "targetCluster" -> target.getTargetClusterLabel,
-            "targetName" -> target.getTargetNameLabel,
-            "targetInstanceId" -> target.getTargetInstanceIdLabel,
-            "handlerLocation" -> handlerLocation.toString,
-            "responseType" -> responseType
-          )
-        )
-    }.toMap
 
   /** Returns the assignment distribution latency histogram's current sum of all samples. */
   private def getAssignmentDistributionLatencySum: Double = {
@@ -539,44 +526,6 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
     assert(response.redirect.addressOpt.get == redirectURI)
   }
 
-  gridTest("Response histogram records both assignment encodings once")(
-    Seq(false, true)
-  ) { supportsSerializedAssignment: Boolean =>
-    // Test plan: Verify response counts and byte sums for both assignment encodings.
-    // The handler must return the available assignment without waiting for the timeout.
-    val state = TestState(handlerLocation = Location.Slicelet)
-    val assignment: Assignment = createRandomAssignment(42, Vector("pod0"))
-    state.cell.setValue(assignment)
-    val request: ClientRequest =
-      createClientRequest(Generation.EMPTY, ClerkData, "clerk").copy(
-        supportsSerializedAssignment = supportsSerializedAssignment
-      )
-    val future: Future[ClientResponseP] =
-      state.handler.handleWatch(createRPCContext(), request, state.cell)
-    AssertionWaiter("Assignment response and size histogram").await {
-      assert(future.isCompleted)
-      val responseP: ClientResponseP = future.value.get.get
-      assert(
-        ClientResponse.fromProto(responseP).syncState ==
-        SyncAssignmentState.KnownAssignment(assignment.toDiff(Generation.EMPTY))
-      )
-      assert(
-        readResponseHistogram("count", Location.Slicelet) == Map(
-          "Assignment" -> 1.0,
-          "ReportServerGeneration" -> 0.0,
-          "EchoClientGeneration" -> 0.0
-        )
-      )
-      assert(
-        readResponseHistogram("sum", Location.Slicelet) == Map(
-          "Assignment" -> responseP.serializedSize.toDouble,
-          "ReportServerGeneration" -> 0.0,
-          "EchoClientGeneration" -> 0.0
-        )
-      )
-    }
-  }
-
   test("Assignment request rate accepts Long.MaxValue and rejects non-positive values") {
     // Test plan: Verify that Long.MaxValue permits assignment requests across explicit refills.
     // Verify that zero and negative rates are rejected.
@@ -630,7 +579,7 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
     for (future: Future[ClientResponseP] <- futures) {
       assert(!future.isCompleted)
     }
-    assert(readResponseHistogram("count").values.sum == 0)
+    assert(getWatchResponseTypeCounts(Location.Assigner).values.sum == 0)
     state.sec.getClock.advanceBy(1.millisecond)
     AssertionWaiter("Initial assignment request burst").await {
       for (future: Future[ClientResponseP] <- futures) {
@@ -722,7 +671,7 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
       }
     }
     assert(
-      readResponseHistogram("count") == Map(
+      getWatchResponseTypeCounts(Location.Assigner) == Map(
         "Assignment" -> 1.0,
         "ReportServerGeneration" -> 4.0,
         "EchoClientGeneration" -> 7.0
@@ -771,7 +720,7 @@ class ScalaSubscriberHandlerSuite extends SubscriberHandlerSuiteBase {
         SyncAssignmentState.KnownGeneration(44)
       )
       assert(
-        readResponseHistogram("count") == Map(
+        getWatchResponseTypeCounts(Location.Assigner) == Map(
           "Assignment" -> 1.0,
           "ReportServerGeneration" -> 8.0,
           "EchoClientGeneration" -> 9.0

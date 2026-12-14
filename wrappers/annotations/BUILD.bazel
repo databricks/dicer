@@ -1,0 +1,10 @@
+load("@rules_java//java:java_library.bzl", "java_library")
+
+package(
+    default_visibility = ["//visibility:public"],
+)
+
+java_library(
+    name = "thread_safety_annotations",
+    srcs = ["src/ThreadSafetyAnnotations.java"],
+)

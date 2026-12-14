@@ -87,30 +87,26 @@ class SubscriberHandler private (
       target.getTargetInstanceIdLabel
     )
 
-  /** Cached children avoid label hashing on each response. */
-  private val clientResponseSizeChildren: Map[ResponseType, Histogram.Child] =
-    ResponseType.ALL.map { responseType: ResponseType =>
-      responseType -> SubscriberHandlerMetrics.clientResponseSizeBytes.labels(
-        target.getTargetClusterLabel,
-        target.getTargetNameLabel,
-        target.getTargetInstanceIdLabel,
-        handlerLocation.toString,
-        responseType.metricLabel
-      )
-    }.toMap
-
-  private val assignmentSizeLabels: Vector[String] = Vector(
+  private val handlerLabels: Vector[String] = Vector(
     target.getTargetClusterLabel,
     target.getTargetNameLabel,
     target.getTargetInstanceIdLabel,
     handlerLocation.toString
   )
+  private val clientResponseSizeChild: Histogram.Child =
+    SubscriberHandlerMetrics.clientResponseSizeBytes.labels(handlerLabels: _*)
+  private val watchResponseTypeChildren: Map[ResponseType, Counter.Child] =
+    ResponseType.ALL.map { responseType: ResponseType =>
+      responseType -> SubscriberHandlerMetrics.clientWatchResponseType.labels(
+        (handlerLabels :+ responseType.metricLabel): _*
+      )
+    }.toMap
   private val serializedAssignmentSizeChild: Histogram.Child =
-    SubscriberHandlerMetrics.serializedAssignmentSizeBytes.labels(assignmentSizeLabels: _*)
+    SubscriberHandlerMetrics.serializedAssignmentSizeBytes.labels(handlerLabels: _*)
   private val lastSerializedAssignmentSizeChild: Gauge.Child =
-    SubscriberHandlerMetrics.lastSerializedAssignmentSizeBytes.labels(assignmentSizeLabels: _*)
+    SubscriberHandlerMetrics.lastSerializedAssignmentSizeBytes.labels(handlerLabels: _*)
   private val speculativeDiffSizeChild: Histogram.Child =
-    SubscriberHandlerMetrics.speculativeDiffAssignmentSizeBytes.labels(assignmentSizeLabels: _*)
+    SubscriberHandlerMetrics.speculativeDiffAssignmentSizeBytes.labels(handlerLabels: _*)
 
   /**
    * Stores the assignment state proto and generation for the latest full assignment processed from
@@ -234,10 +230,9 @@ class SubscriberHandler private (
       }
       .map { response: WatchResponse =>
         val responseP: ClientResponseP = response.proto
-        // Record response size metrics using the cached histogram children, and alert if the
-        // response is near or exceeding the content length limit clients enforce.
         val responseSizeBytes: Int = responseP.serializedSize
-        clientResponseSizeChildren(response.responseType).observe(responseSizeBytes.toDouble)
+        clientResponseSizeChild.observe(responseSizeBytes.toDouble)
+        watchResponseTypeChildren(response.responseType).inc()
         if (responseSizeBytes >= SubscriberHandler.WATCH_RESPONSE_SIZE_ALERT_THRESHOLD_BYTES) {
           logger.alert(
             Severity.DEGRADED,
@@ -737,7 +732,7 @@ object SubscriberHandler {
     /** Echoes the client generation because the rate limit suppresses an assignment request. */
     case object EchoClientGeneration extends ResponseType("EchoClientGeneration")
 
-    /** All response types, used to initialize histogram children. */
+    /** All response types, used to initialize the counters. */
     val ALL: Vector[ResponseType] =
       Vector(Assignment, ReportServerGeneration, EchoClientGeneration)
   }
@@ -1134,12 +1129,21 @@ object SubscriberHandlerMetrics {
 
   /**
    * Histogram of the sizes, in bytes, of the [[ClientResponseP]] protos distributed by subscriber
-   * handlers, labeled by target, handler location and response type.
+   * handlers, labeled by target and handler location.
    */
   private[common] val clientResponseSizeBytes: Histogram = Histogram
     .build()
     .name("dicer_client_response_size_bytes_histogram")
     .help("Size of ClientResponseP protos distributed by SubscriberHandler in bytes")
+    .labelNames("targetCluster", "targetName", "targetInstanceId", "handlerLocation")
+    .buckets(SERIALIZED_ASSIGNMENT_SIZE_BUCKETS: _*)
+    .register()
+
+  /** Counts completed watch responses by target, handler location, and response type. */
+  private[common] val clientWatchResponseType: Counter = Counter
+    .build()
+    .name("dicer_client_watch_response_type_total")
+    .help("Number of completed watch responses by response type")
     .labelNames(
       "targetCluster",
       "targetName",
@@ -1147,7 +1151,6 @@ object SubscriberHandlerMetrics {
       "handlerLocation",
       "responseType"
     )
-    .buckets(SERIALIZED_ASSIGNMENT_SIZE_BUCKETS: _*)
     .register()
 
   /**

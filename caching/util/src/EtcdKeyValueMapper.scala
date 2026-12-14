@@ -24,8 +24,6 @@ object EtcdKeyValueMapper {
     Vector("^[0-9A-F]{16}$".r, "^[0-9A-F]{16}$".r)
   private val VERSIONED_KEY_PATTERN: Vector[Regex] =
     Vector("^.+?$".r, "^.+?$".r, "^[0-9A-F]{16}$".r, "^[0-9A-F]{16}$".r)
-  private val GLOBAL_LOG_VERSIONED_KEY_PATTERN: Vector[Regex] =
-    Vector("^.+?$".r, "^.+?$".r, "^[0-9A-F]{16}$".r, "^[0-9A-F]{16}$".r, "^.+?$".r)
 
   /**
    * Special characters which need to be encoded in etcd keys. The encoding uses standard
@@ -64,14 +62,12 @@ object EtcdKeyValueMapper {
   }
 
   /**
-   * Parses a versioned application key as Left or a global log key as Right, returning None for
-   * client metadata.
+   * Parses a versioned application key, returning None for client metadata.
    *
    * @throws IllegalArgumentException if the key has an unrecognized format or invalid UTF-8.
    */
   @throws[IllegalArgumentException]
-  private[util] def parseKey(
-      bytes: ByteSequence): Option[Either[ParsedVersionedKey, ParsedGlobalLogVersionedKey]] = {
+  private[util] def parseKey(bytes: ByteSequence): Option[ParsedVersionedKey] = {
     val components: Vector[String] = KeyPath.fromEtcdKeyByteSequence(bytes).components
     components match {
       // Namespace metadata: namespace/__version_high_watermark.
@@ -79,9 +75,7 @@ object EtcdKeyValueMapper {
       // Per-key metadata: namespace/key/version.
       case Vector(_, _, "version") => None
       // Application value: namespace/key/highBits/lowBits.
-      case Vector(_, _, _, _) => Some(Left(parseVersionedKey(bytes)))
-      // Global log entry: namespace/logName/highBits/lowBits/applicationKey.
-      case Vector(_, _, _, _, _) => Some(Right(parseGlobalLogVersionedKey(bytes)))
+      case Vector(_, _, _, _) => Some(parseVersionedKey(bytes))
       case _ =>
         throw new IllegalArgumentException(s"Unrecognized etcd key: $components")
     }
@@ -177,27 +171,6 @@ object EtcdKeyValueMapper {
   }
 
   /**
-   * Returns the etcd key (in bytes) to use for the key-value pair storing the value of the global
-   * log entry in `logName` with the given `version` and `scopedKey`.
-   *
-   * For example for a log "__recall_log", scoped key "ns/target-foo", and key version
-   * Version(high=0x2,0x18C82CB0BDE), yields:
-   * "ns/__recall_log/0000000000000002/0000018C82CB0BDE/target-foo"
-   */
-  private[util] def getGlobalLogVersionedKeyBytes(
-      logName: String,
-      version: Version,
-      scopedKey: ScopedKey): ByteSequence = {
-    val highBitsString = toFixedWidthString(version.highBits)
-    val lowBitsString = toFixedWidthString(version.lowBits.value)
-    val keyPath =
-      KeyPath(
-        Vector(scopedKey.namespace.value, logName, highBitsString, lowBitsString, scopedKey.key)
-      )
-    keyPath.toEtcdKeyByteSequence
-  }
-
-  /**
    * Attempts inverse of [[getVersionValueBytes()]].
    *
    * @throws IllegalArgumentException if parsing failed.
@@ -275,58 +248,6 @@ object EtcdKeyValueMapper {
       case _ =>
         throw new IllegalArgumentException(
           s"versioned key did not have the expected format: $versionedKeyPath"
-        )
-    }
-  }
-
-  /**
-   * Represents the parts of a parsed global log versioned key. See
-   * [[getGlobalLogVersionedKeyBytes()]].
-   */
-  private[util] case class ParsedGlobalLogVersionedKey(
-      logName: String,
-      version: Version,
-      applicationKey: ScopedKey)
-
-  /**
-   * Attempts inverse of [[getGlobalLogVersionedKeyBytes()]].
-   *
-   * @throws IllegalArgumentException if parsing failed.
-   */
-  @throws[IllegalArgumentException]
-  private[util] def parseGlobalLogVersionedKey(bytes: ByteSequence): ParsedGlobalLogVersionedKey = {
-    val globalLogVersionedKeyPath: Vector[String] =
-      KeyPath.fromEtcdKeyByteSequence(bytes).components
-
-    // The global log versioned key path should have 5 components: namespace, log name, high bits,
-    // low bits, key. Check that the key path has the expected format and number of components
-    // before attempting to parse it.
-    {
-      if (globalLogVersionedKeyPath.size != GLOBAL_LOG_VERSIONED_KEY_PATTERN.size) {
-        // The global log versioned key path has the wrong number of components.
-        None
-      } else {
-        // Check that each component matches the expected pattern.
-        if (GLOBAL_LOG_VERSIONED_KEY_PATTERN.zip(globalLogVersionedKeyPath).forall {
-            case (pattern, value) => pattern.pattern.matcher(value).matches()
-          }) {
-          Some(globalLogVersionedKeyPath)
-        } else {
-          None
-        }
-      }
-    } match {
-      case Some(Vector(namespace, logName, highBitsString, lowBitsString, key)) =>
-        val highBits: Long = parseVersionPieceHexString(highBitsString)
-        val lowBits: Long = parseVersionPieceHexString(lowBitsString)
-        ParsedGlobalLogVersionedKey(
-          logName,
-          Version(highBits, lowBits),
-          ScopedKey(EtcdClient.KeyNamespace(namespace), key)
-        )
-      case _ =>
-        throw new IllegalArgumentException(
-          s"global log versioned key did not have the expected format: $globalLogVersionedKeyPath"
         )
     }
   }

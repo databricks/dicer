@@ -1,11 +1,13 @@
 package com.databricks.dicer.demo.client
 
+import java.util.concurrent.TimeoutException
+
 import scala.concurrent.{Await, Future}
 import scala.concurrent.duration._
 import scala.util.Random
 import scala.util.control.NonFatal
 
-import io.grpc.{Grpc, InsecureChannelCredentials, ManagedChannelBuilder}
+import io.grpc.{Grpc, InsecureChannelCredentials, ManagedChannelBuilder, StatusRuntimeException}
 
 import com.databricks.DatabricksMain
 import com.databricks.api.proto.dicer.demo.{
@@ -72,6 +74,9 @@ object DemoClientMain extends DatabricksMain("dicer-demo-client") {
    */
   private val loadShifter = new LoadShifter(numKeys = NUM_KEYS)
 
+  /** Random generator for keys and operations. */
+  private val random: Random = new Random()
+
   override def wrappedMain(args: Array[String]): Unit = {
     val conf = new DemoClientConf("dicer-demo-client", rawConfig)
     val target = Target(DemoCommon.TARGET_NAME)
@@ -119,18 +124,20 @@ object DemoClientMain extends DatabricksMain("dicer-demo-client") {
     Await.result(clerk.ready, CLERK_READY_TIMEOUT)
     logger.info("Clerk is ready, starting request loop")
 
-    val random: Random = new Random()
-    var requestCounter: Long = 0L
+    runRequestLoop(clerk)
+  }
 
-    // Continuous loop sending requests to random keys.
+  /**
+   * Sends requests for random keys through `clerk`, at most MAX_QPS per second. Never returns.
+   *
+   * @param clerk Clerk that finds the server for each key
+   */
+  private def runRequestLoop(clerk: Clerk[DemoServiceGrpc.DemoServiceStub]): Unit = {
+    var requestNumber: Long = 0L
     while (true) {
       val startTime: Long = System.currentTimeMillis()
-      requestCounter += 1
-      val uniform: Double = random.nextDouble()
-      // Bias the keys towards lower values (simulating a non-uniform key distribution).
-      val baseKey: Long = (NUM_KEYS * math.pow(uniform, 4.0)).toLong
-      val key: Long = loadShifter.shiftKey(baseKey)
-      val sliceKey: SliceKey = DemoCommon.toSliceKey(key)
+      requestNumber += 1
+      val key: Long = pickKey()
 
       // Randomly select operation: 60% GET, 30% PUT, 10% DELETE.
       val opSelection: Double = random.nextDouble()
@@ -139,60 +146,98 @@ object DemoClientMain extends DatabricksMain("dicer-demo-client") {
         else if (opSelection < 0.90) Operation.PUT
         else Operation.DELETE
 
-      // Use Clerk to find the server for this key.
-      clerk.getStubForKey(sliceKey) match {
-        case Some(stub) =>
-          try {
-            val logDetails: String = operation match {
-              case Operation.GET =>
-                val request: GetValueRequestP = GetValueRequestP(key = Some(key))
-                val responseFuture: Future[GetValueResponseP] = stub.getValue(request)
-                val response: GetValueResponseP = Await.result(responseFuture, REQUEST_TIMEOUT)
-                f"Key=$key%4d, Value=${response.value}"
-
-              case Operation.PUT =>
-                val value: String = s"Value-$key-${System.currentTimeMillis()}"
-                val request: PutValueRequestP =
-                  PutValueRequestP(key = Some(key), value = Some(value))
-                val responseFuture: Future[PutValueResponseP] = stub.putValue(request)
-                Await.result(responseFuture, REQUEST_TIMEOUT)
-                f"Key=$key%4d, Value=$value"
-
-              case Operation.DELETE =>
-                val request: DeleteValueRequestP = DeleteValueRequestP(key = Some(key))
-                val responseFuture: Future[DeleteValueResponseP] = stub.deleteValue(request)
-                Await.result(responseFuture, REQUEST_TIMEOUT)
-                f"Key=$key%4d"
-            }
-
-            val latencyMs: Long = System.currentTimeMillis() - startTime
-
-            prefixLogger.info(
-              f"Request #$requestCounter: Op=$operation%6s, $logDetails, Latency=${latencyMs}ms",
-              every = 1.second
-            )
-          } catch {
-            case NonFatal(e) =>
-              val latencyMs: Long = System.currentTimeMillis() - startTime
-              prefixLogger.error(
-                f"Request #$requestCounter: Op=$operation%6s, Key=$key%4d, " +
-                s"ERROR: ${e.getMessage}, Latency=${latencyMs}ms"
-              )
-          }
-
-        case None =>
-          prefixLogger.error(
-            f"Request #$requestCounter: Op=$operation%6s, Key=$key%4d. " +
-            s"Unexpected: could not get stub for key even though Clerk is ready",
-            every = 1.second
-          )
-      }
+      sendAndLogRequest(clerk, requestNumber, operation, key)
 
       // Rate limiting: sleep to maintain target QPS.
       val iterationDurationMillis: Long = System.currentTimeMillis() - startTime
       if (iterationDurationMillis < MIN_DELAY.toMillis) {
         Thread.sleep(MIN_DELAY.toMillis - iterationDurationMillis)
       }
+    }
+  }
+
+  /** Picks a key in [0, NUM_KEYS) non-uniformly at random, shifted by [[loadShifter]]. */
+  private def pickKey(): Long = {
+    val uniform: Double = random.nextDouble()
+    // Bias the keys towards lower values (simulating a non-uniform key distribution).
+    val baseKey: Long = (NUM_KEYS * math.pow(uniform, 4.0)).toLong
+    loadShifter.shiftKey(baseKey)
+  }
+
+  /**
+   * Sends `operation` for `key` to the server that `clerk` picks, and logs the outcome.
+   *
+   * @param clerk Clerk that finds the server for `key`
+   * @param requestNumber Sequence number of this request, for the log
+   * @param operation Operation to send
+   * @param key Key to send the operation for
+   */
+  private def sendAndLogRequest(
+      clerk: Clerk[DemoServiceGrpc.DemoServiceStub],
+      requestNumber: Long,
+      operation: Operation,
+      key: Long): Unit = {
+    val startTime: Long = System.currentTimeMillis()
+    val sliceKey: SliceKey = DemoCommon.toSliceKey(key)
+    clerk.getStubForKey(sliceKey) match {
+      case Some(stub) =>
+        try {
+          val logDetails: String = callServer(stub, operation, key)
+          val latencyMs: Long = System.currentTimeMillis() - startTime
+          prefixLogger.info(
+            f"Request #$requestNumber: Op=$operation%6s, $logDetails, Latency=${latencyMs}ms",
+            every = 1.second
+          )
+        } catch {
+          case NonFatal(e) =>
+            val latencyMs: Long = System.currentTimeMillis() - startTime
+            prefixLogger.error(
+              f"Request #$requestNumber: Op=$operation%6s, Key=$key%4d, " +
+              s"ERROR: ${e.getMessage}, Latency=${latencyMs}ms"
+            )
+        }
+
+      case None =>
+        prefixLogger.error(
+          f"Request #$requestNumber: Op=$operation%6s, Key=$key%4d. " +
+          s"Unexpected: could not get stub for key even though Clerk is ready",
+          every = 1.second
+        )
+    }
+  }
+
+  /**
+   * Sends `operation` for `key` through `stub`, and returns the request details to log.
+   *
+   * @param stub Stub for the server that owns `key`
+   * @param operation Operation to send
+   * @param key Key to send the operation for
+   */
+  @throws[TimeoutException]("if the server does not respond within REQUEST_TIMEOUT")
+  @throws[StatusRuntimeException]("if the request fails")
+  private def callServer(
+      stub: DemoServiceGrpc.DemoServiceStub,
+      operation: Operation,
+      key: Long): String = {
+    operation match {
+      case Operation.GET =>
+        val request: GetValueRequestP = GetValueRequestP(key = Some(key))
+        val responseFuture: Future[GetValueResponseP] = stub.getValue(request)
+        val response: GetValueResponseP = Await.result(responseFuture, REQUEST_TIMEOUT)
+        f"Key=$key%4d, Value=${response.value}"
+
+      case Operation.PUT =>
+        val value: String = s"Value-$key-${System.currentTimeMillis()}"
+        val request: PutValueRequestP = PutValueRequestP(key = Some(key), value = Some(value))
+        val responseFuture: Future[PutValueResponseP] = stub.putValue(request)
+        Await.result(responseFuture, REQUEST_TIMEOUT)
+        f"Key=$key%4d, Value=$value"
+
+      case Operation.DELETE =>
+        val request: DeleteValueRequestP = DeleteValueRequestP(key = Some(key))
+        val responseFuture: Future[DeleteValueResponseP] = stub.deleteValue(request)
+        Await.result(responseFuture, REQUEST_TIMEOUT)
+        f"Key=$key%4d"
     }
   }
 }

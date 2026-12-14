@@ -97,17 +97,30 @@ import com.databricks.dicer.assigner.AssignerSuite.{
 }
 import com.databricks.dicer.common.SubscriberHandler.MetricsKey
 
+/**
+ * Tests the Assigner's watch RPC handling, generator configuration, ZPages and target routing,
+ * using an in-process test Assigner.
+ */
 class AssignerSuite extends DatabricksTest with TestName {
   import AssignerSuite.{WATCH_RPC_TIMEOUT, ASSIGNER_CLUSTER_URI, performWatchCallSync}
 
+  /** Configuration of the suite's test Assigner. */
   private val testAssignerConf: TestAssigner.Config = TestAssigner.Config.create()
+
+  /** Test environment running the suite's Assigner with [[testAssignerConf]]. */
   private val testEnv =
     InternalDicerTestEnvironment.create(
       config = testAssignerConf,
       assignerClusterUri = ASSIGNER_CLUSTER_URI
     )
+
+  /** The Assigner of [[testEnv]]. */
   private val testAssigner: TestAssigner = testEnv.testAssigner
+
+  /** Watch stub for the suite's Assigner, created in beforeAll. */
   private var stub: AssignmentServiceStub = _
+
+  /** Logger for the suite. */
   private val log = PrefixLogger.create(getClass, "")
 
   /** Manages the creation of watch stubs for this test suite. */
@@ -415,6 +428,7 @@ class AssignerSuite extends DatabricksTest with TestName {
     val assignerConf = new DicerAssignerConf(
       Configs.parseMap(
         "databricks.dicer.assigner.rpc.port" -> 0,
+        "databricks.dicer.assigner.preferredAssigner.rpcPort" -> 0,
         "databricks.dicer.library.server.keystore" -> TestTLSOptions.serverKeystorePath,
         "databricks.dicer.library.server.truststore" -> TestTLSOptions.serverTruststorePath
       )
@@ -1470,17 +1484,6 @@ class AssignerSuite extends DatabricksTest with TestName {
 }
 
 object AssignerSuite {
-
-  /**
-   * Factories for the targets used by the cluster location test.
-   *
-   * @param createSliceletTarget Creates the target, by name, as the Slicelets know it.
-   * @param createRemoteAssignerTarget Creates the target, by name, as the Assigner knows the
-   *                                   target of the remote cluster Slicelets.
-   */
-  private case class ClusterLocationTargetFactories(
-      createSliceletTarget: String => Target,
-      createRemoteAssignerTarget: String => Target)
 
   /**
    * Timeout for the Watch RPC from a client perspective. Set to a larger value than used in

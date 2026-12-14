@@ -2,7 +2,7 @@ use std::any::Any;
 use std::mem;
 use std::panic::AssertUnwindSafe;
 use std::sync::MutexGuard;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use std::vec::Vec;
 
 use tokio::sync::{mpsc, oneshot};
@@ -136,7 +136,8 @@ impl<M: StateMachine> StateMachineDriver<M> {
     ///
     /// # Arguments
     ///
-    ///  * `clock` - The clock used to provide current time to the state machine
+    ///  * `clock` - The clock that supplies the monotonic and wall-clock times
+    ///    passed to the state machine and that times the driver's waits
     ///  * `machine` - The passive state machine implementation
     ///  * `alert_owner_team` - The team used for alert routing on panics
     pub fn new(clock: Clock, machine: M, alert_owner_team: AlertOwnerTeam) -> Self {
@@ -149,7 +150,7 @@ impl<M: StateMachine> StateMachineDriver<M> {
 
         // The state machine should be advanced immediately on start, even if
         // there are no pending events.
-        let next_time_opt = Some(clock.now());
+        let next_time_opt = Some(clock.instant());
         let runner = Runner {
             clock,
             input_receiver,
@@ -279,13 +280,22 @@ pub trait StateMachine: Send + 'static {
     type Event: Send + 'static;
     type Action: Send + 'static;
 
-    /// Processes new input events received by the driver as of `now`. If the
+    /// Processes new input events received by the driver as of `instant`. If the
     /// previous `StateMachineOutput` had a `next_time_opt` value and no events
     /// have been received in the interim, `advance` may be called with an
     /// empty batch.
+    ///
+    /// # Arguments
+    ///
+    ///  * `instant` - The driver's current monotonic time. Use it for durations
+    ///    and for [`StateMachineOutput::ensure_advance_by`].
+    /// * `system_time` - The current wall-clock time. Use it for timestamps and
+    ///   logging. It can jump forward or backward.
+    ///  * `events` - The events received since the previous call, in order.
     fn advance(
         &mut self,
-        now: SystemTime,
+        instant: Instant,
+        system_time: SystemTime,
         events: Vec<Self::Event>,
     ) -> StateMachineOutput<Self::Action>;
 }
@@ -294,7 +304,7 @@ pub trait StateMachine: Send + 'static {
 pub struct StateMachineOutput<Action> {
     actions: Vec<Action>,
 
-    next_time_opt: Option<SystemTime>,
+    next_time_opt: Option<Instant>,
 }
 
 impl<Action> StateMachineOutput<Action> {
@@ -311,8 +321,8 @@ impl<Action> StateMachineOutput<Action> {
         &self.actions
     }
 
-    /// The next time the state machine should be advanced by calling
-    /// [`StateMachine::advance`], assuming that no other signals are
+    /// The next monotonic time at which the state machine should be advanced by
+    /// calling [`StateMachine::advance`], assuming that no other signals are
     /// received in the meantime. As documented in [`StateMachine::advance`],
     /// it's correct (though wasteful) to advance earlier, and correct (though
     /// possibly sub-optimal) to advance later.
@@ -328,12 +338,12 @@ impl<Action> StateMachineOutput<Action> {
     /// This value supersedes any `next_time_opt` values that were previously
     /// returned by the state machine: it is ok for the state machine to say
     /// "call me later", "call me earlier", or "call me never".
-    pub fn next_time_opt(&self) -> Option<SystemTime> {
+    pub fn next_time_opt(&self) -> Option<Instant> {
         self.next_time_opt
     }
 
     /// Ensures that the state machine is advanced at `next_time` or earlier.
-    pub fn ensure_advance_by(&mut self, next_time: SystemTime) {
+    pub fn ensure_advance_by(&mut self, next_time: Instant) {
         match self.next_time_opt {
             Some(current_next_time) => {
                 if next_time < current_next_time {
@@ -343,6 +353,26 @@ impl<Action> StateMachineOutput<Action> {
             None => {
                 self.next_time_opt = Some(next_time);
             }
+        }
+    }
+
+    /// Ensures that the state machine is advanced at the wall-clock time `next_wall_time` or
+    /// earlier. Note this is a temporary helper during the transition to using `Instant` for
+    /// `ensure_advance_by`, and will be removed soon. `instant` and `system_time` must be the times
+    /// passed to the current [`StateMachine::advance`] call. A deadline at or before `system_time`
+    /// makes the driver advance the state machine at once.
+    pub fn ensure_advance_by_wall_time(
+        &mut self,
+        next_wall_time: SystemTime,
+        instant: Instant,
+        system_time: SystemTime,
+    ) {
+        let delay: Duration = next_wall_time
+            .duration_since(system_time)
+            .unwrap_or(Duration::ZERO);
+        // A delay too long to add to `instant` means that the deadline never comes.
+        if let Some(next_time) = instant.checked_add(delay) {
+            self.ensure_advance_by(next_time);
         }
     }
 
@@ -383,7 +413,7 @@ struct Runner<M: StateMachine> {
     clock: Clock,
     input_receiver: mpsc::UnboundedReceiver<Input<M>>,
     machine: M,
-    next_time_opt: Option<SystemTime>,
+    next_time_opt: Option<Instant>,
     /// The team used for alert routing on panics.
     alert_owner_team: AlertOwnerTeam,
     logger: PrefixLogger,
@@ -402,13 +432,11 @@ impl<M: StateMachine> Runner<M> {
     /// handler since `Fn::call` only needs `&self`.
     async fn run(&mut self, mut action_handler: impl Fn(Vec<M::Action>) + Send + 'static) {
         loop {
-            let now = self.clock.now();
+            let instant: Instant = self.clock.instant();
             let sleep_for: Duration = match self.next_time_opt {
-                // duration_since returns an error when next_time is earlier
-                // than now, so we use Duration::ZERO instead, indicating that
-                // the state machine should be advanced immediately, even if
-                // there are no pending events.
-                Some(next_time) => next_time.duration_since(now).unwrap_or(Duration::ZERO),
+                // A zero duration (next_time is at or before instant) indicates that the state
+                // machine should be advanced immediately, even if there are no pending events.
+                Some(next_time) => next_time.saturating_duration_since(instant),
                 None => Duration::MAX,
             };
             let mut inputs: Vec<Input<M>> = vec![];
@@ -432,7 +460,8 @@ impl<M: StateMachine> Runner<M> {
                 }
             }
 
-            let now = self.clock.now();
+            let instant: Instant = self.clock.instant();
+            let system_time: SystemTime = self.clock.now();
 
             // Process the events and inputs in order. Since the state machine
             // accepts event batches, we break them into batches potentially
@@ -447,7 +476,12 @@ impl<M: StateMachine> Runner<M> {
                         // Flush any accumulated events to the state machine
                         // before calling the accessor to preserve ordering.
                         if !self
-                            .maybe_advance(&mut action_handler, now, mem::take(&mut events))
+                            .maybe_advance(
+                                &mut action_handler,
+                                instant,
+                                system_time,
+                                mem::take(&mut events),
+                            )
                             .await
                         {
                             return;
@@ -457,7 +491,10 @@ impl<M: StateMachine> Runner<M> {
                 }
             }
             // Flush the remaining events (if any).
-            if !self.maybe_advance(&mut action_handler, now, events).await {
+            if !self
+                .maybe_advance(&mut action_handler, instant, system_time, events)
+                .await
+            {
                 return;
             }
         } // loop
@@ -475,18 +512,24 @@ impl<M: StateMachine> Runner<M> {
     async fn maybe_advance(
         &mut self,
         action_handler: &mut (impl Fn(Vec<M::Action>) + Send + 'static),
-        now: SystemTime,
+        instant: Instant,
+        system_time: SystemTime,
         events: Vec<M::Event>,
     ) -> bool {
         // When there are no events, advance only if next time is due.
-        if events.is_empty() && self.next_time_opt.is_none_or(|next_time| now < next_time) {
+        if events.is_empty()
+            && self
+                .next_time_opt
+                .is_none_or(|next_time| instant < next_time)
+        {
             return true;
         }
         // Safety(UnwindSafe): if advance panics, the machine may be in an
         // inconsistent state, but we return false and run() exits immediately,
         // dropping the machine without further use.
-        let advance_result =
-            std::panic::catch_unwind(AssertUnwindSafe(|| self.machine.advance(now, events)));
+        let advance_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.machine.advance(instant, system_time, events)
+        }));
         let output = match advance_result {
             Ok(output) => output,
             Err(payload) => {

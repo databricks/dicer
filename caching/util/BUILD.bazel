@@ -944,14 +944,12 @@ scala_library(
     exports = [
         "//wrappers/logging:sourcecode",
         "//wrappers/util:async_test_helpers",
-        "//wrappers/util:databricks-test",
     ],
     testonly = True,
     deps = [
         ":prefix_logger",
         "//wrappers/logging:sourcecode",
         "//wrappers/util:async_test_helpers",
-        "//wrappers/util:databricks-test",
     ],
 )
 
@@ -1024,10 +1022,13 @@ scala_library(
     deps = [
         ":prefix_logger",
         "//wrappers/rpc:client",
-        "//wrappers/util:async_test_helpers",
-        "//wrappers/util:databricks-test",
         "//wrappers/util:reflection",
         "@com_google_protobuf_protobuf_java",
+        "@io_bazel_rules_scala_scalactic",
+        "@io_bazel_rules_scala_scalatest",
+        "@io_bazel_rules_scala_scalatest_compatible",
+        "@io_bazel_rules_scala_scalatest_core",
+        "@io_bazel_rules_scala_scalatest_funsuite",
         "@maven//:com_google_code_findbugs_jsr305",
         "@maven//:com_google_guava_guava",
         "@scala_proto_rules_grpc_api",

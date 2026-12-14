@@ -202,14 +202,26 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
       version: Long = Version.LATEST_VERSION): Long =
     getNumSubscribers(handlerTarget, "Slicelet", handlerLocation, version)
 
-  /** Labels shared by assignment and response size metrics for this target and location. */
-  private def sizeMetricLabels(target: Target, location: Location): Vector[(String, String)] = {
+  /** Labels that identify the target and location of a subscriber handler. */
+  private def handlerMetricLabels(target: Target, location: Location): Vector[(String, String)] = {
     Vector(
       "targetCluster" -> target.getTargetClusterLabel,
       "targetName" -> target.getTargetNameLabel,
       "targetInstanceId" -> target.getTargetInstanceIdLabel,
       "handlerLocation" -> location.toString
     )
+  }
+
+  /** Reads the completed watch response count for each response type. */
+  protected def getWatchResponseTypeCounts(location: Location): Map[String, Double] = {
+    val labels: Vector[(String, String)] = handlerMetricLabels(target, location)
+    Vector("Assignment", "ReportServerGeneration", "EchoClientGeneration").map {
+      responseType: String =>
+        responseType -> readPrometheusMetric(
+          "dicer_client_watch_response_type_total",
+          labels :+ ("responseType" -> responseType)
+        )
+    }.toMap
   }
 
   /**
@@ -882,8 +894,28 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
   test("Server returns correct proto variant based on supportsSerializedAssignment") {
     // Test plan: Verify that when supportsSerializedAssignment=true, the server returns a
     // KnownSerializedAssignment proto, and when false, a KnownAssignment proto. Both responses
-    // should decode to the same DiffAssignment.
+    // should decode to the same DiffAssignment. Check the counts and sizes after each reply.
     val driver = createDriver(Location.Slicelet, target)
+    val labels: Vector[(String, String)] = handlerMetricLabels(target, Location.Slicelet)
+
+    def checkResponseMetrics(responses: ClientResponseP*): Unit = {
+      assert(
+        readPrometheusMetric("dicer_client_response_size_bytes_histogram_count", labels) ==
+        responses.size
+      )
+      assert(
+        readPrometheusMetric("dicer_client_response_size_bytes_histogram_sum", labels) ==
+        responses.map(_.serializedSize.toDouble).sum
+      )
+      assert(
+        getWatchResponseTypeCounts(Location.Slicelet) == Map(
+          "Assignment" -> responses.size.toDouble,
+          "ReportServerGeneration" -> 0.0,
+          "EchoClientGeneration" -> 0.0
+        )
+      )
+    }
+
     val assignment: Assignment = createRandomAssignment(
       generation = Generation(Incarnation(1), 100),
       Vector("pod0")
@@ -902,6 +934,7 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
       case SyncAssignmentStateP.State.KnownSerializedAssignment(_: ByteString) => // Expected.
       case other => fail(s"Expected KnownSerializedAssignment, got $other")
     }
+    checkResponseMetrics(serializedResponseP)
 
     // 2. Send a watch with supportsSerializedAssignment = false.
     val structuredRequest = ClientRequest(
@@ -924,10 +957,15 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
       case SyncAssignmentStateP.State.KnownAssignment(_: DiffAssignmentP) => // Expected.
       case other => fail(s"Expected KnownAssignment, got $other")
     }
+    checkResponseMetrics(serializedResponseP, structuredResponseP)
 
     // 3. Both responses should decode to the same DiffAssignment.
     val serializedResponse = ClientResponse.fromProto(serializedResponseP)
     val structuredResponse = ClientResponse.fromProto(structuredResponseP)
+    assert(
+      serializedResponse.syncState ==
+      SyncAssignmentState.KnownAssignment(assignment.toDiff(Generation.EMPTY))
+    )
     assert(
       serializedResponse.syncState == structuredResponse.syncState,
       "Serialized and structured responses should produce the same SyncAssignmentState"
@@ -944,7 +982,7 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
     // one with a known generation.
     val location = Location.Assigner
     val driver: SubscriberHandlerHarness = createDriver(location, target)
-    val labels: Vector[(String, String)] = sizeMetricLabels(target, location)
+    val labels: Vector[(String, String)] = handlerMetricLabels(target, location)
 
     // Track the known generation.
     var knownGeneration: Generation = Generation.EMPTY
@@ -1004,10 +1042,10 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
 
   test("Assignment size metrics are preserved across generation-only replies") {
     // Test plan: Serve a full assignment followed by a generation-only reply. Check that the
-    // reply contributes to the response histogram and preserves both assignment size metrics.
+    // size histogram records both replies. Check the response counts and assignment sizes.
     val location = Location.Assigner
     val driver: SubscriberHandlerHarness = createDriver(location, target)
-    val labels: Vector[(String, String)] = sizeMetricLabels(target, location)
+    val labels: Vector[(String, String)] = handlerMetricLabels(target, location)
     val assignment: Assignment = createRandomAssignment(
       generation = Generation(Incarnation(1), 42),
       Vector("pod0", "pod1")
@@ -1045,6 +1083,14 @@ abstract class SubscriberHandlerSuiteBase extends DatabricksTest with TestName {
         assert(responseSumTracker.totalChange() == responseP.serializedSize.toDouble)
       }
     assert(assignmentSumTracker.totalChange() == 0.0)
+    assert(readPrometheusMetric("dicer_client_response_size_bytes_histogram_count", labels) == 2)
+    assert(
+      getWatchResponseTypeCounts(location) == Map(
+        "Assignment" -> 1.0,
+        "ReportServerGeneration" -> 1.0,
+        "EchoClientGeneration" -> 0.0
+      )
+    )
     assertResult(expectedAssignmentSize) {
       readPrometheusMetric("dicer_last_serialized_assignment_size_bytes", labels)
     }
