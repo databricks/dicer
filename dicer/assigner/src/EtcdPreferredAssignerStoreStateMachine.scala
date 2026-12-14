@@ -189,9 +189,8 @@ class EtcdPreferredAssignerStoreStateMachine(
         }
 
       case WatchEvent.Causal =>
-        // As we don't do incremental writes and the preferred assigner is updated every time we
-        // observe a version and value, there is no need to do anything other than resetting the
-        // backoff when we receive a causal signal.
+        // As the preferred assigner is updated every time we observe a version and value, we only
+        // need to reset the backoff when we receive a causal signal.
         logger.debug(s"Watch event: Observed causal signal. Resetting watch backoff.")
         watchBackoff.reset()
     }

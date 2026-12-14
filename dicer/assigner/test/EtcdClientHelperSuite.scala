@@ -4,6 +4,7 @@ import com.databricks.testing.DatabricksTest
 import com.databricks.caching.util.EtcdClient.{Version => EtcdClientVersion}
 import com.databricks.dicer.common.Generation
 
+/** Tests for [[EtcdClientHelper]]. */
 class EtcdClientHelperSuite extends DatabricksTest {
 
   test(

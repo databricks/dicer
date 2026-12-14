@@ -163,9 +163,8 @@ fn record_is_enabled(flag_name: &str, target: &Target, enabled: bool) {
 
 /// Fallback [`DicerClientFeatureRolloutFlag`] whose `is_enabled` always returns false. Returned by
 /// [`DicerClientFeatureRolloutFlagImpl::create`] when the deployment environment or region URI is
-/// unavailable at process startup, so feature-rollout consumers degrade to the disabled (safe)
-/// path until the next deploy with a correctly resolved WhereAmI. Consumers may also fall back
-/// to it when [`DicerClientFeatureRolloutFlagImpl::create`] returns an error.
+/// unavailable at process startup. Callers also use it when `create` returns an error. Then
+/// feature-rollout consumers use the disabled (safe) path until the next deploy fixes the cause.
 pub struct AllDisabledFlag;
 
 impl DicerClientFeatureRolloutFlag for AllDisabledFlag {
@@ -183,7 +182,7 @@ impl DicerClientFeatureRolloutFlagImpl {
     /// [`DicerClientFeatureRolloutFlag`] that always returns false.
     ///
     /// Returns [`Status::invalid_argument`] if the config directory for the current environment
-    /// does not exist or is not a directory, or if any `.textproto` file in it is malformed.
+    /// does not exist, or if any `.textproto` file in it is malformed.
     pub fn create() -> Result<Box<dyn DicerClientFeatureRolloutFlag>, Status> {
         let env_result: Result<Option<String>, WhereAmIError> = get_environment();
         let region_uri_result: Result<Option<String>, WhereAmIError> = get_region_uri();
@@ -239,9 +238,7 @@ impl DicerClientFeatureRolloutFlagImpl {
 
     /// Creates a [`DicerClientFeatureRolloutFlagImpl`] by loading every `.textproto` file in
     /// `config_dir_path`, looked up in `path_to_content`, and resolving each feature's applicable
-    /// rule for `region_uri`. Misconfiguration fails fast at process startup rather than being
-    /// papered over with degraded-mode flags, so deployments with a bad config directory don't
-    /// silently roll out behavior changes.
+    /// rule for `region_uri`.
     ///
     /// Returns [`Status::invalid_argument`] if `config_dir_path` does not exist in
     /// `path_to_content`, or if any `.textproto` file in `config_dir_path` is malformed.

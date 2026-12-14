@@ -257,6 +257,18 @@ struct SliceletInner {
 impl SliceletImpl {
     /// See `Slicelet::builder`.
     pub fn builder(target: Target, tls_options: Option<TlsOptions>) -> SliceletBuilderImpl {
+        let feature_rollout_flag: Box<dyn DicerClientFeatureRolloutFlag> =
+            DicerClientFeatureRolloutFlagImpl::create().unwrap_or_else(|status: Status| {
+                let logger = PrefixLogger::new("Slicelet", target.to_string());
+                prefix_degraded_alert!(
+                    logger,
+                    caching_error_code::RUST_DICER_CLIENT_FEATURE_ROLLOUT_CONFIG_INVALID,
+                    "Feature rollout config cannot be loaded ({}), disabling all feature rollout \
+                     flags",
+                    status.message(),
+                );
+                Box::new(AllDisabledFlag)
+            });
         SliceletBuilderImpl {
             target,
             slicelet_hostname: None,
@@ -279,8 +291,7 @@ impl SliceletImpl {
             readiness_provider: None,
             allow_multiple_instances: false,
             test_whereami_opt: None,
-            feature_rollout_flag: DicerClientFeatureRolloutFlagImpl::create()
-                .unwrap_or_else(|_| Box::new(AllDisabledFlag)),
+            feature_rollout_flag,
         }
     }
 

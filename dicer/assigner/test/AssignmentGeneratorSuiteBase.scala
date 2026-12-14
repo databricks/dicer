@@ -127,9 +127,16 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
   /** Random number generator used by the test suite, with seed logged for debugging. */
   protected val random: Random = TestUtils.newRandomWithLoggedSeed()
 
+  /** Initial health report delay of the health watchers used by the generators under test. */
   private val INITIAL_HEALTH_REPORT_DELAY_PERIOD: FiniteDuration = 30.seconds
+
+  /** Time after which the generators under test treat a terminating resource as removed. */
   private val TERMINATING_TIMEOUT_PERIOD: FiniteDuration = 60.seconds
+
+  /** Time after which the generators under test treat a resource with no heartbeats as removed. */
   private val UNHEALTHY_TIMEOUT_PERIOD: FiniteDuration = 30.seconds
+
+  /** Time after which the generators under test treat a not-ready resource as removed. */
   private val NOT_READY_TIMEOUT_PERIOD: FiniteDuration = 10.seconds
 
   /** The generator's cluster location. */
@@ -150,14 +157,20 @@ abstract class AssignmentGeneratorSuiteBase(observeSliceletReadiness: Boolean)
   /** The default k8s namespace used by targets. */
   private val DEFAULT_K8S_NAMESPACE: String = "localhostNamespace"
 
+  /** The fake-clock execution context on which the generators under test run. */
   protected val sec: FakeSequentialExecutionContext =
     FakeSequentialExecutionContext.create("Generator")
 
+  /** Factory for the generators' Kubernetes watchers, used to simulate termination signals. */
   private val fakeKubernetesTargetWatcherFactory = new FakeKubernetesTargetWatcherFactory
 
   /** The [[CollectorRegistry]] for which to fetch metric samples for. */
   protected val registry: CollectorRegistry = CollectorRegistry.defaultRegistry
 
+  /**
+   * Three already-load-balanced assignments with the same load distribution but different shapes,
+   * used to check that load balancing does not churn them.
+   */
   private val loadBalancedAssignments: Seq[Assignment] = {
     // Create an arbitrary generation for the input assignments.
     val generation: Generation = Generation(Incarnation(7), 52)

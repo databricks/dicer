@@ -12,6 +12,7 @@ import com.databricks.dicer.common.Incarnation
 import com.databricks.rpc.DatabricksServerWrapper
 import com.databricks.testing.DatabricksTest
 
+/** Tests [[EtcdBootstrapper]] against a real etcd. */
 class EtcdBootstrapperSuite extends DatabricksTest {
   private[this] val dockerizedEtcd = EtcdTestEnvironment.create()
 

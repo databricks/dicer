@@ -784,6 +784,6 @@ fn insert_identification_headers(
     if let Some(client_id) = &slice_lookup_config.client_id_opt {
         try_insert(metadata, HEADER_DICER_INTERNAL_CLIENT_ID, &client_id.to_string(), logger);
     } else {
-        prefix_warn!(logger, "Client ID not available, skipping header");
+        prefix_warn!(logger, every_n_sec = 300, "Client ID not available, skipping header");
     }
 }

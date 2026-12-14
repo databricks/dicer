@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::FutureExt; // For `FutureExt::catch_unwind`
 use tokio::sync::mpsc;
@@ -20,12 +20,12 @@ use caching_rust_util_testing::fake_clock::FakeClock;
 /// A test alarm.
 #[derive(Debug, PartialEq, Eq, Clone, PartialOrd, Ord)]
 struct Alarm {
-    time: SystemTime,
+    time: Instant,
     message: String,
 }
 
 impl Alarm {
-    fn new(time: SystemTime, message: impl Into<String>) -> Self {
+    fn new(time: Instant, message: impl Into<String>) -> Self {
         Self {
             time,
             message: message.into(),
@@ -64,7 +64,7 @@ enum Action {
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Call {
     events: Vec<Event>,
-    time: SystemTime,
+    time: Instant,
 }
 
 /// A test state machine that records the calls to `StateMachine::advance` and
@@ -82,11 +82,16 @@ impl StateMachine for AlarmStateMachine {
     type Event = Event;
     type Action = Action;
 
-    fn advance(&mut self, now: SystemTime, events: Vec<Event>) -> StateMachineOutput<Self::Action> {
+    fn advance(
+        &mut self,
+        instant: Instant,
+        _system_time: SystemTime,
+        events: Vec<Event>,
+    ) -> StateMachineOutput<Self::Action> {
         // Record the call arguments.
         self.call_sender
             .send(Call {
-                time: now,
+                time: instant,
                 events: events.clone(),
             })
             .unwrap();
@@ -116,7 +121,7 @@ impl StateMachine for AlarmStateMachine {
         // Sound all alarms that are due.
         let mut alarms_to_sound = Vec::new();
         for alarm in self.alarms.iter() {
-            if now >= alarm.time {
+            if instant >= alarm.time {
                 alarms_to_sound.push(alarm.clone());
             }
         }
@@ -227,7 +232,7 @@ impl AlarmDriver {
 
     /// Drains an expected advance call with no events. Returns
     /// the time at which the advance was requested.
-    async fn drain_expected_advance_call(&mut self) -> SystemTime {
+    async fn drain_expected_advance_call(&mut self) -> Instant {
         let calls = self.drain_calls().await;
         assert_eq!(calls.len(), 1);
         calls[0].time
@@ -263,7 +268,7 @@ impl AlarmDriver {
         } // else: Expected panic happened immediately.
 
         // `handle_event` calls are ignored if the driver is poisoned.
-        let event = Event::RemoveAlarm(Alarm::new(SystemTime::now(), "after_poison"));
+        let event = Event::RemoveAlarm(Alarm::new(Instant::now(), "after_poison"));
         self.handle_event(event);
     }
 
@@ -282,7 +287,7 @@ async fn test_set_alarm() {
     // other events) after 1 second.
     let fake_clock = FakeClock::create(SystemTime::now());
     let clock = fake_clock.clone().into_clock();
-    let start_time = clock.now();
+    let start_time = clock.instant();
     let mut driver = AlarmDriver::new(clock.clone());
 
     // Start the state machine driver and verify that it is advanced
@@ -311,7 +316,7 @@ async fn test_set_alarm() {
 
     // Advance the clock to the next time the state machine should be advanced.
     fake_clock.advance(Duration::from_secs(1));
-    assert_eq!(clock.now(), start_time + Duration::from_secs(1));
+    assert_eq!(clock.instant(), start_time + Duration::from_secs(1));
 
     // Verify that the state machine advances even though there are no pending
     // events.
@@ -338,7 +343,7 @@ async fn test_advance_past_next_time() {
     // FakeClock so that the call times are predictable.
     let fake_clock = FakeClock::create(SystemTime::now());
     let clock = fake_clock.clone().into_clock();
-    let start_time = clock.now();
+    let start_time = clock.instant();
     let mut driver = AlarmDriver::new(clock.clone());
 
     // Start the state machine driver and verify that it is advanced
@@ -362,7 +367,7 @@ async fn test_advance_past_next_time() {
 
     // Advance the clock past the second alarm.
     fake_clock.advance(Duration::from_secs(3));
-    assert_eq!(clock.now(), start_time + Duration::from_secs(3));
+    assert_eq!(clock.instant(), start_time + Duration::from_secs(3));
 
     // Verify that the state machine advances and that both alarms were
     // received.
@@ -389,7 +394,7 @@ async fn test_next_time_some_to_none() {
     // predictable.
     let fake_clock = FakeClock::create(SystemTime::now());
     let clock = fake_clock.clone().into_clock();
-    let start_time = clock.now();
+    let start_time = clock.instant();
     let mut driver = AlarmDriver::new(clock.clone());
 
     // Start the state machine driver and verify that it is advanced
@@ -429,18 +434,18 @@ async fn test_next_time_some_to_none() {
     // Advance the clock to a time after the alarm would have fired and verify
     // that nothing happens.
     fake_clock.advance(Duration::from_secs(10));
-    assert_eq!(clock.now(), alarm1.time + Duration::from_secs(2));
+    assert_eq!(clock.instant(), alarm1.time + Duration::from_secs(2));
     assert_eq!(driver.drain_calls().await, vec![]);
     assert_eq!(driver.drain_alarms().await, vec![]);
 
     // Add a new alarm set to fire now and verify that the state machine
     // advances and that the new alarm sounds.
-    let alarm2 = Alarm::new(clock.now(), "wake up again!");
+    let alarm2 = Alarm::new(clock.instant(), "wake up again!");
     driver.handle_event(Event::SetAlarm(alarm2.clone()));
     assert_eq!(
         driver.drain_calls().await,
         vec![Call {
-            time: clock.now(),
+            time: clock.instant(),
             events: vec![Event::SetAlarm(alarm2.clone())]
         },]
     );
@@ -454,7 +459,7 @@ async fn test_tightening_next_time() {
     // values. We use FakeClock so that the call times are predictable.
     let fake_clock = FakeClock::create(SystemTime::now());
     let clock = fake_clock.clone().into_clock();
-    let start_time = clock.now();
+    let start_time = clock.instant();
     let mut driver = AlarmDriver::new(clock.clone());
 
     // Start the state machine driver and verify that it is advanced
@@ -494,7 +499,7 @@ async fn test_tightening_next_time() {
 
     // Advance the clock to the time alarm2 should fire.
     fake_clock.advance(Duration::from_secs(1));
-    assert_eq!(clock.now(), start_time + Duration::from_secs(1));
+    assert_eq!(clock.instant(), start_time + Duration::from_secs(1));
 
     // Verify that the state machine is advanced at the expected time.
     let calls: Vec<Call> = driver.drain_calls().await;
@@ -522,7 +527,7 @@ async fn test_recursion() {
 
     // Create an event triggering an action triggering an event triggering an
     // alarm.
-    let alarm = Alarm::new(SystemTime::now(), "wake up!");
+    let alarm = Alarm::new(Instant::now(), "wake up!");
     let action = Action::SoundAlarm(alarm.clone());
     let event =
         Event::Generic(Box::new(Action::Generic(Box::new(Event::Generic(Box::new(action))))));
@@ -548,11 +553,11 @@ async fn test_runner_exits_when_event_handlers_dropped() {
     // immediately.
     driver.start();
     let advance_time = driver.drain_expected_advance_call().await;
-    assert_eq!(advance_time, clock.now());
+    assert_eq!(advance_time, clock.instant());
 
     // Schedule an alarm to fire in 1 second (it shouldn't fire because we're
     // dropping the driver).
-    let alarm = Alarm::new(clock.now() + Duration::from_secs(1), "wake up!");
+    let alarm = Alarm::new(clock.instant() + Duration::from_secs(1), "wake up!");
     driver.handle_event(Event::SetAlarm(alarm.clone()));
 
     // Perform a read to ensure that the event is picked up.
@@ -596,7 +601,7 @@ async fn test_panic_in_read_accessor() {
     assert!(read_result2.is_err(), "Expected second accessor panic to propagate");
 
     // Events should still be processed after repeated accessor panics.
-    let alarm = Alarm::new(SystemTime::now(), "after accessor panic");
+    let alarm = Alarm::new(Instant::now(), "after accessor panic");
     driver.handle_event(Event::SetAlarm(alarm.clone()));
     let alarms = driver.drain_alarms().await;
     assert_eq!(alarms, vec![alarm]);
@@ -700,7 +705,7 @@ async fn test_panic_in_perform_action() {
     assert_eq!(value2, 99);
 
     // Events should still be processed after repeated handler panics.
-    let alarm = Alarm::new(SystemTime::now(), "after action handler panic");
+    let alarm = Alarm::new(Instant::now(), "after action handler panic");
     driver.handle_event(Event::SetAlarm(alarm.clone()));
     let alarms = driver.drain_alarms().await;
     assert_eq!(alarms, vec![alarm]);
@@ -718,7 +723,7 @@ fn test_state_machine_output_combinators() {
     assert_eq!(output.next_time_opt(), None);
 
     // Call `ensure_advance_by` with t+2 second.
-    let now = SystemTime::now();
+    let now = Instant::now();
     output.ensure_advance_by(now + Duration::from_secs(2));
     assert_eq!(output.actions(), &[]);
     assert_eq!(output.next_time_opt(), Some(now + Duration::from_secs(2)));
@@ -750,6 +755,27 @@ fn test_state_machine_output_combinators() {
     output.append_action(action2.clone());
     assert_eq!(output.actions(), &[action1, action2]);
     assert_eq!(output.next_time_opt(), Some(now + Duration::from_secs(1)));
+}
+
+#[test]
+fn test_ensure_advance_by_wall_time() {
+    // Test plan: verify that `ensure_advance_by_wall_time` converts a wall-clock deadline to a
+    // monotonic time with the same distance from the current time. Check a future deadline, a
+    // later deadline that must not replace it, and a past deadline, which is due at once.
+    let instant: Instant = Instant::now();
+    let system_time: SystemTime = SystemTime::UNIX_EPOCH + Duration::from_hours(24);
+    let mut output: StateMachineOutput<Action> = StateMachineOutput::new();
+
+    output.ensure_advance_by_wall_time(system_time + Duration::from_secs(2), instant, system_time);
+    assert_eq!(output.next_time_opt(), Some(instant + Duration::from_secs(2)));
+
+    // A later deadline does not replace the earlier one.
+    output.ensure_advance_by_wall_time(system_time + Duration::from_secs(3), instant, system_time);
+    assert_eq!(output.next_time_opt(), Some(instant + Duration::from_secs(2)));
+
+    // A deadline in the past is due at once.
+    output.ensure_advance_by_wall_time(system_time - Duration::from_secs(1), instant, system_time);
+    assert_eq!(output.next_time_opt(), Some(instant));
 }
 
 #[tokio::test]
@@ -823,7 +849,7 @@ async fn test_start_after_events() {
     let fake_clock = FakeClock::create(SystemTime::now());
     let clock = fake_clock.clone().into_clock();
     let mut driver = AlarmDriver::new(clock.clone());
-    let start_time = clock.now();
+    let start_time = clock.instant();
 
     // Send an event before starting the driver.
     driver.handle_event(Event::SetAlarm(Alarm::new(start_time, "wake up!")));

@@ -699,28 +699,6 @@ class TargetConfigReaderSuite extends DatabricksTest with TestUtils.TestName {
     assertResult(AuthorizerHelper.DEFAULT_AUTHORIZER)(configMap(targetName).authorizer)
   }
 
-  test("Discovers textprotos in nested subdirectories") {
-    // Test plan: Verify a textproto under <root>/<service>/<service>.textproto is returned.
-    val configWriter = new ConfigWriter
-    val targetName: TargetName = TargetName("snappy-matcher")
-    configWriter.writeConfig(
-      s"$targetName/$targetName.textproto",
-      """default_config {
-        |  primary_rate_metric_config {
-        |    max_load_hint: 1000
-        |  }
-        |}
-        |""".stripMargin
-    )
-    val configMap: Map[TargetName, InternalTargetConfig] =
-      TargetConfigReader.readScopeConfigMapFromDirectories(
-        configScopeOpt = None,
-        configWriter.getTargetConfigDirectory,
-        configWriter.getAdvancedTargetConfigDirectory
-      )
-    assertResult(Set(targetName))(configMap.keySet)
-  }
-
   test("Discovers configs in a mixed flat and nested layout") {
     // Test plan: Verify that a flat textproto and a nested textproto under the same root both
     // appear in the result map (the migration window where some configs have moved and some

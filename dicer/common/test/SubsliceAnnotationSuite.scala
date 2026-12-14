@@ -13,6 +13,10 @@ import com.databricks.testing.DatabricksTest
 
 import java.time.Instant
 
+/**
+ * Tests for [[SubsliceAnnotation]]: proto validity and round-tripping, generationToTime and
+ * toString.
+ */
 class SubsliceAnnotationSuite extends DatabricksTest {
   test("SubsliceAnnotation proto validity and round-tripping") {
     // Test plan: Verify that a SubsliceAnnotation instance can be converted to proto and back, and

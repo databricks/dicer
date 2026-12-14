@@ -13,6 +13,7 @@ import com.databricks.dicer.external.SliceKey
 import com.databricks.dicer.friend.external.SliceKeySegmentedFingerprintBuilder
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[SliceKeySegmentedFingerprintBuilder]]. */
 class SliceKeySegmentedFingerprintBuilderSuite extends DatabricksTest {
 
   /** Shared, language-neutral test data for [[SliceKeySegmentedFingerprintBuilder]]. */

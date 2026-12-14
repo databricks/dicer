@@ -424,7 +424,9 @@ object AssignerTargetSlicezData {
 /**
  * Class that contains the assigner information and the Slicez data for all targets.
  *
+ * @param assignerInfo identifies the Assigner whose state is reported.
  * @param preferredAssignerValue the elected preferred-assigner value.
+ * @param targetsSlicezData the Slicez data for each target the Assigner reports.
  */
 case class AssignerSlicezData(
     assignerInfo: AssignerInfo,

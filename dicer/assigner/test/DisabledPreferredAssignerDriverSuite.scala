@@ -14,6 +14,7 @@ import com.databricks.testing.DatabricksTest
 
 import scala.concurrent.duration.Duration
 
+/** Tests for [[DisabledPreferredAssignerDriver]]. */
 class DisabledPreferredAssignerDriverSuite extends DatabricksTest {
 
   private val ASSIGNER_INFO = AssignerInfo(

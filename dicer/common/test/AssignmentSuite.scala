@@ -41,7 +41,10 @@ import com.databricks.dicer.common.test.SimpleDiffAssignmentP
 import com.databricks.dicer.common.test.SimpleDiffAssignmentP.SimpleSliceAssignmentP
 import com.databricks.api.proto.dicer.friend.SliceP
 
+/** Tests for [[Assignment]]: diffs, proto round-tripping, validation and key lookups. */
 class AssignmentSuite extends DatabricksTest {
+
+  /** Shared, language-neutral test data for [[Assignment]], from assignment_test_data.textproto. */
   private val TEST_DATA: AssignmentTestDataP =
     loadTestData[AssignmentTestDataP]("dicer/common/test/data/assignment_test_data.textproto")
 

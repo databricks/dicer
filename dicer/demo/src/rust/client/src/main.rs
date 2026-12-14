@@ -103,126 +103,148 @@ async fn main() -> anyhow::Result<()> {
     }
     prefix_info!(logger, "Clerk is ready, starting request loop");
 
-    let request_loop = async {
-        let mut load_shifter = LoadShifter::new(NUM_KEYS);
-        let mut request_counter: u64 = 0;
-
-        // Continuous loop sending requests to random keys.
-        loop {
-            let start_time: Instant = Instant::now();
-            request_counter += 1;
-            let uniform: f64 = rand::rng().random();
-            // Bias the keys towards lower values (simulating a non-uniform key distribution).
-            let base_key: i64 = (NUM_KEYS as f64 * uniform.powf(4.0)) as i64;
-            let key: i64 = load_shifter.shift_key(base_key);
-            let slice_key: SliceKey = to_slice_key(key);
-
-            // Randomly select the operation, with 60% GET, 30% PUT and 10% DELETE.
-            let op_selection: f64 = rand::rng().random();
-            let operation: Operation = if op_selection < 0.60 {
-                Operation::Get
-            } else if op_selection < 0.90 {
-                Operation::Put
-            } else {
-                Operation::Delete
-            };
-
-            // Use the `Clerk` to find the server for this key.
-            match clerk.get_stub_for_key(&slice_key) {
-                Ok(Some(mut stub)) => {
-                    let result: anyhow::Result<String> = async {
-                        let log_details: String = match operation {
-                            Operation::Get => {
-                                let request = GetValueRequestP { key: Some(key) };
-                                let response: Response<GetValueResponseP> =
-                                    tokio::time::timeout(REQUEST_TIMEOUT, stub.get_value(request))
-                                        .await??;
-                                format!("Key={key:4}, Value={:?}", response.into_inner().value)
-                            }
-                            Operation::Put => {
-                                let now_millis: u128 =
-                                    SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-                                let value: String = format!("Value-{key}-{now_millis}");
-                                let request = PutValueRequestP {
-                                    key: Some(key),
-                                    value: Some(value.clone()),
-                                };
-                                tokio::time::timeout(REQUEST_TIMEOUT, stub.put_value(request))
-                                    .await??;
-                                format!("Key={key:4}, Value={value}")
-                            }
-                            Operation::Delete => {
-                                let request = DeleteValueRequestP { key: Some(key) };
-                                tokio::time::timeout(REQUEST_TIMEOUT, stub.delete_value(request))
-                                    .await??;
-                                format!("Key={key:4}")
-                            }
-                        };
-                        Ok(log_details)
-                    }
-                    .await;
-                    match result {
-                        Ok(log_details) => {
-                            prefix_info!(
-                                logger,
-                                every_n_sec = 1,
-                                "Request #{}: Op={:>6}, {}, Latency={}ms",
-                                request_counter,
-                                operation,
-                                log_details,
-                                start_time.elapsed().as_millis()
-                            );
-                        }
-                        Err(error) => {
-                            prefix_error!(
-                                logger,
-                                every_n_sec = 1,
-                                "Request #{}: Op={:>6}, Key={:4}, ERROR: {:#}, Latency={}ms",
-                                request_counter,
-                                operation,
-                                key,
-                                error,
-                                start_time.elapsed().as_millis()
-                            );
-                        }
-                    }
-                }
-                Ok(None) => {
-                    prefix_error!(
-                        logger,
-                        every_n_sec = 1,
-                        "Request #{}: Op={:>6}, Key={:4}. Unexpected: could not get stub for key even \
-                         though Clerk is ready",
-                        request_counter,
-                        operation,
-                        key
-                    );
-                }
-                Err(error) => {
-                    prefix_error!(
-                        logger,
-                        every_n_sec = 1,
-                        "Request #{}: Op={:>6}, Key={:4}, ERROR: {:#}",
-                        request_counter,
-                        operation,
-                        key,
-                        error
-                    );
-                }
-            }
-
-            // Sleep to stay under the maximum QPS.
-            let iteration_duration: Duration = start_time.elapsed();
-            if iteration_duration < MIN_DELAY {
-                tokio::time::sleep(MIN_DELAY - iteration_duration).await;
-            }
-        }
-    };
     tokio::select! {
         _ = sigterm.recv() => prefix_info!(logger, "Received SIGTERM, stopping the request loop"),
-        _ = request_loop => {}
+        _ = run_request_loop(&clerk, &logger) => {}
     }
     Ok(())
+}
+
+/// Sends requests for random keys through `clerk`, at most [`MAX_QPS`] per second. Never returns.
+///
+/// # Arguments
+///
+/// * `clerk` - Clerk that finds the server for each key.
+/// * `logger` - Logger for the outcome of each request.
+async fn run_request_loop(clerk: &Clerk<DemoServiceClient<Channel>>, logger: &PrefixLogger) {
+    let mut load_shifter = LoadShifter::new(NUM_KEYS);
+    let mut request_number: u64 = 0;
+    loop {
+        let start_time: Instant = Instant::now();
+        request_number += 1;
+        let key: i64 = pick_key(&mut load_shifter);
+
+        // Randomly select the operation, with 60% GET, 30% PUT and 10% DELETE.
+        let op_selection: f64 = rand::rng().random();
+        let operation: Operation = if op_selection < 0.60 {
+            Operation::Get
+        } else if op_selection < 0.90 {
+            Operation::Put
+        } else {
+            Operation::Delete
+        };
+
+        match send_request(clerk, operation, key).await {
+            Ok(log_details) => {
+                prefix_info!(
+                    logger,
+                    every_n_sec = 1,
+                    "Request #{}: Op={:>6}, {}, Latency={}ms",
+                    request_number,
+                    operation,
+                    log_details,
+                    start_time.elapsed().as_millis()
+                );
+            }
+            Err(error) => {
+                prefix_error!(
+                    logger,
+                    every_n_sec = 1,
+                    "Request #{}: Op={:>6}, Key={:4}, ERROR: {:#}, Latency={}ms",
+                    request_number,
+                    operation,
+                    key,
+                    error,
+                    start_time.elapsed().as_millis()
+                );
+            }
+        }
+
+        // Sleep to stay under the maximum QPS.
+        let iteration_duration: Duration = start_time.elapsed();
+        if iteration_duration < MIN_DELAY {
+            tokio::time::sleep(MIN_DELAY - iteration_duration).await;
+        }
+    }
+}
+
+/// Picks a key in `[0, NUM_KEYS)` non-uniformly at random, shifted by `load_shifter`.
+///
+/// # Arguments
+///
+/// * `load_shifter` - Shifter that moves the hot keys over time.
+fn pick_key(load_shifter: &mut LoadShifter) -> i64 {
+    let uniform: f64 = rand::rng().random();
+    // Bias the keys towards lower values (simulating a non-uniform key distribution).
+    let base_key: i64 = (NUM_KEYS as f64 * uniform.powf(4.0)) as i64;
+    load_shifter.shift_key(base_key)
+}
+
+/// Sends `operation` for `key` to the server that `clerk` picks, and returns the request details
+/// to log.
+///
+/// # Arguments
+///
+/// * `clerk` - Clerk that finds the server for `key`.
+/// * `operation` - Operation to send.
+/// * `key` - Key to send the operation for.
+///
+/// # Errors
+///
+/// Returns an error if `clerk` has no server for `key`, or if the request fails or takes longer
+/// than [`REQUEST_TIMEOUT`].
+async fn send_request(
+    clerk: &Clerk<DemoServiceClient<Channel>>,
+    operation: Operation,
+    key: i64,
+) -> anyhow::Result<String> {
+    let slice_key: SliceKey = to_slice_key(key);
+    let stub: DemoServiceClient<Channel> =
+        clerk.get_stub_for_key(&slice_key)?.ok_or_else(|| {
+            anyhow!("Unexpected: could not get stub for key even though Clerk is ready")
+        })?;
+    call_server(stub, operation, key).await
+}
+
+/// Sends `operation` for `key` through `stub`, and returns the request details to log.
+///
+/// # Arguments
+///
+/// * `stub` - Stub for the server that owns `key`.
+/// * `operation` - Operation to send.
+/// * `key` - Key to send the operation for.
+///
+/// # Errors
+///
+/// Returns an error if the request fails or takes longer than [`REQUEST_TIMEOUT`].
+async fn call_server(
+    mut stub: DemoServiceClient<Channel>,
+    operation: Operation,
+    key: i64,
+) -> anyhow::Result<String> {
+    match operation {
+        Operation::Get => {
+            let request = GetValueRequestP { key: Some(key) };
+            let response: Response<GetValueResponseP> =
+                tokio::time::timeout(REQUEST_TIMEOUT, stub.get_value(request)).await??;
+            Ok(format!("Key={key:4}, Value={:?}", response.into_inner().value))
+        }
+        Operation::Put => {
+            let now_millis: u128 = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+            let value: String = format!("Value-{key}-{now_millis}");
+            let request = PutValueRequestP {
+                key: Some(key),
+                value: Some(value.clone()),
+            };
+            tokio::time::timeout(REQUEST_TIMEOUT, stub.put_value(request)).await??;
+            Ok(format!("Key={key:4}, Value={value}"))
+        }
+        Operation::Delete => {
+            let request = DeleteValueRequestP { key: Some(key) };
+            tokio::time::timeout(REQUEST_TIMEOUT, stub.delete_value(request)).await??;
+            Ok(format!("Key={key:4}"))
+        }
+    }
 }
 
 /// Creates a lazily connected stub for the demo server at `resource_address`. With

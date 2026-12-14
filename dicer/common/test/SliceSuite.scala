@@ -27,6 +27,10 @@ import com.databricks.dicer.common.testing.SliceTestUtils.{
 }
 import com.databricks.dicer.external.{HighSliceKey, InfinitySliceKey, Slice, SliceKey}
 
+/**
+ * Tests for [[Slice]], [[SliceKey]] and [[SliceHelper]]: ordering, equality, containment, proto
+ * conversion and intersection.
+ */
 class SliceSuite extends DatabricksTest {
 
   /** Some sample Slices in increasing order. */

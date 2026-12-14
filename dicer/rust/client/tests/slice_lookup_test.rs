@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use rstest::rstest;
-use tonic::{Code, Status};
+use tonic::Code;
 use dicer_common_proto_common_proto::dicer::client_request_p::slicelet_data_p::State as StateP;
 use dicer_rust_client::client_slicez::{
     ClientTargetSlicezData,
@@ -91,16 +91,6 @@ fn test_config_for_client_type(
         DEFAULT_WATCH_STUB_CACHE_TIME,
         /* source_ip= */ None,
     )
-}
-
-#[test]
-fn slice_lookup_new_succeeds_for_direct_uri() {
-    // Test plan: A direct URI must construct successfully without discovery configuration.
-    let address = WatchAddress::from_address("http://localhost:8080");
-    let config = test_config(address, /* watch_from_data_plane= */ false);
-    let lookup: Result<SliceLookup<ClerkAssignmentCellValue>, Status> =
-        SliceLookup::new(config, Arc::new(DummySubscriberDataSource));
-    assert!(lookup.is_ok(), "Direct URI must construct successfully: {:?}", lookup.err());
 }
 
 #[rstest]

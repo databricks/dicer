@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::mpsc;
 use tonic::Status;
@@ -886,8 +886,9 @@ async fn test_assignment_sync_state_machine_event_cancellation_requested() {
 fn test_assignment_sync_state_machine_event_cancellation_requested_when_retry_is_due() {
     // Test plan: Verify that cancellation emits no actions or wakeup when a failed watch retry
     // is due, and that subsequent failures and advances remain inert.
-    let now: SystemTime = SystemTime::UNIX_EPOCH + Duration::from_secs(20_000);
-    let fake_clock: FakeClock = FakeClock::create(now);
+    let system_time: SystemTime = SystemTime::UNIX_EPOCH + Duration::from_secs(20_000);
+    let fake_clock: FakeClock = FakeClock::create(system_time);
+    let instant: Instant = fake_clock.instant();
     let target: Target = Target::new("test-cancel-due-retry").unwrap();
     let config: InternalClientConfig = create_test_config(target, Duration::from_secs(5), false);
     let default_watch_address: WatchAddress =
@@ -899,32 +900,37 @@ fn test_assignment_sync_state_machine_event_cancellation_requested_when_retry_is
         fake_clock.into_clock(),
     )
     .expect("state machine construction should succeed");
-    let initial_output: StateMachineOutput<DriverAction> = state_machine.advance(now, vec![]);
+    let initial_output: StateMachineOutput<DriverAction> =
+        state_machine.advance(instant, system_time, vec![]);
     assert_eq!(initial_output.actions().len(), 1);
     let op_id: u64 = match &initial_output.actions()[0] {
         DriverAction::SendRequest(request) => request.op_id,
         _ => panic!("Expected SendRequest action"),
     };
     let failure_output: StateMachineOutput<DriverAction> = state_machine.advance(
-        now,
+        instant,
+        system_time,
         vec![Event::ReadFailureReceived(Box::new(ReadFailure {
             op_id,
             error: Status::unavailable("watch failed"),
         }))],
     );
     assert!(failure_output.actions().is_empty());
-    let retry_time: SystemTime = failure_output
+    let retry_time: Instant = failure_output
         .next_time_opt()
         .expect("retry should be scheduled");
-    assert!(retry_time > now);
+    assert!(retry_time > instant);
+    // The state machine schedules on wall-clock time, so move the wall clock by the same amount.
+    let retry_system_time: SystemTime = system_time + retry_time.duration_since(instant);
 
     // Deliver cancellation before advancing the due retry.
     let cancel_output: StateMachineOutput<DriverAction> =
-        state_machine.advance(retry_time, vec![Event::CancellationRequested]);
+        state_machine.advance(retry_time, retry_system_time, vec![Event::CancellationRequested]);
     assert!(cancel_output.actions().is_empty());
     assert_eq!(cancel_output.next_time_opt(), None);
     let later_output: StateMachineOutput<DriverAction> = state_machine.advance(
         retry_time,
+        retry_system_time,
         vec![Event::ReadFailureReceived(Box::new(ReadFailure {
             op_id,
             error: Status::unavailable("late failure"),
@@ -933,7 +939,7 @@ fn test_assignment_sync_state_machine_event_cancellation_requested_when_retry_is
     assert!(later_output.actions().is_empty());
     assert_eq!(later_output.next_time_opt(), None);
     let advance_output: StateMachineOutput<DriverAction> =
-        state_machine.advance(retry_time, vec![]);
+        state_machine.advance(retry_time, retry_system_time, vec![]);
     assert!(advance_output.actions().is_empty());
     assert_eq!(advance_output.next_time_opt(), None);
 }
@@ -942,8 +948,9 @@ fn test_assignment_sync_state_machine_event_cancellation_requested_when_retry_is
 fn test_assignment_sync_state_machine_event_cancellation_requested_in_batch() {
     // Test plan: Verify that cancellation preserves assignment actions from earlier events in
     // the batch, ignores later events, and schedules neither a watch request nor a wakeup.
-    let now: SystemTime = SystemTime::UNIX_EPOCH + Duration::from_secs(20_000);
-    let fake_clock: FakeClock = FakeClock::create(now);
+    let system_time: SystemTime = SystemTime::UNIX_EPOCH + Duration::from_secs(20_000);
+    let fake_clock: FakeClock = FakeClock::create(system_time);
+    let instant: Instant = fake_clock.instant();
     let target: Target = Target::new("test-cancel-batch").unwrap();
     let watch_rpc_timeout: Duration = Duration::from_secs(5);
     let config: InternalClientConfig = create_test_config(target, watch_rpc_timeout, false);
@@ -956,7 +963,8 @@ fn test_assignment_sync_state_machine_event_cancellation_requested_in_batch() {
         fake_clock.into_clock(),
     )
     .expect("state machine construction should succeed");
-    let initial_output: StateMachineOutput<DriverAction> = state_machine.advance(now, vec![]);
+    let initial_output: StateMachineOutput<DriverAction> =
+        state_machine.advance(instant, system_time, vec![]);
     assert_eq!(initial_output.actions().len(), 1);
     let op_id: u64 = match &initial_output.actions()[0] {
         DriverAction::SendRequest(request) => request.op_id,
@@ -986,7 +994,8 @@ fn test_assignment_sync_state_machine_event_cancellation_requested_in_batch() {
         }))
     };
     let output: StateMachineOutput<DriverAction> = state_machine.advance(
-        now,
+        instant,
+        system_time,
         vec![
             read_success(&assignments[0]),
             read_success(&assignments[1]),
@@ -1003,7 +1012,7 @@ fn test_assignment_sync_state_machine_event_cancellation_requested_in_batch() {
     }
     assert_eq!(output.next_time_opt(), None);
     let later_output: StateMachineOutput<DriverAction> =
-        state_machine.advance(now + watch_rpc_timeout, vec![]);
+        state_machine.advance(instant + watch_rpc_timeout, system_time + watch_rpc_timeout, vec![]);
     assert!(later_output.actions().is_empty());
     assert_eq!(later_output.next_time_opt(), None);
 }

@@ -1019,7 +1019,6 @@ scala_test(
         "//dicer/assigner",
         "//dicer/assigner/config:internal_target_config_map",
         "//dicer/assigner:assigner_slicez",
-        "//dicer/client:dicer_client_proto_logger_conf",
         "//dicer/client:slicelet_impl",
         "//dicer/client:slicez",
         "//dicer/client:test_client",

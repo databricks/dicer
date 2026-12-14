@@ -317,7 +317,7 @@ private object MultipleAssignerInstancesSuite {
           Map(
             "databricks.dicer.assigner.preferredAssigner.modeEnabled" -> true,
             "databricks.dicer.assigner.preferredAssigner.storeIncarnation" -> 42,
-            "databricks.dicer.assigner.preferredAssigner.etcd.sslEnabled" -> false,
+            "databricks.dicer.assigner.etcd.sslEnabled" -> false,
             // InMemoryStore requires a loose incarnation (see Incarnation.isLoose).
             "databricks.dicer.assigner.storeIncarnation" -> 43,
             "databricks.dicer.assigner.storeNamespacePrefix" -> storeNamespacePrefix

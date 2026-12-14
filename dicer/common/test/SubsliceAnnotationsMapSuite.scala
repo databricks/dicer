@@ -31,6 +31,7 @@ import com.databricks.dicer.friend.SliceMap.{GapEntry, IntersectionEntry}
 import com.databricks.caching.util.UnixTimeVersion
 import com.databricks.testing.DatabricksTest
 
+/** Tests for [[SubsliceAnnotationsMap]] construction, per-resource lookup and state providers. */
 class SubsliceAnnotationsMapSuite extends DatabricksTest {
 
   test("SubsliceAnnotationsMap manual") {

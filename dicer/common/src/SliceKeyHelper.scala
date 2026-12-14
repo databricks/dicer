@@ -49,12 +49,13 @@ object SliceKeyHelper {
     // Validate that `length` is large enough to contain the number. We only need enough bytes to
     // store the big-endian representation, so the required length excludes the offset for the
     // big-endian bytes.
-    val requiredLength = bytes.length - skipOffset
+    val requiredLength: Int = bytes.length - skipOffset
     require(length >= requiredLength, s"length must be at least $requiredLength")
 
     // Copy the big-endian bytes to the end of our result key.
     val key = new Array[Byte](length)
-    val resultOffset = length - bytes.length // Where to start copying bytes into the result key.
+    // Where to start copying bytes into the result key.
+    val resultOffset: Int = length - bytes.length
     for (i <- skipOffset until bytes.length) {
       key(i + resultOffset) = bytes(i)
     }
@@ -75,7 +76,7 @@ object SliceKeyHelper {
       // Do not use BigInt(Array[Byte]) which takes the two's-complement binary representation.
       // Instead use the constructor taking both signum and magnitude so that we can ensure the
       // resulting BigInt is non-negative.
-      val bytes = key.bytes.toByteArray
+      val bytes: Array[Byte] = key.bytes.toByteArray
       if (bytes.forall { byte: Byte =>
           byte == '\u0000'
         }) 0

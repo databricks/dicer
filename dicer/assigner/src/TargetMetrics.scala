@@ -1254,8 +1254,13 @@ object TargetMetrics {
    */
   sealed trait LoadType
 
+  /** The cases of [[LoadType]]. */
   object LoadType {
+
+    /** Load reported by the resource itself. */
     case object Reported extends LoadType
+
+    /** The maximum load reserved uniformly across all keys. */
     case object Reserved extends LoadType
   }
 

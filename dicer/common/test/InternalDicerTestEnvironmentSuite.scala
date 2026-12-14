@@ -445,7 +445,7 @@ class InternalDicerTestEnvironmentSuite extends DatabricksTest with TestName {
     val testAssignerConfig0 = TestAssigner.Config.create(
       new DicerAssignerConf(
         Configs.parseMap(
-          "databricks.dicer.assigner.preferredAssigner.etcd.sslEnabled" -> false,
+          "databricks.dicer.assigner.etcd.sslEnabled" -> false,
           "databricks.dicer.assigner.storeIncarnation" -> storeIncarnation0.value
         )
       )
@@ -455,7 +455,7 @@ class InternalDicerTestEnvironmentSuite extends DatabricksTest with TestName {
     val testAssignerConfig1 = TestAssigner.Config.create(
       new DicerAssignerConf(
         Configs.parseMap(
-          "databricks.dicer.assigner.preferredAssigner.etcd.sslEnabled" -> false,
+          "databricks.dicer.assigner.etcd.sslEnabled" -> false,
           "databricks.dicer.assigner.storeIncarnation" -> storeIncarnation1.value
         )
       )

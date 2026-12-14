@@ -184,7 +184,7 @@ case class Generation(incarnation: Incarnation, number: UnixTimeVersion)
   def toTime: Instant = number.toTime
 
   override def compare(that: Generation): Int = {
-    val incarnationCmp = this.incarnation.compare(that.incarnation)
+    val incarnationCmp: Int = this.incarnation.compare(that.incarnation)
     if (incarnationCmp != 0) {
       incarnationCmp
     } else {

@@ -41,7 +41,7 @@ class TargetSuite extends DatabricksTest {
     }
 
   /** An invalid identifier that exceeds the length limit. */
-  private val TOO_LONG_ID = TEST_DATA.invalidTargetNames.last
+  private val TOO_LONG_ID: String = TEST_DATA.invalidTargetNames.last
   assert(TOO_LONG_ID.length == 64)
 
   test("Valid names") {
