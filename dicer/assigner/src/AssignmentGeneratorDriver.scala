@@ -37,6 +37,23 @@ import com.databricks.dicer.assigner.conf.LoadWatcherConf
  * Driver for the [[AssignmentGenerator]] state machine. Performs actions requested by the
  * generator, and "drives" it using a [[StateMachineDriver]] (see that class for remarks on the
  * responsibilities of the driver and state machine).
+ *
+ * @param sec The [[SequentialExecutionContext]] on which the generator runs.
+ * @param loadWatcherConf The configuration for watching load.
+ * @param target The target for which the generator generates assignments.
+ * @param targetConfig The configuration the generator uses for `target`.
+ * @param store The store used for reading and writing assignments.
+ * @param kubernetesTargetWatcherFactory Factory for creating a k8s watcher for pod signals.
+ * @param healthWatcher The health watcher used for tracking pod health.
+ * @param keyOfDeathDetector The detector used for tracking recent crashes and declaring key of
+ *                           death scenarios.
+ * @param clusterUri The URI of the cluster in which the generator runs.
+ * @param minAssignmentGeneration The minimum interval between assignment generations.
+ * @param dicerSimulatorEventLogEmitter The emitter used to optionally log state machine events to
+ *                                      Lumberjack for replay by the Dicer Simulator.
+ * @param assignerProtoLogger The proto logger for Assigner-specific logging events.
+ * @param assignerServiceInfoOpt The service info of the Assigner that creates this driver, if any.
+ * @param filterSelfTransfers Evaluates whether to filter self-transfers on each assignment write.
  */
 class AssignmentGeneratorDriver private (
     sec: SequentialExecutionContext,
@@ -83,6 +100,7 @@ class AssignmentGeneratorDriver private (
    */
   private var generatorTargetSlicezData = GeneratorTargetSlicezData.EMPTY
 
+  /** Logger whose lines are prefixed with `target`. */
   private val logger = PrefixLogger.create(this.getClass, target.getLoggerPrefix)
 
   /** Optional cancellable for watching store assignment updates. */

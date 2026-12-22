@@ -140,6 +140,7 @@ class EtcdPreferredAssignerDriver(
     }
   }
 
+  /** Performs an action requested of this driver by the [[EtcdPreferredAssignerStateMachine]]. */
   @GuardedBy("sec")
   private def performAction(action: DriverAction): Unit = {
     sec.assertCurrentContext()

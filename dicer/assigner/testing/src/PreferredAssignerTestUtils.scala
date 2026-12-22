@@ -189,12 +189,17 @@ object PreferredAssignerTestUtils {
 
   /**
    * Returns a test Assigner config with the given preferred-assigner store incarnation and mode,
-   * plus `extraConfigEntries`, which override the base entries.
+   * plus `extraConfigEntries`, which override the base entries. The Assigner's main RPC server uses
+   * `designatedDicerAssignerRpcPort`, and its preferred assigner RPC server uses
+   * `designatedPreferredAssignerRpcPort`. Each server uses an ephemeral port when its port is
+   * `None`.
    */
   def createAssignerConfig(
       preferredAssignerStoreIncarnation: Incarnation,
       preferredAssignerEnabled: Boolean = true,
-      extraConfigEntries: Seq[(String, Any)] = Seq.empty): TestAssigner.Config = {
+      extraConfigEntries: Seq[(String, Any)] = Seq.empty,
+      designatedDicerAssignerRpcPort: Option[Int] = None,
+      designatedPreferredAssignerRpcPort: Option[Int] = None): TestAssigner.Config = {
     val baseConfigEntries: Seq[(String, Any)] = Seq(
         "databricks.dicer.assigner.preferredAssigner.modeEnabled" -> preferredAssignerEnabled,
         "databricks.dicer.assigner.preferredAssigner.storeIncarnation" ->
@@ -202,7 +207,9 @@ object PreferredAssignerTestUtils {
         "databricks.dicer.assigner.store.etcd.sslEnabled" -> false
       ) ++ extraConfigEntries
     TestAssigner.Config.create(
-      assignerConf = new DicerAssignerConf(Configs.parseMap(baseConfigEntries: _*))
+      assignerConf = new DicerAssignerConf(Configs.parseMap(baseConfigEntries: _*)),
+      designatedDicerAssignerRpcPort = designatedDicerAssignerRpcPort,
+      designatedPreferredAssignerRpcPort = designatedPreferredAssignerRpcPort
     )
   }
 

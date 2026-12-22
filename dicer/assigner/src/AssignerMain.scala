@@ -70,7 +70,7 @@ object AssignerMain extends DatabricksMain("dicer-assigner") {
    *
    * - In [[DicerAssignerConf.ExecutionMode.ETCD_BOOTSTRAPPER]], this runs a one-off task to write
    *   initial metadata to the etcd instance pointed to by
-   *   `databricks.dicer.assigner.preferredAssigner.etcd.endpoints`. The process will exit with a
+   *   `databricks.dicer.assigner.etcd.endpoints`. The process will exit with a
    *   code depending on the result of the initialization.
    */
   override def wrappedMain(args: Array[String]): Unit = {
@@ -103,7 +103,7 @@ object AssignerMain extends DatabricksMain("dicer-assigner") {
       case DicerAssignerConf.ExecutionMode.ASSIGNER_SERVICE =>
         Left(startAssignerService(conf, localClusterApiClientFactory))
       case DicerAssignerConf.ExecutionMode.ETCD_BOOTSTRAPPER =>
-        Right(bootstrapPreferredAssignerEtcdNamespaceBlocking(conf, lingerAfterFinish).value)
+        Right(bootstrapEtcdNamespacesBlocking(conf, lingerAfterFinish).value)
     }
   }
 
@@ -213,33 +213,42 @@ object AssignerMain extends DatabricksMain("dicer-assigner") {
   private val BOOTSTRAPPER_LINGER_AFTER_FINISH: FiniteDuration = 3.minutes
 
   /**
-   * Runs the task to initialize the preferred-assigner version high watermark in etcd. The etcd
-   * cluster is specified in config "databricks.dicer.assigner.preferredAssigner.etcd.endpoints",
-   * and the high bits of the version high watermark are specified by
-   * `conf.preferredAssignerStoreIncarnation`.
+   * Initializes missing version high watermarks in the etcd cluster selected by
+   * `databricks.dicer.assigner.etcd.endpoints`. Each namespace uses its store incarnation for the
+   * high bits of its initial watermark:
    *
-   * After trying to write the initial metadata to etcd, this function returns an exit code that
-   * the caller propagates to `sys.exit` so the bootstrap kubernetes job can act properly
-   * (succeed, fail, or retry). See specs for [[EtcdBootstrapper.ExitCode]] for more details.
+   * - `preferred-assigner`: `conf.preferredAssignerStoreIncarnation`
+   * - `assigner-membership`: `conf.assignerMembershipStoreIncarnation`
+   * - `assigner-config`: `conf.assignerConfigStoreIncarnation`
    *
-   * @param conf The assigner configuration supplying etcd endpoints, TLS options, and the
-   *             preferred-assigner store incarnation used to initialize the watermark.
+   * If `conf.storeNamespacePrefix` is nonempty, each namespace name is prefixed with that value
+   * and a hyphen. Existing watermarks are left untouched, so a retry does not overwrite them.
+   *
+   * @param conf Supplies the etcd endpoints, TLS options, namespace prefix, and store incarnations.
+   * @param lingerAfterFinish How long to wait for Prometheus to scrape the results before exiting.
+   * @return The [[EtcdBootstrapper.ExitCode]] passed to `sys.exit`. The Kubernetes Job succeeds
+   *         if all namespaces bootstrap successfully; otherwise it retries up to its backoff limit.
    */
-  private def bootstrapPreferredAssignerEtcdNamespaceBlocking(
+  private def bootstrapEtcdNamespacesBlocking(
       conf: DicerAssignerConf,
       lingerAfterFinish: FiniteDuration): EtcdBootstrapper.ExitCode = {
-    val bootstrapRequest: EtcdBootstrapper.BootstrapRequest = EtcdBootstrapper.BootstrapRequest(
-      client = EtcdClient.create(
-        conf.preferredAssignerEtcdEndpoints,
-        if (conf.preferredAssignerEtcdSslEnabled) conf.dicerTlsOptions else None,
-        EtcdClient.Config(Assigner.getPreferredAssignerEtcdNamespace(conf))
-      ),
-      incarnation = Incarnation(conf.preferredAssignerStoreIncarnation)
+    val namespaces: Seq[(EtcdClient.KeyNamespace, Long)] = Seq(
+      Assigner.getPreferredAssignerEtcdNamespace(conf) -> conf.preferredAssignerStoreIncarnation,
+      Assigner.getAssignerMembershipEtcdNamespace(conf) -> conf.assignerMembershipStoreIncarnation,
+      Assigner.getAssignerConfigEtcdNamespace(conf) -> conf.assignerConfigStoreIncarnation
     )
-    EtcdBootstrapper.bootstrapEtcdBlocking(
-      Seq(bootstrapRequest),
-      lingerAfterFinish = lingerAfterFinish
-    )
+    val requests: Seq[EtcdBootstrapper.BootstrapRequest] = namespaces.map {
+      case (namespace, incarnation) =>
+        EtcdBootstrapper.BootstrapRequest(
+          client = EtcdClient.create(
+            conf.etcdEndpoints,
+            if (conf.etcdSslEnabled) conf.dicerTlsOptions else None,
+            EtcdClient.Config(namespace)
+          ),
+          incarnation = Incarnation(incarnation)
+        )
+    }
+    EtcdBootstrapper.bootstrapEtcdBlocking(requests, lingerAfterFinish)
   }
 
   /** Test-only access to the otherwise-private boot internals. */

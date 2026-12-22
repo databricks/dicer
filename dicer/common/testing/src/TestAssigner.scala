@@ -606,6 +606,7 @@ object TestAssigner {
         assignerConf: DicerAssignerConf = new DicerAssignerConf(Configs.empty),
         tlsOptionsOpt: Option[TLSOptions] = None,
         designatedDicerAssignerRpcPort: Option[Int] = None,
+        designatedPreferredAssignerRpcPort: Option[Int] = None,
         expectRequestsThroughS2SProxy: Boolean = false,
         preferredAssignerDriverConfig: EtcdPreferredAssignerDriver.Config =
           EtcdPreferredAssignerDriver.Config(),
@@ -621,6 +622,8 @@ object TestAssigner {
       // to do this.
       val testConf = new TestableDicerAssignerConf(assignerConf.rawConfig) {
         override val dicerAssignerRpcPort: Int = designatedDicerAssignerRpcPort.getOrElse(0)
+        override val preferredAssignerRpcPort: Int =
+          designatedPreferredAssignerRpcPort.getOrElse(0)
 
         // Use a short poll interval for tests.
         override val dynamicConfigPollInterval: FiniteDuration = 100.milliseconds

@@ -24,6 +24,7 @@ use caching_rust_util::{
     prefix_info,
     Clock,
 };
+use dicer_common_proto_common_proto::dicer::sync_assignment_state_p::State;
 use dicer_common_proto_common_proto::dicer::{ClientResponseP, SyncAssignmentStateP};
 use dicer_rust_external_types::target::{
     get_target_cluster,
@@ -135,6 +136,21 @@ histogram!(
     SerializedAssignmentSizeMetricLabels
 );
 
+counter!(
+    DICER_CLIENT_WATCH_RESPONSE_TYPE_TOTAL,
+    "Number of completed watch responses by response type",
+    WatchResponseTypeMetricLabels
+);
+
+/// The counter uses the response size histogram labels and the response type.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+#[allow(non_snake_case)]
+struct WatchResponseTypeMetricLabels {
+    #[prometheus(flatten)]
+    handler: SerializedAssignmentSizeMetricLabels,
+    responseType: &'static str,
+}
+
 /// Identifies the location of the handler.
 #[derive(Clone, Copy, Debug, Display, Eq, PartialEq, Hash)]
 pub enum HandlerLocation {
@@ -173,6 +189,10 @@ pub struct SubscriberHandler {
 
     /// Cached metric child for client response size histogram.
     client_response_size_histogram: Histogram,
+
+    /// Cached counters for the two response types this handler sends.
+    assignment_response_counter: Counter,
+    server_generation_response_counter: Counter,
 
     /// Cached metric child for serialized assignment size histogram.
     serialized_assignment_size_histogram: Histogram,
@@ -228,6 +248,15 @@ impl SubscriberHandler {
         let last_serialized_assignment_size_gauge: Gauge =
             DICER_LAST_SERIALIZED_ASSIGNMENT_SIZE_BYTES.get_or_create_owned(&size_labels);
 
+        let response_type_counter = |response_type| {
+            DICER_CLIENT_WATCH_RESPONSE_TYPE_TOTAL.get_or_create_owned(
+                &WatchResponseTypeMetricLabels {
+                    handler: size_labels.clone(),
+                    responseType: response_type,
+                },
+            )
+        };
+
         let logger = PrefixLogger::new("SubscriberHandler", format!("{target:?}"));
         let inner = Inner {
             handler_location,
@@ -248,6 +277,8 @@ impl SubscriberHandler {
             executor,
             load_shed_counter,
             client_response_size_histogram,
+            assignment_response_counter: response_type_counter("Assignment"),
+            server_generation_response_counter: response_type_counter("ReportServerGeneration"),
             serialized_assignment_size_histogram,
             last_serialized_assignment_size_gauge,
             target,
@@ -318,8 +349,7 @@ impl SubscriberHandler {
             .reply_from_cell(start_time, request, assignment_cell, processing_timeout)
             .await?;
 
-        // Record response size metrics using the cached histogram children.
-        self.record_response_size(&response_proto);
+        self.record_response_metrics(&response_proto);
 
         Ok(response_proto)
     }
@@ -560,9 +590,23 @@ impl SubscriberHandler {
         }
     }
 
-    /// Records the size of a watch response being distributed to a client, and alerts if the
-    /// response is near or exceeding the content length limit clients enforce.
-    fn record_response_size(&self, response_proto: &ClientResponseP) {
+    /// Records the response type and size. Alerts when the size approaches the client limit.
+    fn record_response_metrics(&self, response_proto: &ClientResponseP) {
+        if let Some(state) = response_proto
+            .sync_assignment_state
+            .as_ref()
+            .and_then(|s| s.state.as_ref())
+        {
+            let counter = match state {
+                State::KnownAssignment(_) | State::KnownSerializedAssignment(_) => {
+                    &self.assignment_response_counter
+                }
+                // The Rust handler always reports its own generation in a generation-only reply.
+                State::KnownGeneration(_) => &self.server_generation_response_counter,
+            };
+            counter.inc();
+        }
+
         let response_size_bytes: usize = response_proto.encoded_len();
         self.client_response_size_histogram
             .observe(response_size_bytes as f64);

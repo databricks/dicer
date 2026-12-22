@@ -2,11 +2,12 @@ package com.databricks.caching.util
 
 import java.util.concurrent.CompletableFuture
 import scala.collection.JavaConverters._
-import scala.collection.{Seq, mutable}
+import scala.collection.Seq
 import scala.compat.java8.FutureConverters._
 import scala.concurrent.Future
 import scala.concurrent.duration._
 import scala.util.Try
+import scala.util.control.NonFatal
 import io.grpc.{Status, StatusException}
 import io.etcd.jetcd
 import io.etcd.jetcd.Watch.Listener
@@ -18,21 +19,16 @@ import io.etcd.jetcd.{ByteSequence, KeyValue, Watch}
 import io.grpc.NameResolverRegistry
 import com.databricks.caching.util.AssertMacros.{iassert, ifail}
 import com.databricks.caching.util.EtcdClient.NewKeyVersionTxnBuilder.FailedTxnReadResponse
-import com.databricks.caching.util.EtcdKeyValueMapper.{
-  ParsedGlobalLogVersionedKey,
-  ParsedVersionedKey
-}
+import com.databricks.caching.util.EtcdKeyValueMapper.ParsedVersionedKey
 import com.databricks.caching.util.Pipeline.InlinePipelineExecutor
 import com.google.protobuf.ByteString
 import com.databricks.caching.util.EtcdClient.WriteResponse.KeyState
 import com.databricks.caching.util.EtcdClient.{
   Config,
-  GlobalLogEntry,
+  DeleteResponse,
   JetcdWrapper,
   NamespaceReadResponse,
   NewKeyVersionTxnBuilder,
-  ReadResponse,
-  ReadResumeToken,
   ScopedKey,
   Txn,
   VERSION_HIGH_WATERMARK_BLOCK_INCREMENT,
@@ -75,33 +71,13 @@ import com.databricks.rpc.tls.{JetcdTLS, TLSOptions}
  *    version too low for new keys, or too high for updates) will result in an error to the caller.
  *    See the note at the bottom for the versioning scheme in more detail.
  *
- *  - The client allows incremental updates to values. Each incremental update is represented as
- *    a separate entry in the underlying store, keyed by the logical key and version number of the
- *    update. The policy on how to combine incremental deltas to yield a logical value is up to the
- *    application. For example, an application could store a list under `members`, then append to
- *    it with an incremental write:
- *
- *    {{{
- *      ns/members/0000000000000002/0000000000000007 -> "list:pod1"
- *      ns/members/0000000000000002/0000000000000008 -> "append:pod2"
- *      ns/members/version -> "0000000000000002/0000000000000008"
- *    }}}
- *
- *    The reader combines these entries to obtain the list `pod1,pod2`. The client stores the
- *    latest version separately for OCC checks because etcd cannot condition a transaction on a
- *    range of entries.
- *
- *    The client allows values to be written non-incrementally, in which case the non-incremental
- *    row replaces all of the previous entries. For example, writing the complete list at version
- *    (2, 9) leaves just these rows:
+ *  - Each write stores a complete value and replaces the previous version of the key. The client
+ *    stores the version separately for optimistic concurrency checks. For example:
  *
  *    {{{
  *      ns/members/0000000000000002/0000000000000009 -> "list:pod1,pod2"
  *      ns/members/version -> "0000000000000002/0000000000000009"
  *    }}}
- *
- *    The entry with the lowest version for a key is always non-incremental, as there are no prior
- *    versions to incrementally update.
  *
  *  - Writes are performed in transactions. This allows us to perform OCC checks, which ensure that
  *    the values being written are consistent with the latest read values.
@@ -149,10 +125,9 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
    * REQUIRES: `key` must be valid. See [[EtcdKeyValueMapper.isAllowedInEtcdKey()]].
    * REQUIRES: If `previousVersionOpt` is given, `version` must be greater.
    *
-   * Writes `value` to `key` at `version`. If `isIncremental` is false, deletes all previous
-   * versions of `key` (otherwise old versions are kept). Performs an OCC check on the current
-   * version of the key being `previousVersionOpt`. If `previousVersionOpt` is None then the OCC
-   * check is conditioned on the non-existence of the key in the store and also on the given
+   * Writes `value` to `key` at `version`, replacing the previous value. Performs an OCC check
+   * against `previousVersionOpt`. If `previousVersionOpt` is None, the OCC check is conditioned
+   * on the non-existence of the key in the store and also on the given
    * `version` being greater than any version that could have been in use previously for the key.
    * If OCC checks fail, returns [[WriteResponse.OccFailure]] with the current state of the key
    * which can be used to retry the write. If the write succeeds, returns
@@ -165,13 +140,6 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
    *  - Other errors may be returned by the underlying etcd client or the etcd gRPC service, but
    *    these errors are not documented in the etcd API.
    *
-   * If an optional [[GlobalLogEntry]] `globalLogEntryOpt` is specified, writes the
-   * `globalLogEntryOpt.entry` to the global log `globalLogEntryOpt.logName` at `version`. Multiple
-   * writes can be written for the same global log `globalLogEntryOpt.logName` and version - they
-   * are differentiated by the `key` specified when writing. Log operations are also scoped to the
-   * configured namespace, and given a namespace `ns`, the value is stored with the etcd key
-   * `ns/globalLogEntryOpt.logName/version/key`.
-   *
    * @param key                Key whose version is checked as a condition for performing the
    *                           write(s).
    * @param version            Version of the value(s) being written.
@@ -182,116 +150,86 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
    *                           `version` having a value greater than any that could have been used
    *                           previously. When OCC checks fail, [[WriteResponse.OccFailure]] is
    *                           returned with the current state of the key.
-   * @param isIncremental      Whether the value is being written incrementally. When true, the
-   *                           given value is appended and all existing values are preserved. When
-   *                           false, the given value replaces all existing values. Must be false
-   *                           for new keys being created (i.e. when previousVersionOpt is None).
-   * @param globalLogEntryOpt  Optionally write a separate value to a separate global log.
    * @return A future that completes with a [[WriteResponse]].
    */
   def write(
       key: String,
       version: Version,
       value: ByteString,
-      previousVersionOpt: Option[Version],
-      isIncremental: Boolean,
-      globalLogEntryOpt: Option[GlobalLogEntry] = None): Future[WriteResponse] = {
+      previousVersionOpt: Option[Version]): Future[WriteResponse] = {
     require(
       EtcdKeyValueMapper.isAllowedInEtcdKey(key),
       f"Key $key contains illegal characters"
     )
     previousVersionOpt match {
       case Some(previousVersion: Version) =>
-        update(key, version, value, previousVersion, isIncremental, globalLogEntryOpt).toFuture
-      case None => create(key, version, value, globalLogEntryOpt).toFuture
+        update(key, version, value, previousVersion).toFuture
+      case None => create(key, version, value).toFuture
     }
   }
 
   /**
-   * REQUIRES: `resumeTokenOpt` is not defined or `resumeTokenOpt` was returned from a previous call
-   * to read range with the same `key`.
+   * Atomically deletes the value and version marker for `key` if its version matches
+   * `expectedVersion`. The namespace watermark is preserved.
    *
-   * Reads a range of rows under the given key. When `resumeTokenOpt` is specified, starts the range
-   * of the read from the end of a previous read. A read with a resume token will only return values
-   * that have been written since the last read.
+   * On a mismatch, returns [[DeleteResponse.OccFailure]] with the current version or
+   * [[DeleteResponse.AlreadyAbsent]] if the key is absent. Other failures complete the future
+   * exceptionally as for [[write]].
    *
-   * @param key             The key to read from.
-   * @param limit           The maximum number of entries to read.
-   * @param resumeTokenOpt  A token from a previous read of `key` that designates where to start
-   *                        reading in the range for `key`.
-   * @return                A future that completes with a [[ReadResponse]] on success. If the read
-   *                        fails for some other reason, the returned future may be completed with a
-   *                        [[Throwable]] error, which should be interpreted using the
-   *                        [[StatusUtils.convertExceptionToStatus()]] helper:
-   *                          - `DATA_LOSS` indicates that the store is corrupted (e.g., contains
-   *                            unparseable data). Manual recovery is required in this case, as
-   *                            there is no automated repair mechanism.
-   *                          - Other errors may be returned by the underlying etcd client or the
-   *                            etcd gRPC service, but these errors are not documented in the etcd
-   *                            API.
+   * @throws IllegalArgumentException if `key` is reserved for internal metadata.
    */
-  def read(
-      key: String,
-      limit: Int = 10,
-      resumeTokenOpt: Option[ReadResumeToken] = None): Future[ReadResponse] = {
-    require(
-      resumeTokenOpt.isEmpty || resumeTokenOpt.get.key == key,
-      "Can only use resume token from previous read of same key"
-    )
-
+  @throws[IllegalArgumentException]
+  def delete(key: String, expectedVersion: Version): Future[DeleteResponse] = {
+    require(EtcdKeyValueMapper.isAllowedInEtcdKey(key), s"Key $key contains illegal characters")
     val scopedKey = ScopedKey(config.keyNamespace, key)
-    val inclusiveStart: ByteSequence =
-      EtcdKeyValueMapper.getVersionedKeyKeyBytes(scopedKey, Version.MIN)
-    val exclusiveEnd: ByteSequence = EtcdKeyValueMapper.toVersionedKeyExclusiveLimitBytes(scopedKey)
-    val lastMaxCreateRevision: Long = resumeTokenOpt match {
-      case Some(resumeToken: ReadResumeToken) => resumeToken.lastMaxCreateRevision
-      case None => -1L
-    }
-
-    val getPipeline: Pipeline[GetResponse] = Pipeline.fromFuture(
-      jetcd
-        .get(
-          inclusiveStart,
-          GetOption
-            .newBuilder()
-            .withRange(exclusiveEnd)
-            .withSortOrder(GetOption.SortOrder.ASCEND)
-            .withSortField(GetOption.SortTarget.CREATE)
-            .withMinCreateRevision(lastMaxCreateRevision + 1L)
-            .withLimit(limit)
-            .build()
-        )
-        .toScala
+    // versionKey stores the current version number. valueKey stores the bytes for expectedVersion.
+    val versionKey: ByteSequence = EtcdKeyValueMapper.getKeyVersionKeyBytes(scopedKey)
+    val valueKey: ByteSequence =
+      EtcdKeyValueMapper.getVersionedKeyKeyBytes(scopedKey, expectedVersion)
+    val versionMatches = new Cmp(
+      versionKey,
+      Cmp.Op.EQUAL,
+      CmpTarget.value(EtcdKeyValueMapper.getVersionValueBytes(expectedVersion))
+    )
+    val txn = Txn(
+      ifs = Seq(versionMatches),
+      thens =
+        Seq(Op.delete(valueKey, DeleteOption.DEFAULT), Op.delete(versionKey, DeleteOption.DEFAULT)),
+      elses = Seq(Op.get(versionKey, GetOption.DEFAULT))
     )
 
-    val readPipeline: Pipeline[ReadResponse] = getPipeline.map { result: GetResponse =>
-      val versionedValues: mutable.Buffer[VersionedValue] = result.getKvs.asScala.flatMap {
-        kv: KeyValue =>
-          parseVersionedKeyValue(kv.getKey, kv.getValue).map { entry: (String, VersionedValue) =>
-            val (_, value): (String, VersionedValue) = entry
-            value
-          }
+    val commit: Pipeline[TxnResponse] = try {
+      Pipeline.fromFuture(jetcd.commit(txn).toScala)
+    } catch {
+      case NonFatal(ex: Throwable) => Pipeline.failed(ex)
+    }
+    commit.map { response: TxnResponse =>
+      if (response.isSucceeded) {
+        DeleteResponse.Deleted
+      } else {
+        val versionResponse: GetResponse = response.getGetResponses.asScala match {
+          case Seq(single: GetResponse) => single
+          case responses =>
+            ifail(
+              s"Expected one version-marker read after a delete conflict, got ${responses.size}"
+            )
+        }
+        EtcdClient.parseVersionFromSingleKeyGetResponse(versionResponse) match {
+          case Some(version: Version) => DeleteResponse.OccFailure(version)
+          case None => DeleteResponse.AlreadyAbsent
+        }
       }
-
-      val maxCreateRevision =
-        result.getKvs.asScala.foldLeft(lastMaxCreateRevision)((revision: Long, kv: KeyValue) => {
-          math.max(revision, kv.getCreateRevision)
-        })
-
-      ReadResponse(versionedValues, result.isMore, ReadResumeToken(key, maxCreateRevision))
-    }(InlinePipelineExecutor) // no side-effects or mutable state in the transform
-    readPipeline.toFuture
+    }(InlinePipelineExecutor).toFuture
   }
 
   /**
    * Reads all values currently stored in the configured namespace at a single consistent etcd
-   * revision. Returns the snapshot's etcd revision and a map from application keys or
-   * [[GlobalLogEntry.logName]] to their [[VersionedValue]] entries. An empty namespace returns an
-   * empty map with a revision, even before watermark initialization. See [[NamespaceReadResponse]]
-   * for revision semantics.
+   * revision. Returns the snapshot's revision and the current versioned value for each key.
+   * An empty namespace returns an empty map with a revision, even before watermark initialization.
+   * See [[NamespaceReadResponse]] for revision semantics.
    *
    * Intended for small namespaces: the entire result must fit in one etcd response and in memory.
-   * Failures use the same status conventions as [[read()]], including DATA_LOSS for malformed keys.
+   * Malformed keys fail the future with DATA_LOSS.
    */
   def readNamespace(): Future[NamespaceReadResponse] = {
     val prefix: ByteSequence = EtcdKeyValueMapper.getNamespacePrefixBytes(config.keyNamespace)
@@ -317,33 +255,25 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
   }
 
   /**
-   * Watches all versions of `watchArgs.key`. All currently known versions are supplied in order to
-   * `callback`, followed by a [[WatchEvent.Causal]] event, and then all subsequent versions are
-   * supplied to `callback` as they are written until the returned [[Cancellable]] handle is
-   * cancelled. The causal event allows the caller to determine when they've caught up with the
-   * latest version of a key at startup time.
+   * Watches `watchArgs.key`. The callback receives the current value if the key exists, followed
+   * by [[WatchEvent.Causal]] once the initial read completes. Subsequent updates are delivered in
+   * version order. If backup polling catches up with a delayed watch, it reports the latest value.
+   * Cancelling the returned [[Cancellable]] invokes [[StreamCallback.executeOnFailure()]] with
+   * the cancellation reason.
    *
-   * For example, suppose the initial read of a key returns `list:pod1` and an incremental update,
-   * `append:pod2`. The callback receives both versions before `Causal`:
+   * For example, suppose the initial read of a key returns the UTF-8 value `pod1` at version
+   * (2, 7). A later write replaces it with `pod2` at version (2, 8). The callback receives the
+   * following events in order.
    *
    * {{{
-   *   WatchEvent.VersionedValue(Version(2, 7), ByteString.copyFromUtf8("list:pod1"))
-   *   WatchEvent.VersionedValue(Version(2, 8), ByteString.copyFromUtf8("append:pod2"))
+   *   WatchEvent.VersionedValue(Version(2, 7), ByteString.copyFromUtf8("pod1"))
    *   WatchEvent.Causal
+   *   WatchEvent.VersionedValue(Version(2, 8), ByteString.copyFromUtf8("pod2"))
    * }}}
    *
-   * If a writer then appends `pod3`, the callback receives one more event:
-   *
-   * {{{
-   *   WatchEvent.VersionedValue(Version(2, 9), ByteString.copyFromUtf8("append:pod3"))
-   * }}}
-   *
-   * Events, which may include a combination of incremental and non-incremental values, will
-   * continue until the [[Cancellable]] returned by [[watch]] is cancelled, at which point
-   * [[StreamCallback.executeOnFailure()]] will be invoked with the cancellation reason.
+   * If the key is absent at startup, the first event is [[WatchEvent.Causal]].
    *
    * Failures, which are supplied to [[StreamCallback.executeOnFailure()]], include:
-   *  - `FAILED_PRECONDITION` indicates that `key` does not conform to expected watch format.
    *  - `DATA_LOSS` indicates that the store is corrupted (e.g., contains unparseable data).
    *    Manual recovery is required in this case, as there is no automated repair mechanism.
    *  - When the returned [[Cancellable]] is cancelled, the supplied `reason` code is used.
@@ -430,11 +360,7 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
   }
 
   /** Creates a new versioned key in the store. See [[write()]] comments. */
-  private def create(
-      key: String,
-      version: Version,
-      value: ByteString,
-      globalLogEntryOpt: Option[GlobalLogEntry]): Pipeline[WriteResponse] = {
+  private def create(key: String, version: Version, value: ByteString): Pipeline[WriteResponse] = {
     val scopedKey = ScopedKey(config.keyNamespace, key)
     logger.debug(s"Creating new key $scopedKey at version=$version")
     val txnBuilder = new NewKeyVersionTxnBuilder(scopedKey, version)
@@ -453,11 +379,6 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
     // increase the watermark in the store.
     val newWatermark: Version = createNextVersionHighWatermarkFromProposedVersion(version)
     txnBuilder.thenUpdateVersionHighWatermark(newWatermark)
-
-    // If a global log entry was given for the write, write it too.
-    if (globalLogEntryOpt.isDefined) {
-      txnBuilder.thenWriteGlobalLogEntry(globalLogEntryOpt.get)
-    }
 
     // The write may fail either because the key already exists or because the version high
     // watermark in the store is too high. In both cases, we'll return the version high watermark
@@ -528,16 +449,13 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
       key: String,
       version: Version,
       value: ByteString,
-      previousVersion: Version,
-      isIncremental: Boolean,
-      globalLogEntryOpt: Option[GlobalLogEntry]): Pipeline[WriteResponse] = {
+      previousVersion: Version): Pipeline[WriteResponse] = {
     require(
       version > previousVersion,
       s"Versions must increase: $version <= $previousVersion"
     )
     val scopedKey = ScopedKey(config.keyNamespace, key)
     logger.debug(
-      s"(${if (isIncremental) "incrementally" else "non-incrementally"}) " +
       s"updating $scopedKey to version=$version conditioned on previousVersion=$previousVersion"
     )
     val txnBuilder = new NewKeyVersionTxnBuilder(scopedKey, version)
@@ -548,16 +466,7 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
     txnBuilder.ifNewVersionBelowVersionHighWatermark()
 
     txnBuilder.thenWriteNewValue(value)
-
-    // Non-incremental writes make previous versions of the key obsolete, so delete them.
-    if (!isIncremental) {
-      txnBuilder.thenDeleteEarlierVersions()
-    }
-
-    // If a global log entry was given for the write, write it too.
-    if (globalLogEntryOpt.isDefined) {
-      txnBuilder.thenWriteGlobalLogEntry(globalLogEntryOpt.get)
-    }
+    txnBuilder.thenDeleteEarlierVersions()
 
     // The write may fail either because the key already exists or because the version high
     // watermark in the store is too low. In the former case, we'll inform the caller of the
@@ -766,9 +675,6 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
 
   /**
    * Returns the application key and its [[VersionedValue]], or None for client metadata.
-   * For global log entries written with [[GlobalLogEntry]], returns [[GlobalLogEntry.logName]] as
-   * the key and records the original application key in
-   * [[VersionedValue.globalLogApplicationKeyOpt]].
    *
    * @throws StatusException with DATA_LOSS if the key is malformed.
    */
@@ -777,24 +683,8 @@ final class EtcdClient private (jetcd: JetcdWrapper, val config: Config) {
       key: ByteSequence,
       value: ByteSequence): Option[(String, VersionedValue)] = {
     try {
-      EtcdKeyValueMapper.parseKey(key).map {
-        parsedKey: Either[ParsedVersionedKey, ParsedGlobalLogVersionedKey] =>
-          parsedKey match {
-            case Left(ParsedVersionedKey(scopedKey: ScopedKey, retVersion: Version)) =>
-              scopedKey.key -> VersionedValue(retVersion, ByteString.copyFrom(value.getBytes), None)
-            case Right(
-                ParsedGlobalLogVersionedKey(
-                  logName: String,
-                  retVersion: Version,
-                  scopedKey: ScopedKey
-                )
-                ) =>
-              logName -> VersionedValue(
-                retVersion,
-                ByteString.copyFrom(value.getBytes),
-                Some(scopedKey.key)
-              )
-          }
+      EtcdKeyValueMapper.parseKey(key).map { parsed: ParsedVersionedKey =>
+        parsed.scopedKey.key -> VersionedValue(parsed.version, ByteString.copyFrom(value.getBytes))
       }
     } catch {
       case ex: IllegalArgumentException =>
@@ -841,18 +731,18 @@ object EtcdClient {
    * misconfigurations that could lead to excessive load on the etcd server.
    *
    * @param key the application key to watch.
-   * @param pageLimit Limit on the number of versions for the initial reads and backup polling in
-   *                  [[EtcdClient.watch()]]. The implementation will paginate if necessary to
-   *                  get all versions.
    * @param backupPollingInterval Interval at which to do backup reads while a watch is in progress.
    * @param watchDuration How long to keep the watch open before failing with CANCELLED, or
    *                      Duration.Inf to try to keep the watch open indefinitely.
+   * @param pageLimit Limit on the number of versions for the initial reads and backup polling in
+   *                  [[EtcdClient.watch()]]. The implementation will paginate if necessary to
+   *                  get all versions.
    */
   case class WatchArgs(
       key: String,
-      pageLimit: Int = 10,
-      backupPollingInterval: FiniteDuration = 30.seconds,
-      watchDuration: Duration = Duration.Inf) {
+      backupPollingInterval: FiniteDuration,
+      watchDuration: Duration,
+      pageLimit: Int = 10) {
     require(pageLimit > 0, "pageLimit must be positive")
     require(backupPollingInterval >= 1.second, "Backup polling interval too short")
     require(watchDuration >= 15.seconds, "Watch duration too short")
@@ -902,14 +792,6 @@ object EtcdClient {
   object Version {
     val MIN: Version = Version(0, UnixTimeVersion.MIN)
   }
-
-  /**
-   * Represents a log entry `entry` for global log with name `logName`.
-   *
-   * @param logName Name of the global log for the entry.
-   * @param entry   Entry value.
-   */
-  case class GlobalLogEntry(logName: String, entry: ByteString)
 
   /**
    * Possible outcomes of an [[EtcdClient.write()]].
@@ -967,48 +849,29 @@ object EtcdClient {
     case class OccFailure(keyState: KeyState) extends WriteResponse
   }
 
-  /**
-   * A token that can be used to resume a [[EtcdClient.read()]] from where it left off. A read
-   * with a resume token will only return values that have been written since the last read.
-   *
-   * @param key                   The key of the preceding call to [[EtcdClient.read()]].
-   * @param lastMaxCreateRevision The maximum create revision of the results returned in the
-   *                              preceding call to [[EtcdClient.read()]].
-   */
-  case class ReadResumeToken(
-      private[EtcdClient] val key: String,
-      private[EtcdClient] val lastMaxCreateRevision: Long)
+  /** Outcomes of a conditional logical-key deletion. */
+  sealed trait DeleteResponse
+  object DeleteResponse {
+
+    /** The value and its version marker were deleted successfully. */
+    case object Deleted extends DeleteResponse
+
+    /** The key was already absent when the transaction checked it. */
+    case object AlreadyAbsent extends DeleteResponse
+
+    /** The key is present at another version; no values were deleted. */
+    case class OccFailure(currentVersion: Version) extends DeleteResponse
+  }
 
   /**
    * A version of a value for a key.
    *
    * @param version The version of this value of the key.
    * @param value   The value of the key at this version.
-   * @param globalLogApplicationKeyOpt If this value represents a global log entry, this is the
-   *                                   original application key for which the log entry was written.
    */
-  case class VersionedValue(
-      version: Version,
-      value: ByteString,
-      globalLogApplicationKeyOpt: Option[String] = None) {
-    override def toString: String = globalLogApplicationKeyOpt match {
-      case Some(globalLogApplicationKey: String) =>
-        s"${Bytes.toString(value)}@$version/$globalLogApplicationKey"
-      case None => s"${Bytes.toString(value)}@$version"
-    }
+  case class VersionedValue(version: Version, value: ByteString) {
+    override def toString: String = s"${Bytes.toString(value)}@$version"
   }
-
-  /**
-   * A successful outcome of a [[EtcdClient.read()]].
-   *
-   * @param values      The range of values with versions in the range specified by the read
-   *                    invocation.
-   * @param more        Whether there are more values in the range that were not returned. The
-   *                    maximum number of values returned in a single invocation of
-   *                    [[EtcdClient.read()]] is defined by [[Config.pageLimit]].
-   * @param resumeToken A token for resuming reading after the read of this response.
-   */
-  case class ReadResponse(values: Seq[VersionedValue], more: Boolean, resumeToken: ReadResumeToken)
 
   /**
    * A complete namespace snapshot returned by [[EtcdClient.readNamespace()]].
@@ -1017,8 +880,7 @@ object EtcdClient {
    *                 etcd cluster history, equal revisions identify equal snapshots and higher
    *                 revisions identify later snapshots, including deletions. Revisions are
    *                 cluster-wide, so unrelated writes can advance them without changing `values`.
-   * @param values Application keys or [[GlobalLogEntry.logName]] mapped to their [[VersionedValue]]
-   *               entries.
+   * @param values Application keys mapped to their current versioned value.
    */
   case class NamespaceReadResponse(revision: Long, values: Map[String, Seq[VersionedValue]])
 
@@ -1026,20 +888,14 @@ object EtcdClient {
   sealed trait WatchEvent
   object WatchEvent {
 
-    /**
-     * A version of a value for the watched key. Note that the caller is responsible for determining
-     * whether the value is incremental or not based on its contents, which are opaque to
-     * [[EtcdClient]].
-     */
+    /** A complete value of the watched key at the given version. */
     case class VersionedValue(version: Version, value: ByteString) extends WatchEvent {
       override def toString: String = s"${Bytes.toString(value)}@$version"
     }
 
     /**
      * Signals to the watcher that it has caught up with the latest value of the store as of the
-     * initiation of its [[EtcdClient.watch()]] call. This allows the caller to accumulate
-     * incremental updates and then supply the latest complete value from the store to a higher-
-     * level watcher.
+     * initiation of its [[EtcdClient.watch()]] call.
      */
     case object Causal extends WatchEvent
   }
@@ -1249,19 +1105,6 @@ object EtcdClient {
 
   /**
    * Builder for EtcdClient transactions which write a new `version` of a `key` to the store.
-   * Defines high level EtcdClient operations, like writing a global log entry and deleting all
-   * previous versions of a key. For example, a non-incremental write transaction to an existing key
-   * which also updates the global log might look like:
-   *
-   * {{{
-   *   val txnBuilder = new NewKeyVersionTxnBuilder(key, version)
-   *   txnBuilder.ifCurrentVersionMatches(previousVersion)
-   *   txnBuilder.thenWriteNewValue(value)
-   *   txnBuilder.thenDeleteEarlierVersions()
-   *   txnBuilder.thenWriteGlobalLogEntry(globalLogEntry)
-   *   txnBuilder.elseReadCurrentVersion()
-   *   val txn = txnBuilder.build()
-   * }}}
    */
   private class NewKeyVersionTxnBuilder(scopedKey: ScopedKey, version: Version) {
 
@@ -1353,21 +1196,6 @@ object EtcdClient {
       this
     }
 
-    /** Adds a then statement to the transaction which writes the given `globalLogEntry`. */
-    def thenWriteGlobalLogEntry(globalLogEntry: GlobalLogEntry): this.type = {
-      val globalLogVersionedKey: ByteSequence = EtcdKeyValueMapper.getGlobalLogVersionedKeyBytes(
-        globalLogEntry.logName,
-        version,
-        scopedKey
-      )
-      thens += Op.put(
-        globalLogVersionedKey,
-        ByteSequence.from(globalLogEntry.entry.toByteArray),
-        PutOption.DEFAULT
-      )
-      this
-    }
-
     /**
      * Adds an else statement to the transaction which reads the current version and the version
      * high watermark in the store.
@@ -1409,20 +1237,11 @@ object EtcdClient {
         "operations, one for the current key version (if any), and one for the current " +
         "version high watermark."
       )
-      try {
-        FailedTxnReadResponse(
-          actualVersionOpt = parseVersionFromSingleKeyGetResponse(result.getGetResponses.get(0)),
-          actualVersionHighWatermarkOpt =
-            parseVersionFromSingleKeyGetResponse(result.getGetResponses.get(1))
-        )
-      } catch {
-        case ex: IllegalArgumentException =>
-          throw new StatusException(
-            Status.DATA_LOSS
-              .withDescription("Data corruption: malformed version")
-              .withCause(ex)
-          )
-      }
+      FailedTxnReadResponse(
+        actualVersionOpt = parseVersionFromSingleKeyGetResponse(result.getGetResponses.get(0)),
+        actualVersionHighWatermarkOpt =
+          parseVersionFromSingleKeyGetResponse(result.getGetResponses.get(1))
+      )
     }
   }
 
@@ -1432,18 +1251,24 @@ object EtcdClient {
    * Parses the version out of the given get response for the read of a version key. Returns None if
    * the get response indicates that the key does not exist.
    *
-   * @throws IllegalArgumentException if the version value in the get response failed to be parsed.
+   * @throws StatusException with DATA_LOSS if the stored version is malformed.
    */
-  @throws[IllegalArgumentException]
+  @throws[StatusException]
   private def parseVersionFromSingleKeyGetResponse(response: GetResponse): Option[Version] = {
     val actualVersionKvs: Seq[KeyValue] = response.getKvs.asScala
     actualVersionKvs match {
       case Seq() =>
-        // The version is not present. 0 is used for this case.
         None
       case Seq(actualVersionKv: KeyValue) =>
-        val versionValueBytes: ByteSequence = actualVersionKv.getValue
-        Some(EtcdKeyValueMapper.parseVersionValue(versionValueBytes))
+        try {
+          Some(EtcdKeyValueMapper.parseVersionValue(actualVersionKv.getValue))
+        } catch {
+          case ex: IllegalArgumentException =>
+            throw Status.DATA_LOSS
+              .withDescription("Data corruption: malformed version")
+              .withCause(ex)
+              .asException()
+        }
       case _ =>
         ifail(
           "In the Else case, we attempt to read a single key which either exists (1 kv) " +

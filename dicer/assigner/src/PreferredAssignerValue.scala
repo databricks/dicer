@@ -199,9 +199,11 @@ object AssignerRole {
  * preferred, it redirects the client to the preferred assigner if there is one, or a random
  * assigner if there is no preferred assigner.
  *
+ * @param role whether this assigner acts as the preferred assigner or as a standby.
  * @param preferredAssignerUriOpt URI of the current preferred assigner, or `None` when no
  *                                preferred assigner is currently known (no current preferred,
  *                                or PA mode is disabled).
+ * @param knownPreferredAssigner the preferred assigner value from which this config was derived.
  */
 // TODO(<internal bug>): Consider renaming this to reduce confusion with other Config types which
 // typically encapsulate bundles of human-configurable parameters supplied at service creation time.

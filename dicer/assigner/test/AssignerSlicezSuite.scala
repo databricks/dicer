@@ -49,6 +49,7 @@ import com.databricks.dicer.external.{Slice, SliceKey, Target}
 import com.databricks.dicer.friend.Squid
 import com.databricks.testing.DatabricksTest
 
+/** Tests HTML rendering and view-proto conversion of [[AssignerSlicezData]]. */
 class AssignerSlicezSuite extends DatabricksTest {
 
   /** Configuration used in `LoadBalancingMetricConfig`. */

@@ -14,6 +14,8 @@ private[dicer] final class WatchRequestRateLimitingStrategy(
     initialConfigMap: InternalTargetConfigMap,
     allowDefaultConfigForExperimentalTargets: Boolean,
     enforceRateLimit: Boolean,
+    enableTargetValidationViaHeaders: Boolean,
+    trustedWatchAnyTargetServices: Set[String],
     clock: TypedClock)
     extends ThrottlingStrategy[HttpRequest] {
 

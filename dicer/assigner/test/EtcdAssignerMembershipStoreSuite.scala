@@ -15,13 +15,20 @@ import com.databricks.caching.util.{
   InterposingJetcdWrapper,
   TestUtils
 }
-import com.databricks.caching.util.EtcdClient.{KeyNamespace, Version, WriteResponse}
+import com.databricks.caching.util.EtcdClient.{
+  DeleteResponse,
+  KeyNamespace,
+  Version,
+  VersionedValue,
+  WriteResponse
+}
 import com.databricks.caching.util.EtcdClient.WriteResponse.KeyState
 import com.google.protobuf.ByteString
+import com.databricks.dicer.assigner.EtcdAssignerMembershipStore.AssignerMembershipSnapshot
 import com.databricks.testing.DatabricksTest
 import io.grpc.{Status, StatusException}
 
-/** Tests single-attempt membership writes and their storage results against real etcd. */
+/** Tests membership writes, namespace snapshots, and conditional deletions against real etcd. */
 class EtcdAssignerMembershipStoreSuite extends DatabricksTest {
 
   /** Assigner identity whose membership row is created and updated. */
@@ -78,15 +85,19 @@ class EtcdAssignerMembershipStoreSuite extends DatabricksTest {
     }
   }
 
+  /** Checks the persisted membership row independently of the store's decoding. */
+  private def assertRow(client: EtcdClient, key: String, expectedVersion: Version): Unit = {
+    val rows = TestUtils.awaitResult(client.readNamespace(), 10.seconds).values
+    assertResult(Seq(VersionedValue(expectedVersion, ByteString.EMPTY)))(rows(key))
+  }
+
   test("Store uses AssignerInfo keys with empty values and caller-supplied versions") {
     // Test plan: Create a row with an explicit version, then read its expected logical key
     // independently to verify the persisted version and empty value.
     val client: EtcdClient = createClient()
     val store: EtcdAssignerMembershipStore = EtcdAssignerMembershipStore.create(client)
     createRow(store, version = INITIAL_VERSION)
-    val read: EtcdClient.ReadResponse = TestUtils.awaitResult(client.read(ASSIGNER_KEY), 10.seconds)
-    assertResult(Seq(INITIAL_VERSION))(read.values.map(_.version))
-    assertResult(Seq(ByteString.EMPTY))(read.values.map(_.value))
+    assertRow(client, ASSIGNER_KEY, INITIAL_VERSION)
   }
 
   test("Store rejects zero-version creations and accepts a positive version") {
@@ -105,9 +116,7 @@ class EtcdAssignerMembershipStoreSuite extends DatabricksTest {
     // A positive version should still create the row successfully.
     val firstVersion: Version = Version(0, 1L)
     createRow(store, version = firstVersion)
-    assertResult(Seq(firstVersion))(
-      TestUtils.awaitResult(client.read(ASSIGNER_KEY), 10.seconds).values.map(_.version)
-    )
+    assertRow(client, ASSIGNER_KEY, firstVersion)
   }
 
   test("Store rejects non-increasing update versions and accepts a higher update version") {
@@ -125,9 +134,7 @@ class EtcdAssignerMembershipStoreSuite extends DatabricksTest {
     val equalUpdate: Future[WriteResponse] =
       store.write(ASSIGNER_INFO, INITIAL_VERSION, Some(INITIAL_VERSION))
     intercept[IllegalArgumentException] { TestUtils.awaitResult(equalUpdate, 10.seconds) }
-    assertResult(Seq(INITIAL_VERSION))(
-      TestUtils.awaitResult(client.read(ASSIGNER_KEY), 10.seconds).values.map(_.version)
-    )
+    assertRow(client, ASSIGNER_KEY, INITIAL_VERSION)
 
     // A higher version commits against the same predecessor.
     val higherVersion: Version = Version(0, 2000L)
@@ -135,9 +142,7 @@ class EtcdAssignerMembershipStoreSuite extends DatabricksTest {
       TestUtils
         .awaitResult(store.write(ASSIGNER_INFO, higherVersion, Some(INITIAL_VERSION)), 10.seconds)
     )
-    val read: EtcdClient.ReadResponse = TestUtils.awaitResult(client.read(ASSIGNER_KEY), 10.seconds)
-    assertResult(Seq(higherVersion))(read.values.map(_.version))
-    assertResult(Seq(ByteString.EMPTY))(read.values.map(_.value))
+    assertRow(client, ASSIGNER_KEY, higherVersion)
   }
 
   test("Two stores write independent assigner rows in the same namespace") {
@@ -162,14 +167,8 @@ class EtcdAssignerMembershipStoreSuite extends DatabricksTest {
     }
 
     // Read through the opposite clients to verify that both identities have distinct stored rows.
-    val readA: EtcdClient.ReadResponse =
-      TestUtils.awaitResult(clientB.read(ASSIGNER_KEY), 10.seconds)
-    val readB: EtcdClient.ReadResponse =
-      TestUtils.awaitResult(clientA.read(OTHER_ASSIGNER_KEY), 10.seconds)
-    assertResult(Seq(INITIAL_VERSION))(readA.values.map(_.version))
-    assertResult(Seq(ByteString.EMPTY))(readA.values.map(_.value))
-    assertResult(Seq(otherVersion))(readB.values.map(_.version))
-    assertResult(Seq(ByteString.EMPTY))(readB.values.map(_.value))
+    assertRow(clientB, ASSIGNER_KEY, INITIAL_VERSION)
+    assertRow(clientA, OTHER_ASSIGNER_KEY, otherVersion)
 
     // Updates are ordered per row: commit A first, then B at a version below A's committed version.
     val updatedVersionA: Version = Version(otherVersion.highBits, otherVersion.lowBits.value + 2)
@@ -188,14 +187,8 @@ class EtcdAssignerMembershipStoreSuite extends DatabricksTest {
     )
 
     // Each row must retain its own updated version and empty value after both updates commit.
-    val updatedA: EtcdClient.ReadResponse =
-      TestUtils.awaitResult(clientB.read(ASSIGNER_KEY), 10.seconds)
-    val updatedB: EtcdClient.ReadResponse =
-      TestUtils.awaitResult(clientA.read(OTHER_ASSIGNER_KEY), 10.seconds)
-    assertResult(Seq(updatedVersionA))(updatedA.values.map(_.version))
-    assertResult(Seq(ByteString.EMPTY))(updatedA.values.map(_.value))
-    assertResult(Seq(updatedVersionB))(updatedB.values.map(_.version))
-    assertResult(Seq(ByteString.EMPTY))(updatedB.values.map(_.value))
+    assertRow(clientB, ASSIGNER_KEY, updatedVersionA)
+    assertRow(clientA, OTHER_ASSIGNER_KEY, updatedVersionB)
   }
 
   test("A higher incarnation commits and rejects lower-incarnation creations and updates") {
@@ -231,11 +224,8 @@ class EtcdAssignerMembershipStoreSuite extends DatabricksTest {
     )
 
     // None of B's attempts may change A's row or create the second row.
-    val read: EtcdClient.ReadResponse =
-      TestUtils.awaitResult(clientA.read(ASSIGNER_KEY), 10.seconds)
-    assertResult(Seq(higherVersion))(read.values.map(_.version))
-    assertResult(Seq(ByteString.EMPTY))(read.values.map(_.value))
-    assert(TestUtils.awaitResult(clientA.read(OTHER_ASSIGNER_KEY), 10.seconds).values.isEmpty)
+    val rows = TestUtils.awaitResult(clientA.readNamespace(), 10.seconds).values
+    assertResult(Map(ASSIGNER_KEY -> Seq(VersionedValue(higherVersion, ByteString.EMPTY))))(rows)
   }
 
   test("Store propagates INTERNAL errors and OCC failures to the caller") {
@@ -261,9 +251,7 @@ class EtcdAssignerMembershipStoreSuite extends DatabricksTest {
       )
     }
     assertResult(Status.Code.INTERNAL)(error.getStatus.getCode)
-    val read: EtcdClient.ReadResponse = TestUtils.awaitResult(client.read(ASSIGNER_KEY), 10.seconds)
-    assertResult(Seq(INITIAL_VERSION))(read.values.map(_.version))
-    assertResult(Seq(ByteString.EMPTY))(read.values.map(_.value))
+    assertRow(client, ASSIGNER_KEY, INITIAL_VERSION)
   }
 
   test("An update fails when the namespace watermark is missing") {
@@ -315,10 +303,45 @@ class EtcdAssignerMembershipStoreSuite extends DatabricksTest {
     )
 
     // Verify that A's commit succeeded and B's predecessor is stale.
-    val read: EtcdClient.ReadResponse =
-      TestUtils.awaitResult(clientA.read(ASSIGNER_KEY), 10.seconds)
-    assertResult(Seq(winner))(read.values.map(_.version))
-    assertResult(Seq(ByteString.EMPTY))(read.values.map(_.value))
+    assertRow(clientA, ASSIGNER_KEY, winner)
+  }
+
+  test("Delete removes only the assigner row matching the identity and version") {
+    // Test plan: Create two assigners with the same UUID and different URIs. Delete the second
+    // with the first row's version, then its own. Check the surviving membership and its snapshot
+    // revision against etcd, and repeat the delete to verify that the row is absent.
+    val client: EtcdClient = createClient()
+    val store: EtcdAssignerMembershipStore = EtcdAssignerMembershipStore.create(client)
+    val watermark: Version = createRow(store, version = INITIAL_VERSION)
+    val otherAssigner: AssignerInfo = ASSIGNER_INFO.copy(uri = OTHER_ASSIGNER_INFO.uri)
+    val otherVersion: Version = Version(watermark.highBits, watermark.lowBits.value + 1)
+    TestUtils.awaitResult(store.write(otherAssigner, otherVersion, None), 10.seconds)
+
+    assertResult(DeleteResponse.OccFailure(otherVersion))(
+      TestUtils.awaitResult(store.delete(otherAssigner, INITIAL_VERSION), 10.seconds)
+    )
+    assertResult(DeleteResponse.Deleted)(
+      TestUtils.awaitResult(store.delete(otherAssigner, otherVersion), 10.seconds)
+    )
+    val revision: Long = TestUtils.awaitResult(client.readNamespace(), 10.seconds).revision
+    assertResult(AssignerMembershipSnapshot(revision, Map(ASSIGNER_INFO -> INITIAL_VERSION)))(
+      TestUtils.awaitResult(store.readMemberships(), 10.seconds)
+    )
+    assertResult(DeleteResponse.AlreadyAbsent)(
+      TestUtils.awaitResult(store.delete(otherAssigner, otherVersion), 10.seconds)
+    )
+  }
+
+  test("Delete reports a synchronous client error through its future") {
+    // Test plan: A null version fails during request construction, before etcd sees a transaction.
+    // The caller must still receive a future, and the existing row must be unchanged.
+    val client: EtcdClient = createClient()
+    val store: EtcdAssignerMembershipStore = EtcdAssignerMembershipStore.create(client)
+    createRow(store, INITIAL_VERSION)
+
+    val deletion: Future[DeleteResponse] = store.delete(ASSIGNER_INFO, expectedVersion = null)
+    intercept[NullPointerException] { TestUtils.awaitResult(deletion, 10.seconds) }
+    assertRow(client, ASSIGNER_KEY, INITIAL_VERSION)
   }
 
   test("Read memberships returns an empty snapshot for an empty namespace") {
@@ -408,8 +431,7 @@ class EtcdAssignerMembershipStoreSuite extends DatabricksTest {
             "not-a-uuid/https://assigner.example.com",
             malformedVersion,
             ByteString.EMPTY,
-            None,
-            isIncremental = false
+            None
           ),
           10.seconds
         )

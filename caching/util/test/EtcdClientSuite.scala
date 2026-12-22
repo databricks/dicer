@@ -20,11 +20,10 @@ import com.databricks.caching.util.TestUtils.assertThrow
 import com.google.protobuf.ByteString
 import com.databricks.caching.util.EtcdClient.WriteResponse.KeyState
 import com.databricks.caching.util.EtcdClient.{
-  GlobalLogEntry,
+  DeleteResponse,
   JetcdWrapper,
   JetcdWrapperImpl,
   NamespaceReadResponse,
-  ReadResponse,
   Version,
   VersionedValue,
   WatchArgs,
@@ -38,6 +37,9 @@ class EtcdClientSuite extends DatabricksTest {
   private val ARBITRARY_NON_NEGATIVE_VALUE: Long = 3
 
   private val NAMESPACE = EtcdClient.KeyNamespace("test-namespace")
+
+  private val WATCH_ARGS: WatchArgs =
+    WatchArgs(key = "key", backupPollingInterval = 30.seconds, watchDuration = Duration.Inf)
 
   private val etcd = EtcdTestEnvironment.create()
 
@@ -76,8 +78,23 @@ class EtcdClientSuite extends DatabricksTest {
     assert(exception.getStatus.getDescription == expected.getDescription)
   }
 
+  /** Verifies that a watch reports DATA_LOSS for a malformed key present at startup. */
+  private def assertWatchRejectsMalformedInitialKey(malformedKey: String): Unit = {
+    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
+    jetcdClient.getKVClient.put(byteSequence(malformedKey), byteSequence("opaque value")).get()
+
+    val callback = new LoggingStreamCallback[WatchEvent](sec)
+    client.watch(WATCH_ARGS, callback)
+    AssertionWaiter("Wait for the malformed key error").await {
+      val log: Vector[StatusOr[WatchEvent]] = callback.getLog
+      assert(log.size == 1)
+      assert(log.head.status.getCode == Status.DATA_LOSS.getCode)
+      assert(log.head.status.getDescription == s"Data corruption: malformed key: $malformedKey")
+    }
+  }
+
   /**
-   * Calls `client.write(key, version, value, previousVersion, isIncremental)` and awaits successful
+   * Calls `client.write(key, version, value, previousVersion)` and awaits successful
    * completion of the write. The write may succeed in one of two ways:
    *  1. Directly! `client.write()` may yield [[WriteResponse.Committed]].
    *  2. The attempt may yield an OCC failure due to internal retries, where the first attempt
@@ -85,29 +102,16 @@ class EtcdClientSuite extends DatabricksTest {
    *     write, it looks like an OCC failure because the current version of the object in the store
    *     is `version` instead of `previousVersion`. If the test sees
    *     `OccFailure(KeyState.Present(version))`, it verifies by reading directly from etcd that the
-   *     write plausibly succeeded by inspecting the rows between `key/previousVersion` and
-   *     `key/version` inclusive. For example, if we see `OccFailure(KeyState.Present(20))` when
-   *     writing
-   *
-   *        key="a", version=1/20, value="foo", previousVersion=1/10, isIncremental=true
-   *
-   *     we expect to see the following rows in `[a/{storeInc}/1/10, a/{storeInc}/1/20]`:
-   *
-   *        a/{storeInc}/1/10 -> * // payload can be anything
-   *        a/{storeInc}/1/20 -> value
-   *
-   *     for non-incremental writes, we expect to see only the latter row.
+   *     write plausibly succeeded by checking that etcd contains the requested version and value.
    */
   private def awaitSuccessfulWrite(
       client: EtcdClient,
       key: String,
       version: Version,
       value: String,
-      previousVersionOpt: Option[Version],
-      isIncremental: Boolean,
-      globalLogEntryOpt: Option[GlobalLogEntry] = None): Unit = {
+      previousVersionOpt: Option[Version]): Unit = {
     val future: Future[WriteResponse] =
-      client.write(key, version, bytes(value), previousVersionOpt, isIncremental, globalLogEntryOpt)
+      client.write(key, version, bytes(value), previousVersionOpt)
     val writeResponse: WriteResponse = Await.result(future, Duration.Inf)
     val possibleSpuriousOccFailure: Boolean = writeResponse match {
       case WriteResponse.Committed(_) =>
@@ -145,8 +149,7 @@ class EtcdClientSuite extends DatabricksTest {
     // OCC failure).
     val rangeReadLowInclusiveVersion = previousVersionOpt match {
       case Some(previousVersion) => previousVersion
-      // If there was no existing key, then read all versions in the store in order to verify
-      // that there really is only 1 version now presently in the store.
+      // On creation, check from the start of the key's range for an unexpected older row.
       case _ => Version.MIN
     }
     val rangeReadHighExclusiveVersion = version.copy(lowBits = version.lowBits.value + 1)
@@ -157,50 +160,8 @@ class EtcdClientSuite extends DatabricksTest {
       getVersionedKey(client.config.keyNamespace, key, rangeReadHighExclusiveVersion)
     val keyValues: SortedMap[String, String] =
       etcd.getRange(previousVersionedKey, highExclusiveVersionedKey)
-    if (previousVersionOpt.isDefined && isIncremental) {
-      // For incremental writes with a predecessor (None indicates no predecessor), we expect
-      // both the previous version and latest written version to be present.
-      assert(keyValues.size == 2, LazyDebugString)
-      assert(keyValues.firstKey == previousVersionedKey, LazyDebugString)
-    } else if (previousVersionOpt.isEmpty || !isIncremental) {
-      // For non-incremental writes, or where there was no predecessor, only the latest written
-      // version should be present.
-      assert(
-        keyValues.size == 1,
-        f"rangeReadLow: $previousVersionedKey, high: $highExclusiveVersionedKey, $LazyDebugString"
-      )
-    }
-    assert(keyValues.last == ((versionedKey, value)), LazyDebugString)
+    assert(keyValues == Map(versionedKey -> value), LazyDebugString)
 
-    globalLogEntryOpt match {
-      case Some(globalLogEntry: GlobalLogEntry) =>
-        val previousVersionedKey: String =
-          getVersionedKey(
-            client.config.keyNamespace,
-            globalLogEntry.logName,
-            rangeReadLowInclusiveVersion,
-            tagOpt = Some(key)
-          )
-        val versionedKey: String =
-          getVersionedKey(
-            client.config.keyNamespace,
-            globalLogEntry.logName,
-            version,
-            tagOpt = Some(key)
-          )
-        val highExclusiveVersionedKey: String =
-          getVersionedKey(
-            client.config.keyNamespace,
-            globalLogEntry.logName,
-            rangeReadHighExclusiveVersion
-          )
-        val keyValues: SortedMap[String, String] =
-          etcd.getRange(previousVersionedKey, highExclusiveVersionedKey)
-        val kvValue: Option[String] = keyValues.get(versionedKey)
-        assert(kvValue.isDefined, LazyDebugString)
-        assert(kvValue.get == globalLogEntry.entry.toStringUtf8, LazyDebugString)
-      case None => ()
-    }
   }
 
   /**
@@ -224,17 +185,11 @@ class EtcdClientSuite extends DatabricksTest {
   private def getVersionedKey(
       namespace: EtcdClient.KeyNamespace,
       key: String,
-      version: Version,
-      tagOpt: Option[String] = None): String = {
+      version: Version): String = {
     val formattedVersion = f"${version.highBits}%016X/${version.lowBits.value}%016X"
     val encodedKey = encodeString(key)
     val encodedNamespace = encodeString(namespace.value)
-    tagOpt match {
-      case Some(tag) =>
-        val encodedTag = encodeString(tag)
-        f"$encodedNamespace/$encodedKey/$formattedVersion/$encodedTag"
-      case None => f"$encodedNamespace/$encodedKey/$formattedVersion"
-    }
+    s"$encodedNamespace/$encodedKey/$formattedVersion"
   }
 
   /** Awaits an OCC failure write response and returns the current key state. */
@@ -272,31 +227,9 @@ class EtcdClientSuite extends DatabricksTest {
     )
   }
 
-  /**
-   * Returns a sequence of malformed versioned keys in tuples of the form (key: String,
-   * malformedVersionedKeyBytes: ByteSequence). If `isGlobalLogKey` is true, then the versioned key
-   * has "/tag" appended to the end (otherwise it does not).
-   */
-  private def generateMalformedVersionedKeys(
-      namespace: EtcdClient.KeyNamespace,
-      isGlobalLogKey: Boolean): Seq[(String, ByteSequence)] = {
-    for (tuple <- generateMalformedVersions(isGlobalLogKey).zipWithIndex)
-      yield {
-        val (bytes, i): (ByteSequence, Int) = tuple
-        (s"k$i", ByteSequence.from(s"$namespace/k$i/", UTF_8).concat(bytes))
-      }
-  }
-
-  /**
-   * Returns a sequence of malformed versions in [[ByteSequence]] form. If `isGlobalLogKey` is true,
-   * then the versioned key has "/tag" appended to the end (otherwise it does not).
-   * */
-  private def generateMalformedVersions(isGlobalLogKey: Boolean): Seq[ByteSequence] = {
-    // Add a tag suffix if this is for testing global log keys
-    val suffix = if (isGlobalLogKey) "/tag" else ""
+  /** Returns malformed versions for testing metadata and versioned keys. */
+  private def generateMalformedVersions(): Seq[ByteSequence] = {
     val validVersionPiece: String = f"$ARBITRARY_NON_NEGATIVE_VALUE%016X"
-    // Note that the first byte here is 48, or 0x30, which is the ASCII code for '0'. This is needed
-    // so that it falls into the range of the read which starts from '0'
     val nonUtf8Example =
       Array[Byte](48, -1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15)
     assert(!ByteString.copyFrom(nonUtf8Example).isValidUtf8)
@@ -304,23 +237,25 @@ class EtcdClientSuite extends DatabricksTest {
       // Invalid UTF-8
       ByteSequence.from(s"$validVersionPiece/", UTF_8).concat(ByteSequence.from(nonUtf8Example)),
       // Doesn't match pattern: high bits 1 digit too short
-      ByteSequence.from(s"00AB18C82CB0BDE/$validVersionPiece" + suffix, UTF_8),
+      ByteSequence.from(s"00AB18C82CB0BDE/$validVersionPiece", UTF_8),
       // Doesn't match pattern: high bits 1 digit too long
-      ByteSequence.from(s"00AB0018C82CB0BDE/$validVersionPiece" + suffix, UTF_8),
+      ByteSequence.from(s"00AB0018C82CB0BDE/$validVersionPiece", UTF_8),
       // Doesn't match pattern: low bits 1 digit too short
-      ByteSequence.from(s"$validVersionPiece/000018C82CB0BDE" + suffix, UTF_8),
+      ByteSequence.from(s"$validVersionPiece/000018C82CB0BDE", UTF_8),
       // Doesn't match pattern: low bits 1 digit too long
-      ByteSequence.from(s"$validVersionPiece/00000018C82CB0BDE" + suffix, UTF_8),
+      ByteSequence.from(s"$validVersionPiece/00000018C82CB0BDE", UTF_8),
       // Doesn't match pattern: "/" separator between high bits and low bits
-      ByteSequence.from(s"$validVersionPiece-$validVersionPiece" + suffix, UTF_8),
+      ByteSequence.from(s"$validVersionPiece-$validVersionPiece", UTF_8),
       // Doesn't match pattern: Invalid radix 16 long: high bits invalid radix 16
-      ByteSequence.from(s"1BAE018C82CB0BDG/$validVersionPiece" + suffix, UTF_8),
+      ByteSequence.from(s"1BAE018C82CB0BDG/$validVersionPiece", UTF_8),
       // Doesn't match pattern: Invalid radix 16 long: low bits invalid radix 16
-      ByteSequence.from(s"$validVersionPiece/0000018C82CB0BDG" + suffix, UTF_8),
+      ByteSequence.from(s"$validVersionPiece/0000018C82CB0BDG", UTF_8),
+      // Extra path component after a valid version
+      ByteSequence.from(s"$validVersionPiece/$validVersionPiece/extra", UTF_8),
       // High bits are invalid (negative)
-      ByteSequence.from(s"80AB018C82CB0BDF/$validVersionPiece" + suffix, UTF_8),
+      ByteSequence.from(s"80AB018C82CB0BDF/$validVersionPiece", UTF_8),
       // Low bits are invalid (negative)
-      ByteSequence.from(s"$validVersionPiece/8000018C82CB0BDE" + suffix, UTF_8)
+      ByteSequence.from(s"$validVersionPiece/8000018C82CB0BDE", UTF_8)
     )
   }
 
@@ -359,7 +294,6 @@ class EtcdClientSuite extends DatabricksTest {
     // when given a variety of invalid values.
 
     val validKey: String = "some-key"
-    val validPageLimit: Int = 10
     val validBackupPollingInterval: FiniteDuration = 30.seconds
     val validWatchDuration: Duration = Duration.Inf
 
@@ -367,9 +301,9 @@ class EtcdClientSuite extends DatabricksTest {
       assertThrow[IllegalArgumentException]("pageLimit") {
         WatchArgs(
           validKey,
-          invalidPageLimit,
           validBackupPollingInterval,
-          validWatchDuration
+          validWatchDuration,
+          pageLimit = invalidPageLimit
         )
       }
     }
@@ -382,7 +316,6 @@ class EtcdClientSuite extends DatabricksTest {
       assertThrow[IllegalArgumentException]("Backup polling interval") {
         WatchArgs(
           validKey,
-          validPageLimit,
           invalidBackupPollingInterval,
           validWatchDuration
         )
@@ -395,77 +328,97 @@ class EtcdClientSuite extends DatabricksTest {
         14.seconds
       )) {
       assertThrow[IllegalArgumentException]("Watch duration") {
-        WatchArgs(validKey, validPageLimit, validBackupPollingInterval, invalidWatchDuration)
+        WatchArgs(validKey, validBackupPollingInterval, invalidWatchDuration)
       }
     }
   }
 
-  test("Write (update) successfully writes incremental and non-incremental values") {
-    // Test plan: Verify that `write` writes the versioned value for the given key to the store, and
-    // that incremental writes result in an added row while non-incremental writes result in a
-    // single row for the key. Verify this by writing a sequence of incremental and non-incremental
-    // writes to the same key and check that the store has the expected contents.
+  test("Write (update) replaces the stored value and advances its version") {
+    // Test plan: Inspect the physical rows after updating a key. Both the value and the version
+    // metadata must reflect the update, and the old value must be gone.
     val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
+    val first = Version(ARBITRARY_NON_NEGATIVE_VALUE, 1)
+    val second = Version(ARBITRARY_NON_NEGATIVE_VALUE, 2)
+    awaitSuccessfulWrite(client, "key", first, "value1", None)
+    awaitSuccessfulWrite(client, "key", second, "value2", Some(first))
+    assert(
+      etcd.getPrefix(s"$NAMESPACE/key/") == Map(
+        getVersionedKey(NAMESPACE, "key", second) -> "value2",
+        s"$NAMESPACE/key/version" -> f"$ARBITRARY_NON_NEGATIVE_VALUE%016X/0000000000000002"
+      )
+    )
+  }
 
-    // Write the initial value.
-    awaitSuccessfulWrite(
-      client,
-      "key",
-      version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 1),
-      "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+  test("Delete removes only the matching key's value and version marker") {
+    // Test plan: Delete an escaped key and compare the physical rows before and after. The
+    // namespace watermark, a similarly named key, and the same key in another namespace survive.
+    val key = "key/with:escaped%characters"
+    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
+    val otherClient: EtcdClient = etcd.createEtcdClientAndInitializeStore(
+      EtcdClient.Config(EtcdClient.KeyNamespace("other-namespace"))
     )
-    assert(
-      etcd.getPrefix(s"$NAMESPACE/key/version") == Map(
-        f"$NAMESPACE/key/version" -> f"$ARBITRARY_NON_NEGATIVE_VALUE%016X/0000000000000001"
+    val neighbor: String = s"$key-neighbor"
+    val version = Version(3, 1)
+    awaitSuccessfulWrite(client, neighbor, Version(2, 1), "neighbor", None)
+    awaitSuccessfulWrite(client, key, version, "value", None)
+    awaitSuccessfulWrite(otherClient, key, version, "other-namespace", None)
+
+    val expectedRemaining: SortedMap[String, String] = etcd.getAll() -- Seq(
+        EtcdKeyValueMapper.ForTest.toVersionKeyString(NAMESPACE, key),
+        getVersionedKey(NAMESPACE, key, version)
       )
+    assertResult(DeleteResponse.Deleted)(Await.result(client.delete(key, version), Duration.Inf))
+    assertResult(expectedRemaining)(etcd.getAll())
+  }
+
+  test("Delete after an update requires the current version") {
+    // Test plan: Try the old version after an update, verify the new value survives, then delete
+    // with the current version and verify the key is absent.
+    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
+    val initial = Version(3, 1)
+    val updated = Version(3, 2)
+    awaitSuccessfulWrite(client, "key", initial, "initial", None)
+    awaitSuccessfulWrite(client, "key", updated, "updated", Some(initial))
+
+    assertResult(DeleteResponse.OccFailure(updated))(
+      Await.result(client.delete("key", initial), Duration.Inf)
     )
-    // Write an incremental value. The store should contain both the initial value and the
-    // incremental value after the write.
-    awaitSuccessfulWrite(
-      client,
-      "key",
-      version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 2),
-      "value2",
-      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 1)),
-      isIncremental = true
+    assertResult(Seq(VersionedValue(updated, bytes("updated"))))(
+      Await.result(client.readNamespace(), Duration.Inf).values("key")
     )
-    assert(
-      etcd.getPrefix(s"$NAMESPACE/key/version") == Map(
-        f"$NAMESPACE/key/version" -> f"$ARBITRARY_NON_NEGATIVE_VALUE%016X/0000000000000002"
-      )
+    assertResult(DeleteResponse.Deleted)(Await.result(client.delete("key", updated), Duration.Inf))
+    assert(!Await.result(client.readNamespace(), Duration.Inf).values.contains("key"))
+  }
+
+  test("Delete fails for stale versions and already absent keys") {
+    // Test plan: Retry a delete while the key is absent and after the key is recreated. Check
+    // that the retries report absence and the new version respectively, and the new value survives.
+    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
+    val initial = Version(3, 1)
+    val recreated = Version(4, 1)
+    awaitSuccessfulWrite(client, "key", initial, "initial", None)
+    assertResult(DeleteResponse.Deleted)(
+      Await.result(client.delete("key", initial), Duration.Inf)
     )
-    // Write a non-incremental value. The store should contain only the non-incremental value after
-    // the write.
-    awaitSuccessfulWrite(
-      client,
-      "key",
-      version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 3),
-      "value3",
-      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 2)),
-      isIncremental = false
+    assertResult(DeleteResponse.AlreadyAbsent)(
+      Await.result(client.delete("key", initial), Duration.Inf)
     )
-    assert(
-      etcd.getPrefix(f"$NAMESPACE/key/version") == Map(
-        f"$NAMESPACE/key/version" -> f"$ARBITRARY_NON_NEGATIVE_VALUE%016X/0000000000000003"
-      )
+    awaitSuccessfulWrite(client, "key", recreated, "recreated", None)
+    assertResult(DeleteResponse.OccFailure(recreated))(
+      Await.result(client.delete("key", initial), Duration.Inf)
     )
-    // Write another incremental value. The store should contain both the latest non-incremental
-    // value and the new incremental value.
-    awaitSuccessfulWrite(
-      client,
-      "key",
-      version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 0xAB),
-      "value4",
-      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 3)),
-      isIncremental = true
+    assertResult(Seq(VersionedValue(recreated, bytes("recreated"))))(
+      Await.result(client.readNamespace(), Duration.Inf).values("key")
     )
-    assert(
-      etcd.getPrefix(f"$NAMESPACE/key/version") == Map(
-        f"$NAMESPACE/key/version" -> f"$ARBITRARY_NON_NEGATIVE_VALUE%016X/00000000000000AB"
-      )
-    )
+  }
+
+  test("Delete rejects invalid keys") {
+    // Test plan: Delete a key with the reserved double-underscore prefix and verify that the
+    // call throws before returning a future.
+    val client: EtcdClient = etcd.createEtcdClient(EtcdClient.Config(NAMESPACE))
+    assertThrow[IllegalArgumentException]("Key __key contains illegal characters") {
+      client.delete("__key", Version(3, 1))
+    }
   }
 
   test("Write (create) checks the version high watermark") {
@@ -482,8 +435,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key1",
       version = Version(4, 1),
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Verify that creating a second key with the same version does not succeed, and the response
@@ -495,8 +447,7 @@ class EtcdClientSuite extends DatabricksTest {
             "key2",
             version = Version(4, 1),
             bytes("value2"),
-            previousVersionOpt = None,
-            isIncremental = false
+            previousVersionOpt = None
           )
       ) match {
         case KeyState.Absent(newKeyVersionLowerBoundExclusive) => newKeyVersionLowerBoundExclusive
@@ -516,8 +467,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key2",
       version = safeVersion,
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
   }
 
@@ -533,8 +483,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 41),
       "value",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Attempt to write (create) the key with `previousVersionOpt = None`.
@@ -545,8 +494,7 @@ class EtcdClientSuite extends DatabricksTest {
             "key",
             version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
             bytes("value"),
-            previousVersionOpt = None,
-            isIncremental = false
+            previousVersionOpt = None
           )
       )
     )
@@ -567,8 +515,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 41),
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Update "key" to version 42 based on current version 41.
@@ -577,8 +524,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
       "value2",
-      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 41)),
-      isIncremental = false
+      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 41))
     )
 
     // Attempt to update the key based on stale version 41.
@@ -589,8 +535,7 @@ class EtcdClientSuite extends DatabricksTest {
             "key",
             version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 43),
             bytes("value3"),
-            previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 41)),
-            isIncremental = false
+            previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 41))
           )
       )
     )
@@ -606,8 +551,7 @@ class EtcdClientSuite extends DatabricksTest {
             "key",
             version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 44),
             bytes("value3"),
-            previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 43)),
-            isIncremental = false
+            previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 43))
           )
       )
     )
@@ -629,8 +573,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key1",
       version = initialVersion,
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Verify that attempting an update to a key which actually doesn't exist returns an OccFailure,
@@ -642,8 +585,7 @@ class EtcdClientSuite extends DatabricksTest {
             "key2",
             version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 1),
             bytes("value2"),
-            previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 0)),
-            isIncremental = false
+            previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 0))
           )
       ) match {
         case KeyState.Absent(newKeyVersionLowerBoundExclusive: Version) =>
@@ -668,8 +610,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key2",
       version = newVersion,
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
   }
 
@@ -683,8 +624,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key1",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
       "value2",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     val newKeyVersionLowerBoundExclusive: Version = EtcdKeyValueMapper.parseVersionValue(
@@ -700,8 +640,7 @@ class EtcdClientSuite extends DatabricksTest {
         "key1",
         proposedVersion,
         bytes("value3"),
-        previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 42)),
-        isIncremental = false
+        previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 42))
       )
     val exception: StatusException =
       assertThrow[StatusException]("previous watermark") {
@@ -738,8 +677,7 @@ class EtcdClientSuite extends DatabricksTest {
       key,
       version = Version(4, 1),
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     interposingWrapperUnderTest.setBlockCommits(true)
@@ -747,8 +685,7 @@ class EtcdClientSuite extends DatabricksTest {
       key,
       Version(6, 2),
       bytes("does-not-matter"),
-      previousVersionOpt = Some(Version(4, 1)),
-      isIncremental = false
+      previousVersionOpt = Some(Version(4, 1))
     )
 
     // This should observe that the watermark is too low, and should attempt to update the watermark
@@ -769,8 +706,7 @@ class EtcdClientSuite extends DatabricksTest {
           key,
           interveningWriteVersion,
           ByteString.copyFromUtf8("does-not-matter"),
-          previousVersionOpt = Some(Version(4, 1)),
-          isIncremental = false
+          previousVersionOpt = Some(Version(4, 1))
         ),
         Duration.Inf
       )
@@ -808,8 +744,7 @@ class EtcdClientSuite extends DatabricksTest {
       key1,
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 41),
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Contains ':'.
@@ -822,8 +757,7 @@ class EtcdClientSuite extends DatabricksTest {
             key2,
             version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
             bytes("value2"),
-            previousVersionOpt = None,
-            isIncremental = false
+            previousVersionOpt = None
           )
       ) match {
         case KeyState.Absent(newKeyVersionLowerBoundExclusive: Version) =>
@@ -838,8 +772,7 @@ class EtcdClientSuite extends DatabricksTest {
       key2,
       version = newVersion1,
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Contains '%'.
@@ -852,8 +785,7 @@ class EtcdClientSuite extends DatabricksTest {
             key3,
             version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
             bytes("value2"),
-            previousVersionOpt = None,
-            isIncremental = false
+            previousVersionOpt = None
           )
       ) match {
         case KeyState.Absent(newKeyVersionLowerBoundExclusive: Version) =>
@@ -868,8 +800,7 @@ class EtcdClientSuite extends DatabricksTest {
       key3,
       version = newVersion2,
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Contains '%', '/', and ':'.
@@ -882,8 +813,7 @@ class EtcdClientSuite extends DatabricksTest {
             key4,
             version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
             bytes("value2"),
-            previousVersionOpt = None,
-            isIncremental = false
+            previousVersionOpt = None
           )
       ) match {
         case KeyState.Absent(newKeyVersionLowerBoundExclusive: Version) =>
@@ -898,8 +828,7 @@ class EtcdClientSuite extends DatabricksTest {
       key4,
       version = newVersion3,
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Entirely EtcdClient reserved characters.
@@ -912,8 +841,7 @@ class EtcdClientSuite extends DatabricksTest {
             key5,
             version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
             bytes("value2"),
-            previousVersionOpt = None,
-            isIncremental = false
+            previousVersionOpt = None
           )
       ) match {
         case KeyState.Absent(newKeyVersionLowerBoundExclusive: Version) =>
@@ -929,8 +857,7 @@ class EtcdClientSuite extends DatabricksTest {
       key5,
       version = newVersion4,
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Contains a reserved character and its encoding.
@@ -943,8 +870,7 @@ class EtcdClientSuite extends DatabricksTest {
             key6,
             version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
             bytes("value2"),
-            previousVersionOpt = None,
-            isIncremental = false
+            previousVersionOpt = None
           )
       ) match {
         case KeyState.Absent(newKeyVersionLowerBoundExclusive: Version) =>
@@ -960,8 +886,7 @@ class EtcdClientSuite extends DatabricksTest {
       key6,
       version = newVersion5,
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
   }
 
@@ -979,8 +904,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 41),
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Write a key with a KeyNamespace value that contains ':'.
@@ -992,8 +916,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
       "value2",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Write a key with a KeyNamespace value that contains '%'.
@@ -1005,8 +928,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 43),
       "value3",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Write a key with a KeyNamespace value that contains '%', '/', and ':'.
@@ -1018,8 +940,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 44),
       "value4",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
   }
 
@@ -1039,8 +960,7 @@ class EtcdClientSuite extends DatabricksTest {
           "__key",
           version,
           bytes("value1"),
-          previousVersionOpt,
-          isIncremental = false
+          previousVersionOpt
         )
       }
   }
@@ -1055,8 +975,7 @@ class EtcdClientSuite extends DatabricksTest {
         "key",
         version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
         bytes("value1"),
-        previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 42)),
-        isIncremental = false
+        previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 42))
       )
     }
     assertThrow[IllegalArgumentException]("Versions must increase") {
@@ -1064,8 +983,7 @@ class EtcdClientSuite extends DatabricksTest {
         "key",
         version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 41),
         bytes("value1"),
-        previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 42)),
-        isIncremental = false
+        previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 42))
       )
     }
     assertThrow[IllegalArgumentException]("Versions must increase") {
@@ -1073,8 +991,7 @@ class EtcdClientSuite extends DatabricksTest {
         "key",
         version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 0),
         bytes("value1"),
-        previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 0)),
-        isIncremental = false
+        previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 0))
       )
     }
   }
@@ -1107,8 +1024,7 @@ class EtcdClientSuite extends DatabricksTest {
             "key",
             version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
             bytes("value"),
-            previousVersionOpt,
-            isIncremental = false
+            previousVersionOpt
           )
       val statusException = assertThrow[StatusException](
         """Data corruption: VersionHighWatermarkKey(path=[""" +
@@ -1147,9 +1063,7 @@ class EtcdClientSuite extends DatabricksTest {
       )
       .get()
 
-    for (bogusVersionHighWatermark: ByteSequence <- generateMalformedVersions(
-        isGlobalLogKey = false
-      )) {
+    for (bogusVersionHighWatermark: ByteSequence <- generateMalformedVersions()) {
       logger.debug(s"$bogusVersionHighWatermark")
       jetcdClient.getKVClient
         .put(
@@ -1167,8 +1081,7 @@ class EtcdClientSuite extends DatabricksTest {
               "key",
               version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
               bytes("value"),
-              previousVersionOpt,
-              isIncremental = false
+              previousVersionOpt
             )
         val statusException = assertThrow[StatusException](
           "Data corruption: malformed version"
@@ -1186,9 +1099,7 @@ class EtcdClientSuite extends DatabricksTest {
     // different code paths / aspects of the regex pattern (a well-formed version value is a UTF-8
     // string with the format: "{16-digit hex number}/{16-digit hex number}").
     val client = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
-    for (bogusVersionValue: ByteSequence <- generateMalformedVersions(
-        isGlobalLogKey = false
-      )) {
+    for (bogusVersionValue: ByteSequence <- generateMalformedVersions()) {
       logger.debug(s"$bogusVersionValue")
       jetcdClient.getKVClient
         .put(
@@ -1202,8 +1113,7 @@ class EtcdClientSuite extends DatabricksTest {
             "key1",
             version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
             bytes("value1"),
-            previousVersionOpt = None,
-            isIncremental = false
+            previousVersionOpt = None
           )
       val statusException = assertThrow[StatusException](f"Data corruption: malformed version") {
         Await.result(future, Duration.Inf)
@@ -1229,45 +1139,6 @@ class EtcdClientSuite extends DatabricksTest {
     }
   }
 
-  /**
-   * Tests that [[EtcdClient.read()]] returns a 'DATA_LOSS' StatusException on a series of malformed
-   * keys. If `isGlobalLogKey` is true, keys have a tag appended to the end to simulate a global log
-   * key, otherwise they do not (see [[generateMalformedVersionedKeys()]]).
-   */
-  private def testReadMalformedKey(isGlobalLogKey: Boolean): Unit = {
-    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
-    for (tuple <- generateMalformedVersionedKeys(NAMESPACE, isGlobalLogKey)) {
-      val (key, bogusVersionedKey): (String, ByteSequence) = tuple
-      logger.debug(s"$bogusVersionedKey")
-      jetcdClient.getKVClient
-        .put(
-          bogusVersionedKey,
-          byteSequence("opaque value")
-        )
-        .get()
-
-      val future: Future[ReadResponse] = client.read(key)
-      val statusException = assertThrow[StatusException](
-        f"Data corruption: malformed key"
-      ) {
-        Await.result(future, Duration.Inf)
-      }
-      assert(statusException.getStatus.getCode == Status.DATA_LOSS.getCode)
-    }
-  }
-
-  test("Read of malformed versioned key") {
-    // Test plan: Verify that `read` returns the expected error when it encounters a malformed
-    // versioned key.
-    testReadMalformedKey(false)
-  }
-
-  test("Read of malformed global log key") {
-    // Test plan: Verify that `read` returns the expected error when it encounters a malformed
-    // global log key.
-    testReadMalformedKey(true)
-  }
-
   test("Namespace read returns no values from an empty namespace") {
     // Test plan: Read before and after watermark initialization to verify that metadata is
     // excluded and initialization is not required for reading.
@@ -1283,30 +1154,26 @@ class EtcdClientSuite extends DatabricksTest {
   }
 
   test("Namespace read returns all values in one request") {
-    // Test plan: Write three values using incremental and non-incremental writes, then verify
-    // that the namespace snapshot includes all three values.
+    // Test plan: Update one of two keys and verify that the snapshot contains each current value.
     val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
     awaitSuccessfulWrite(
       client,
-      "incremental",
+      "updated-key",
       Version(3, 1),
       "initial",
-      None,
-      isIncremental = false
+      None
     )
     awaitSuccessfulWrite(
       client,
-      "incremental",
+      "updated-key",
       Version(3, 2),
       "update",
-      Some(Version(3, 1)),
-      isIncremental = true
+      Some(Version(3, 1))
     )
-    awaitSuccessfulWrite(client, "other", Version(5, 1), "other value", None, isIncremental = false)
+    awaitSuccessfulWrite(client, "other", Version(5, 1), "other value", None)
     assert(
       Await.result(client.readNamespace(), Duration.Inf).values == Map(
-        "incremental" -> Seq(
-          VersionedValue(Version(3, 1), bytes("initial")),
+        "updated-key" -> Seq(
           VersionedValue(Version(3, 2), bytes("update"))
         ),
         "other" -> Seq(VersionedValue(Version(5, 1), bytes("other value")))
@@ -1323,13 +1190,13 @@ class EtcdClientSuite extends DatabricksTest {
     val value = ByteString.copyFrom(Array[Byte](0, -1, 42))
     val version = Version(3, 1)
     Await.result(
-      client.write(key, version, value, None, isIncremental = false),
+      client.write(key, version, value, None),
       Duration.Inf
     )
     val neighbor = EtcdClient.KeyNamespace("namespace:/%/child")
     val neighborClient: EtcdClient =
       etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(neighbor))
-    awaitSuccessfulWrite(neighborClient, key, version, "other", None, isIncremental = false)
+    awaitSuccessfulWrite(neighborClient, key, version, "other", None)
     assert(
       Await.result(client.readNamespace(), Duration.Inf).values ==
       Map(key -> Seq(VersionedValue(version, value)))
@@ -1344,7 +1211,7 @@ class EtcdClientSuite extends DatabricksTest {
     val initial: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
     assert(Await.result(otherClient.readNamespace(), Duration.Inf) == initial)
 
-    awaitSuccessfulWrite(client, "key", Version(3, 1), "initial", None, isIncremental = false)
+    awaitSuccessfulWrite(client, "key", Version(3, 1), "initial", None)
     val created: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
     assert(created.revision > initial.revision)
     assert(created.values == Map("key" -> Seq(VersionedValue(Version(3, 1), bytes("initial")))))
@@ -1355,14 +1222,13 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       Version(3, 2),
       "updated",
-      Some(Version(3, 1)),
-      isIncremental = false
+      Some(Version(3, 1))
     )
     val updated: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
     assert(updated.revision > created.revision)
     assert(updated.values == Map("key" -> Seq(VersionedValue(Version(3, 2), bytes("updated")))))
 
-    awaitSuccessfulWrite(client, "newer", Version(5, 1), "newer", None, isIncremental = false)
+    awaitSuccessfulWrite(client, "newer", Version(5, 1), "newer", None)
     val both: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
     assert(both.revision > updated.revision)
     assert(
@@ -1382,7 +1248,7 @@ class EtcdClientSuite extends DatabricksTest {
     // Test plan: Write outside the namespace and compare the next snapshot's revision to the
     // write's authoritative etcd revision. Verify that namespace contents stay unchanged.
     val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
-    awaitSuccessfulWrite(client, "key", Version(3, 1), "value", None, isIncremental = false)
+    awaitSuccessfulWrite(client, "key", Version(3, 1), "value", None)
     val before: NamespaceReadResponse = Await.result(client.readNamespace(), Duration.Inf)
     val unrelatedRevision: Long = jetcdClient.getKVClient
       .put(byteSequence("other-namespace/key"), byteSequence("other value"))
@@ -1396,16 +1262,14 @@ class EtcdClientSuite extends DatabricksTest {
   }
 
   test("Namespace read reports malformed keys as DATA_LOSS") {
-    // Test plan: Insert malformed data and log keys, invalid UTF-8, and unknown row shapes one
+    // Test plan: Insert malformed versioned keys, invalid UTF-8, and unknown row shapes one
     // at a time. Verify that namespace reads fail rather than silently omitting corrupt rows.
     val client: EtcdClient = etcd.createEtcdClient(EtcdClient.Config(NAMESPACE))
     val malformedKeys: Seq[ByteSequence] =
       Seq("unknown", "key/unknown", "key/1/2/3/4").map { suffix: String =>
         byteSequence(s"$NAMESPACE/$suffix")
-      } ++ Seq(false, true).flatMap { isGlobalLogKey: Boolean =>
-        generateMalformedVersionedKeys(NAMESPACE, isGlobalLogKey).map {
-          case (_, key) => key
-        }
+      } ++ generateMalformedVersions().map { version =>
+        byteSequence(s"$NAMESPACE/key/").concat(version)
       }
     for (key: ByteSequence <- malformedKeys) {
       etcd.deleteAll()
@@ -1418,46 +1282,38 @@ class EtcdClientSuite extends DatabricksTest {
   }
 
   test("Watch watches values") {
-    // Test plan: Verify that a watcher sees the initial values and then sees subsequent values as
+    // Test plan: Verify that a watcher sees the current value and then sees subsequent values as
     // they are written. Verify this by writing some values to the store and checking that they are
     // observed.
 
     val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
 
-    // Write initial values.
+    // Overwrite the key before starting the watch so the initial read should see value2.
     awaitSuccessfulWrite(
       client,
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 1),
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
     awaitSuccessfulWrite(
       client,
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 2),
       "value2",
-      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 1)),
-      isIncremental = true
+      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 1))
     )
     // Start watching.
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    val watchHandle = client.watch(WatchArgs("key"), callback)
+    val watchHandle = client.watch(WATCH_ARGS, callback)
 
-    // Verify that the watcher sees the initial values followed by a `Causal` event.
+    // Only the value current at watch startup precedes the causal event.
     val expectedElements = new mutable.ArrayBuffer[StatusOr[WatchEvent]]()
-    expectedElements += StatusOr.success(
-      WatchEvent.VersionedValue(
-        Version(ARBITRARY_NON_NEGATIVE_VALUE, 1),
-        bytes("value1")
-      )
-    )
     expectedElements += StatusOr.success(
       WatchEvent.VersionedValue(Version(ARBITRARY_NON_NEGATIVE_VALUE, 2), bytes("value2"))
     )
     expectedElements += StatusOr.success(WatchEvent.Causal)
-    AssertionWaiter("Wait for value1, value2").await {
+    AssertionWaiter("Wait for value2 and the causal event").await {
       assert(callback.getLog == expectedElements)
     }
 
@@ -1467,8 +1323,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 3),
       "value3",
-      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 2)),
-      isIncremental = true
+      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 2))
     )
     expectedElements += StatusOr.success(
       WatchEvent.VersionedValue(
@@ -1510,54 +1365,31 @@ class EtcdClientSuite extends DatabricksTest {
       )) {
       val expectedElements = new mutable.ArrayBuffer[StatusOr[WatchEvent]]()
       val key = s"key$numVersions"
-      var previousVersionOpt: Option[Version] = None
+      val scopedKey = EtcdClient.ScopedKey(NAMESPACE, key)
+      def putVersion(index: Int, value: String): Version = {
+        val version = Version(ARBITRARY_NON_NEGATIVE_VALUE, index.toLong)
+        val rowKey = EtcdKeyValueMapper.getVersionedKeyKeyBytes(scopedKey, version)
+        jetcdClient.getKVClient.put(rowKey, byteSequence(value)).get()
+        version
+      }
       for (i <- 0 until numVersions) {
-        val version: Version = previousVersionOpt match {
-          case None =>
-            // Writes for new keys will unconditionally advance the version high watermark, so
-            // we must read the next safe version for each new key as it advances.
-            val newKeyVersionLowerBoundExclusive: Version = EtcdKeyValueMapper.parseVersionValue(
-              ByteSequence.from(readVersionHighWatermark(NAMESPACE), UTF_8)
-            )
-            val nextLowBits = newKeyVersionLowerBoundExclusive.lowBits.value + 1
-            newKeyVersionLowerBoundExclusive.copy(lowBits = nextLowBits)
-          case Some(version) => version.copy(lowBits = version.lowBits.value + 1)
-        }
         val value = s"value$i"
-        EtcdTestUtils.retryOnceOnWatermarkError {
-          awaitSuccessfulWrite(
-            client,
-            key,
-            version,
-            value,
-            previousVersionOpt,
-            isIncremental = previousVersionOpt.isDefined
-          )
-        }
+        val version = putVersion(i, value)
         expectedElements += StatusOr.success(
           WatchEvent.VersionedValue(version, bytes(value))
         )
-        previousVersionOpt = Some(version)
       }
       // Verify that `watch` sees all initial versions followed by a `Causal` event.
       val callback = new LoggingStreamCallback[WatchEvent](sec)
-      val watchHandle = client.watch(WatchArgs(key, pageLimit = pageLimit), callback)
+      val watchHandle = client.watch(WATCH_ARGS.copy(key = key, pageLimit = pageLimit), callback)
       expectedElements += StatusOr.success(WatchEvent.Causal)
       AssertionWaiter("Wait for initial versions").await {
         assert(callback.getLog == expectedElements)
       }
 
       // Verify that subsequent versions are seen by the watcher as well.
-      val version = previousVersionOpt.get.copy(lowBits = previousVersionOpt.get.lowBits.value + 1)
       val values = s"bonus value"
-      awaitSuccessfulWrite(
-        client,
-        key,
-        version,
-        values,
-        previousVersionOpt,
-        isIncremental = previousVersionOpt.isDefined
-      )
+      val version = putVersion(numVersions, values)
       expectedElements += StatusOr.success(
         WatchEvent.VersionedValue(version, bytes(values))
       )
@@ -1574,7 +1406,7 @@ class EtcdClientSuite extends DatabricksTest {
 
     val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    val watchHandle = client.watch(WatchArgs("key"), callback)
+    val watchHandle = client.watch(WATCH_ARGS, callback)
     val expectedElements = new mutable.ArrayBuffer[StatusOr[WatchEvent]]()
 
     // Wait for the watcher to see the initial `Causal` event.
@@ -1589,8 +1421,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
       "value",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
     expectedElements += StatusOr.success(
       WatchEvent.VersionedValue(
@@ -1614,27 +1445,16 @@ class EtcdClientSuite extends DatabricksTest {
     // Test plan: Verify that the watcher sees an error when it encounters an existing corrupted
     // key before the watch begins.
 
-    // Write a row with a bogus versioned key.
-    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
-    jetcdClient.getKVClient
-      .put(
-        byteSequence(f"$NAMESPACE/key/$ARBITRARY_NON_NEGATIVE_VALUE%016X/1_not_a_version"),
-        byteSequence("opaque value")
-      )
-      .get()
+    assertWatchRejectsMalformedInitialKey(
+      f"$NAMESPACE/key/$ARBITRARY_NON_NEGATIVE_VALUE%016X/1_not_a_version"
+    )
+  }
 
-    // Start watching.
-    val callback = new LoggingStreamCallback[WatchEvent](sec)
-    client.watch(WatchArgs("key"), callback)
-    AssertionWaiter("Wait for the bogus event").await {
-      val log: Vector[StatusOr[WatchEvent]] = callback.getLog
-      assert(log.size == 1)
-      assert(log.head.status.getCode == Status.DATA_LOSS.getCode)
-      assert(
-        log.head.status.getDescription == "Data corruption: malformed key: " +
-        f"$NAMESPACE/key/$ARBITRARY_NON_NEGATIVE_VALUE%016X/1_not_a_version"
-      )
-    }
+  test("Watch rejects an extra path component in the initial state") {
+    // Test plan: Append a path component to a valid versioned key and verify the watch rejects it.
+    val versionedKey: String =
+      getVersionedKey(NAMESPACE, "key", Version(ARBITRARY_NON_NEGATIVE_VALUE, 1))
+    assertWatchRejectsMalformedInitialKey(s"$versionedKey/extra")
   }
 
   test("Watch with corrupted update") {
@@ -1644,7 +1464,7 @@ class EtcdClientSuite extends DatabricksTest {
     // Start watching.
     val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    client.watch(WatchArgs("key"), callback)
+    client.watch(WATCH_ARGS, callback)
     AssertionWaiter("Wait for the initial causal event").await {
       assert(callback.getLog == Vector(StatusOr.success(WatchEvent.Causal)))
     }
@@ -1689,7 +1509,7 @@ class EtcdClientSuite extends DatabricksTest {
 
     // Start watching.
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    client.watch(WatchArgs("key"), callback)
+    client.watch(WATCH_ARGS, callback)
     AssertionWaiter("Wait for the injected failure to occur").await {
       val log: Vector[StatusOr[WatchEvent]] = callback.getLog
       assert(log.size == 1)
@@ -1716,7 +1536,7 @@ class EtcdClientSuite extends DatabricksTest {
     )
     // Start watching.
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    client.watch(WatchArgs("key"), callback)
+    client.watch(WATCH_ARGS, callback)
 
     // Wait for causal event
     val expectedLog = mutable.ArrayBuffer[StatusOr[WatchEvent]]()
@@ -1732,8 +1552,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 41),
       watchValue,
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     expectedLog.append(
@@ -1778,7 +1597,7 @@ class EtcdClientSuite extends DatabricksTest {
 
     // Start watching. The synchronous throw must surface as a normal failure callback.
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    client.watch(WatchArgs("key"), callback)
+    client.watch(WATCH_ARGS, callback)
     AssertionWaiter("Wait for the synchronous throw to surface as a callback failure").await {
       val log: Vector[StatusOr[WatchEvent]] = callback.getLog
       assert(log.size == 1)
@@ -1812,7 +1631,7 @@ class EtcdClientSuite extends DatabricksTest {
     // Start watching. The initial read returns no rows, the state machine then attempts to start
     // the underlying etcd watch, and the synchronous throw must surface as a failure callback.
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    client.watch(WatchArgs("key"), callback)
+    client.watch(WATCH_ARGS, callback)
     AssertionWaiter("Wait for the synchronous throw to surface as a callback failure").await {
       val log: Vector[StatusOr[WatchEvent]] = callback.getLog
       // The state machine emits a `Causal` event after the successful initial read, then attempts
@@ -1824,7 +1643,7 @@ class EtcdClientSuite extends DatabricksTest {
     }
   }
 
-  test("Read converts underlying jetcd-shaded errors to grpc-shaded ones") {
+  test("Namespace read converts underlying jetcd-shaded errors to grpc-shaded ones") {
     // Test plan: Verify that failures returned from etcd for a read surface as a `Status` error,
     // converted from the etcd shaded gRPC library type to the version of `Status` used in the rest
     // of Dicer.
@@ -1837,7 +1656,7 @@ class EtcdClientSuite extends DatabricksTest {
       new JetcdStatusRuntimeException(JetcdStatus.INTERNAL.withDescription("foo"))
     )
 
-    assertFailsWithStatus(client.read("key"), Status.INTERNAL.withDescription("foo"))
+    assertFailsWithStatus(client.readNamespace(), Status.INTERNAL.withDescription("foo"))
   }
 
   test("Write converts underlying jetcd-shaded errors to grpc-shaded ones") {
@@ -1868,8 +1687,7 @@ class EtcdClientSuite extends DatabricksTest {
         "key",
         createVersion,
         bytes("value1"),
-        previousVersionOpt = None,
-        isIncremental = false
+        previousVersionOpt = None
       ),
       expected
     )
@@ -1880,8 +1698,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       createVersion,
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
     jetcdWrapper.startFailingCommits(failure)
     assertFailsWithStatus(
@@ -1889,8 +1706,7 @@ class EtcdClientSuite extends DatabricksTest {
         "key",
         Version(ARBITRARY_NON_NEGATIVE_VALUE, 2),
         bytes("value2"),
-        previousVersionOpt = Some(createVersion),
-        isIncremental = false
+        previousVersionOpt = Some(createVersion)
       ),
       expected
     )
@@ -1898,7 +1714,7 @@ class EtcdClientSuite extends DatabricksTest {
 
   test("Watch sees across different values for high bits") {
     // Test plan: Verify that a watcher does not treat versions with different high bits specially.
-    // Verify this by writing incremental values with different high bits values and asserting
+    // Verify this by writing values with different high bits and asserting
     // that the watcher receives them all.
 
     val client = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
@@ -1909,39 +1725,29 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = version0,
       "value01",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
+    val callback = new LoggingStreamCallback[WatchEvent](sec)
+    val watchHandle = client.watch(WATCH_ARGS, callback)
+
+    val expectedElements = new mutable.ArrayBuffer[StatusOr[WatchEvent]]()
+    expectedElements += StatusOr.success(WatchEvent.VersionedValue(version0, bytes("value01")))
+    expectedElements += StatusOr.success(WatchEvent.Causal)
+    AssertionWaiter("Wait for initial value and causal event").await {
+      assert(callback.getLog == expectedElements)
+    }
+
     EtcdTestUtils.retryOnceOnWatermarkError {
       awaitSuccessfulWrite(
         client,
         "key",
         version = version1,
         "value11",
-        previousVersionOpt = Some(version0),
-        isIncremental = true
+        previousVersionOpt = Some(version0)
       )
     }
-    val callback = new LoggingStreamCallback[WatchEvent](sec)
-    val watchHandle = client.watch(WatchArgs("key"), callback)
-
-    // Verify that the watcher sees the initial values followed by a `Causal` event for values
-    // across both high bits values.
-    val expectedElements = new mutable.ArrayBuffer[StatusOr[WatchEvent]]()
-    expectedElements += StatusOr.success(
-      WatchEvent.VersionedValue(
-        version0,
-        bytes("value01")
-      )
-    )
-    expectedElements += StatusOr.success(
-      WatchEvent.VersionedValue(
-        version1,
-        bytes("value11")
-      )
-    )
-    expectedElements += StatusOr.success(WatchEvent.Causal)
-    AssertionWaiter("Wait for value01, value11").await {
+    expectedElements += StatusOr.success(WatchEvent.VersionedValue(version1, bytes("value11")))
+    AssertionWaiter("Wait for value11").await {
       assert(callback.getLog == expectedElements)
     }
 
@@ -1954,8 +1760,7 @@ class EtcdClientSuite extends DatabricksTest {
         "key",
         version = version2,
         "value21",
-        previousVersionOpt = Some(version1),
-        isIncremental = true
+        previousVersionOpt = Some(version1)
       )
     }
     expectedElements += StatusOr.success(
@@ -1990,8 +1795,7 @@ class EtcdClientSuite extends DatabricksTest {
 
     // Start watching.
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    val watchArgs = WatchArgs("key")
-    val watchHandle = client.watch(watchArgs, callback)
+    val watchHandle = client.watch(WATCH_ARGS, callback)
 
     // Verify that the watcher sees the initial `Causal` event.
     val expectedElements = new mutable.ArrayBuffer[StatusOr[WatchEvent]]()
@@ -2013,23 +1817,21 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 1),
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
     awaitSuccessfulWrite(
       client,
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 2),
       "value2",
-      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 1)),
-      isIncremental = true
+      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 1))
     )
 
     // The events supplied to the callback should not change because the watch is paused. Advance
     // the fake clock and sleep a bit to give the events a chance to be delivered, and verify that
     // no new events have been delivered.
     Await.result(sec.call {
-      sec.getClock.advanceBy(watchArgs.backupPollingInterval)
+      sec.getClock.advanceBy(WATCH_ARGS.backupPollingInterval)
     }, Duration.Inf)
     // Note that we generally discourage sleeping in tests, but in this case we're checking for a
     // "non-event". We choose a short duration here (100ms) which should be enough to cause this
@@ -2063,8 +1865,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 3),
       "value3",
-      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 2)),
-      isIncremental = true
+      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 2))
     )
     expectedElements += StatusOr.success(
       WatchEvent.VersionedValue(
@@ -2093,8 +1894,7 @@ class EtcdClientSuite extends DatabricksTest {
 
     // Start watching.
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    val watchArgs = WatchArgs("key")
-    val watchHandle = client.watch(watchArgs, callback)
+    val watchHandle = client.watch(WATCH_ARGS, callback)
 
     // Verify that the watcher sees the initial `Causal` event.
     val expectedElements = new mutable.ArrayBuffer[StatusOr[WatchEvent]]()
@@ -2110,43 +1910,32 @@ class EtcdClientSuite extends DatabricksTest {
     // that backup polling can work.
     jetcdWrapper.pauseCurrentWatch()
 
-    // Write two values, advance time, and verify that the callback receives them, but only
-    // after the backup polling interval has passed.
+    // Overwrite the key while the watch is paused. The next backup poll should deliver value2.
     awaitSuccessfulWrite(
       client,
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 1),
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
     awaitSuccessfulWrite(
       client,
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 2),
       "value2",
-      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 1)),
-      isIncremental = true
+      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 1))
     )
 
-    // Advance to just before the backup polling interval and check to see that we haven't received
-    // the new elements yet.
-    sec.getClock.advanceBy(watchArgs.backupPollingInterval - 1.nanos)
+    // The callback should still be waiting just before the poll is due.
+    sec.getClock.advanceBy(WATCH_ARGS.backupPollingInterval - 1.nanos)
     // Note that we generally discourage sleeping in tests, but in this case we're checking for a
     // "non-event". We choose a short duration here (100ms) which should be enough to cause this
     // test to fail with very high probability (except for during very slow test runs).
     Thread.sleep(100)
     assert(callback.getLog == expectedElements)
 
-    // Advance the small additional time needed to reach the backup polling interval and verify
-    // we now get the new elements.
+    // At the polling deadline the callback should receive the current value.
     sec.getClock.advanceBy(1.nanos)
-    expectedElements += StatusOr.success(
-      WatchEvent.VersionedValue(
-        Version(ARBITRARY_NON_NEGATIVE_VALUE, 1),
-        bytes("value1")
-      )
-    )
     expectedElements += StatusOr.success(
       WatchEvent.VersionedValue(
         Version(ARBITRARY_NON_NEGATIVE_VALUE, 2),
@@ -2154,7 +1943,7 @@ class EtcdClientSuite extends DatabricksTest {
       )
     )
 
-    AssertionWaiter("Wait for all values including value2 even though watch is paused").await {
+    AssertionWaiter("Wait for latest value while watch is paused").await {
       assert(callback.getLog == expectedElements)
       // The watch lagging gauge should now be set to 1.0 since the watch is lagging.
       assert(getWatchLaggingGaugeValue("key") == 1.0)
@@ -2170,10 +1959,9 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 3),
       "value3",
-      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 2)),
-      isIncremental = true
+      previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 2))
     )
-    sec.getClock.advanceBy(watchArgs.backupPollingInterval)
+    sec.getClock.advanceBy(WATCH_ARGS.backupPollingInterval)
     // Note that we generally discourage sleeping in tests, but in this case we're checking for a
     // "non-event". We choose a short duration here (100ms) which should be enough to cause this
     // test to fail with very high probability (except for during very slow test runs).
@@ -2183,7 +1971,7 @@ class EtcdClientSuite extends DatabricksTest {
     // Stop failing reads, allow the backup polling interval to elapse, and verify we now see the
     // value.
     jetcdWrapper.stopFailingGets()
-    sec.getClock.advanceBy(watchArgs.backupPollingInterval)
+    sec.getClock.advanceBy(WATCH_ARGS.backupPollingInterval)
     expectedElements += StatusOr.success(
       WatchEvent.VersionedValue(Version(ARBITRARY_NON_NEGATIVE_VALUE, 3), bytes("value3"))
     )
@@ -2218,7 +2006,7 @@ class EtcdClientSuite extends DatabricksTest {
 
     // Start watching.
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    client.watch(WatchArgs("key", watchDuration = watchDuration), callback)
+    client.watch(WATCH_ARGS.copy(watchDuration = watchDuration), callback)
 
     // Verify that the watcher sees the initial `Causal` event.
     val expectedElements = new mutable.ArrayBuffer[StatusOr[WatchEvent]]()
@@ -2237,8 +2025,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 1),
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
     expectedElements += StatusOr.success(
       WatchEvent.VersionedValue(Version(ARBITRARY_NON_NEGATIVE_VALUE, 1), bytes("value1"))
@@ -2256,11 +2043,8 @@ class EtcdClientSuite extends DatabricksTest {
     }
   }
 
-  test("Watcher never cancels watch with default, infinite watch duration.") {
-    // Test plan: Verify that the watcher automatically cancels the watch after the configured watch
-    // duration is exceeded, but no sooner than that. Do this by verifying that the callback
-    // observes an item written to the store just before the watch expires, and that the callback
-    // receives a cancellation event after the watch duration has passed.
+  test("Watcher never cancels watch with infinite watch duration.") {
+    // Test plan: Advance the fake clock by ten days and verify the watch is still open.
     val sec = FakeSequentialExecutionContext.create("watcher")
     val (client, _): (EtcdClient, InterposingJetcdWrapper) =
       etcd.createEtcdClientWithInterposingJetcdWrapper(
@@ -2271,7 +2055,7 @@ class EtcdClientSuite extends DatabricksTest {
 
     // Start watching.
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    client.watch(WatchArgs("key"), callback)
+    client.watch(WATCH_ARGS, callback)
 
     // Verify that the watcher sees the initial `Causal` event.
     val expectedElements = new mutable.ArrayBuffer[StatusOr[WatchEvent]]()
@@ -2305,8 +2089,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       initialVersion,
       "value01",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Attempt to write in `highBits1`, naming previousVersionOpt = None, even though a
@@ -2318,8 +2101,7 @@ class EtcdClientSuite extends DatabricksTest {
           "key",
           Version(highBits1, 1),
           bytes("value11"),
-          previousVersionOpt = None,
-          isIncremental = false
+          previousVersionOpt = None
         ),
       Duration.Inf
     )
@@ -2337,207 +2119,7 @@ class EtcdClientSuite extends DatabricksTest {
         "key",
         version = Version(highBits1, 1),
         "value11",
-        previousVersionOpt = Some(initialVersion),
-        isIncremental = false
-      )
-    }
-  }
-
-  test("Global log write adds entry to log") {
-    // Test plan: Verify that when a global log entry is provided to `write()` that it is written to
-    // the global log.
-
-    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
-
-    awaitSuccessfulWrite(
-      client,
-      "target0",
-      version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 1),
-      "foo",
-      previousVersionOpt = None,
-      isIncremental = false,
-      Some(GlobalLogEntry("__recall", bytes("target0-pod1")))
-    )
-
-    assert(
-      etcd.getPrefix(f"$NAMESPACE/__recall") == Map(
-        f"$NAMESPACE/__recall/$ARBITRARY_NON_NEGATIVE_VALUE%016X/0000000000000001/target0"
-        -> "target0-pod1"
-      )
-    )
-  }
-
-  test("Read of global log writes") {
-    // Test plan: Verify that `read` returns global log entries. Verify this by writing a series of
-    // log entries and reading them back using `read`.
-
-    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
-    val pageLimit = 10
-
-    val numTargets: Int = 6
-    val numVersions: Int = 3
-
-    for (i <- 0 until numVersions) {
-      for (j <- 0 until numTargets) {
-        val value = s"key$j-0"
-        awaitSuccessfulWrite(
-          client,
-          s"key$j",
-          Version(j * 2 + 4, i + 1),
-          "value",
-          previousVersionOpt = if (i == 0) {
-            None
-          } else {
-            Some(Version(j * 2 + 4, i))
-          },
-          isIncremental = false,
-          Some(GlobalLogEntry("__recall", bytes(value)))
-        )
-      }
-    }
-
-    val future1: Future[ReadResponse] = client.read("__recall")
-    val readResponse1: ReadResponse = Await.result(future1, Duration.Inf)
-    assert(readResponse1.values.length == pageLimit)
-    for (i <- 0 until pageLimit) {
-      assert(
-        readResponse1
-          .values(i)
-          .version == Version(
-          i % numTargets * 2 + 4,
-          i / numTargets + 1
-        )
-      )
-      assert(readResponse1.values(i).globalLogApplicationKeyOpt.get == s"key${i % numTargets}")
-      assert(readResponse1.values(i).value == bytes(s"key${i % numTargets}-0"))
-    }
-    assert(readResponse1.more)
-
-    val remainingWrites = numTargets * numVersions - pageLimit
-
-    val future2: Future[ReadResponse] =
-      client.read("__recall", pageLimit, Some(readResponse1.resumeToken))
-    val readResponse2: ReadResponse = Await.result(future2, Duration.Inf)
-    assert(readResponse2.values.length == remainingWrites)
-    for (i <- pageLimit until pageLimit + remainingWrites) {
-      assert(
-        readResponse2
-          .values(i - pageLimit)
-          .version == Version(
-          i % numTargets * 2 + 4,
-          i / numTargets + 1
-        )
-      )
-      assert(
-        readResponse2
-          .values(i - pageLimit)
-          .globalLogApplicationKeyOpt
-          .get == s"key${i % numTargets}"
-      )
-      assert(readResponse2.values(i - pageLimit).value == bytes(s"key${i % numTargets}-0"))
-    }
-  }
-
-  test("Read of global log writes encodes EtcdClient special characters") {
-    // Test plan: Verify that `read` returns global log entries correctly when the namespace, keys,
-    // and global log values contain EtcdClient special characters. Verify this by writing a series
-    // of log entries with special characters used by EtcdClient and reading them back using `read`.
-    val namespace = EtcdClient.KeyNamespace("namespace:/%")
-    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(namespace))
-    val pageLimit = 10
-
-    val numTargets: Int = 6
-    val numVersions: Int = 3
-
-    for (i <- 0 until numVersions) {
-      for (j <- 0 until numTargets) {
-        val logValue = s"key$j-0%/:"
-        awaitSuccessfulWrite(
-          client,
-          s"/%:-key$j",
-          Version(j * 2 + 4, i + 1),
-          "value",
-          previousVersionOpt = if (i == 0) {
-            None
-          } else {
-            Some(Version(j * 2 + 4, i))
-          },
-          isIncremental = false,
-          Some(GlobalLogEntry("__recall", bytes(logValue)))
-        )
-      }
-    }
-
-    val future1: Future[ReadResponse] = client.read("__recall")
-    val readResponse1: ReadResponse = Await.result(future1, Duration.Inf)
-    assert(readResponse1.values.length == pageLimit)
-    for (i <- 0 until pageLimit) {
-      assert(
-        readResponse1
-          .values(i)
-          .version == Version(
-          i % numTargets * 2 + 4,
-          i / numTargets + 1
-        )
-      )
-      assert(readResponse1.values(i).globalLogApplicationKeyOpt.get == s"/%:-key${i % numTargets}")
-      assert(readResponse1.values(i).value == bytes(s"key${i % numTargets}-0%/:"))
-    }
-    assert(readResponse1.more)
-
-    val remainingWrites = numTargets * numVersions - pageLimit
-
-    val future2: Future[ReadResponse] =
-      client.read("__recall", pageLimit, Some(readResponse1.resumeToken))
-    val readResponse2: ReadResponse = Await.result(future2, Duration.Inf)
-    assert(readResponse2.values.length == remainingWrites)
-    for (i <- pageLimit until pageLimit + remainingWrites) {
-      assert(
-        readResponse2
-          .values(i - pageLimit)
-          .version == Version(
-          i % numTargets * 2 + 4,
-          i / numTargets + 1
-        )
-      )
-      assert(
-        readResponse2
-          .values(i - pageLimit)
-          .globalLogApplicationKeyOpt
-          .get == s"/%:-key${i % numTargets}"
-      )
-      assert(readResponse2.values(i - pageLimit).value == bytes(s"key${i % numTargets}-0%/:"))
-    }
-  }
-
-  test("Watch on global log fails") {
-    // Test plan: Verify that a watcher raises an exception when trying to watch the global log, as
-    // it is not a valid watch target. Verify this by writing a value to a global log and attempting
-    // to watch the log.
-    val client: EtcdClient = etcd.createEtcdClientAndInitializeStore(EtcdClient.Config(NAMESPACE))
-
-    // Write initial values.
-    awaitSuccessfulWrite(
-      client,
-      "key",
-      version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 1),
-      "value",
-      previousVersionOpt = None,
-      isIncremental = false,
-      Some(GlobalLogEntry("__recall", bytes("value1")))
-    )
-
-    // Start watching.
-    val callback = new LoggingStreamCallback[WatchEvent](sec)
-    client.watch(WatchArgs("__recall"), callback)
-
-    AssertionWaiter("Wait for error").await {
-      val log: Vector[StatusOr[WatchEvent]] = callback.getLog
-      assert(log.size == 1)
-      assert(log.last.status.getCode == Status.FAILED_PRECONDITION.getCode)
-      assert(
-        log.last.status.getDescription == "Expected versioned key but got global log versioned " +
-        f"key: $NAMESPACE/__recall/$ARBITRARY_NON_NEGATIVE_VALUE%016X/0000000000000001/key"
+        previousVersionOpt = Some(initialVersion)
       )
     }
   }
@@ -2557,8 +2139,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 1),
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Wait for the write metric to be recorded.
@@ -2591,8 +2172,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 41),
       "value",
-      previousVersionOpt = None,
-      isIncremental = false
+      previousVersionOpt = None
     )
 
     // Attempt to write (create) the key with `previousVersionOpt = None`.
@@ -2602,8 +2182,7 @@ class EtcdClientSuite extends DatabricksTest {
           "key",
           version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
           bytes("value"),
-          previousVersionOpt = None,
-          isIncremental = false
+          previousVersionOpt = None
         )
     )
 
@@ -2644,8 +2223,7 @@ class EtcdClientSuite extends DatabricksTest {
           "key1",
           version = Version(ARBITRARY_NON_NEGATIVE_VALUE, 42),
           bytes("value1"),
-          previousVersionOpt = None,
-          isIncremental = false
+          previousVersionOpt = None
         )
     assertThrow[StatusException](f"Data corruption: malformed version") {
       Await.result(future, Duration.Inf)
@@ -2744,7 +2322,7 @@ class EtcdClientSuite extends DatabricksTest {
     import EtcdWatcher.EtcdWatcherStateMachine
 
     val stateMachine =
-      new EtcdWatcherStateMachine(WatchArgs("key"), loggerPrefix = "")
+      new EtcdWatcherStateMachine(WATCH_ARGS, loggerPrefix = "")
     val watcherTestDriver = new TestStateMachineDriver[
       EtcdWatcherStateMachine.Event,
       EtcdWatcherStateMachine.DriverAction](
@@ -2819,33 +2397,12 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version1,
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false,
-      globalLogEntryOpt = Some(GlobalLogEntry("__recall", bytes("log-value1")))
+      previousVersionOpt = None
     )
 
-    {
-      // client1 should observe the data through reads.
-      val readResponse: ReadResponse = Await.result(client1.read("key"), Duration.Inf)
-      assert(readResponse.values.size == 1)
-      assert(readResponse.values.head == VersionedValue(version1, bytes("value1")))
-
-      val globalLogReadResponse: ReadResponse = Await.result(client1.read("__recall"), Duration.Inf)
-      assert(globalLogReadResponse.values.size == 1)
-      assert(
-        globalLogReadResponse.values.head ==
-        VersionedValue(version1, bytes("log-value1"), globalLogApplicationKeyOpt = Some("key"))
-      )
-    }
-
-    {
-      // But client2 should not, as it's pointed at a different namespace.
-      val readResponse: ReadResponse = Await.result(client2.read("key"), Duration.Inf)
-      assert(readResponse.values.isEmpty)
-
-      val globalLogReadResponse: ReadResponse = Await.result(client2.read("__recall"), Duration.Inf)
-      assert(globalLogReadResponse.values.isEmpty)
-    }
+    val expected1 = Map("key" -> Seq(VersionedValue(version1, bytes("value1"))))
+    assert(Await.result(client1.readNamespace(), Duration.Inf).values == expected1)
+    assert(Await.result(client2.readNamespace(), Duration.Inf).values.isEmpty)
 
     // Write something to client2's namespace for the same key. There should be no conflict.
     val version2 = Version(ARBITRARY_NON_NEGATIVE_VALUE, 420000000L)
@@ -2854,38 +2411,12 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       version2,
       "value2",
-      previousVersionOpt = None,
-      isIncremental = false,
-      globalLogEntryOpt = Some(GlobalLogEntry("__recall", bytes("log-value2")))
+      previousVersionOpt = None
     )
 
-    {
-      // client1's reads should not have been affected.
-      val readResponse: ReadResponse = Await.result(client1.read("key"), Duration.Inf)
-      assert(readResponse.values.size == 1)
-      assert(readResponse.values.head == VersionedValue(version1, bytes("value1")))
-
-      val globalLogReadResponse: ReadResponse = Await.result(client1.read("__recall"), Duration.Inf)
-      assert(globalLogReadResponse.values.size == 1)
-      assert(
-        globalLogReadResponse.values.head ==
-        VersionedValue(version1, bytes("log-value1"), globalLogApplicationKeyOpt = Some("key"))
-      )
-    }
-
-    {
-      // But client2 should now observe the effects of its write.
-      val readResponse: ReadResponse = Await.result(client2.read("key"), Duration.Inf)
-      assert(readResponse.values.size == 1)
-      assert(readResponse.values.head == VersionedValue(version2, bytes("value2")))
-
-      val globalLogReadResponse: ReadResponse = Await.result(client2.read("__recall"), Duration.Inf)
-      assert(globalLogReadResponse.values.size == 1)
-      assert(
-        globalLogReadResponse.values.head ==
-        VersionedValue(version2, bytes("log-value2"), globalLogApplicationKeyOpt = Some("key"))
-      )
-    }
+    assert(Await.result(client1.readNamespace(), Duration.Inf).values == expected1)
+    val expected2 = Map("key" -> Seq(VersionedValue(version2, bytes("value2"))))
+    assert(Await.result(client2.readNamespace(), Duration.Inf).values == expected2)
   }
 
   test("High version watermark is maintained and checked separately for each namespace") {
@@ -2912,9 +2443,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       higherVersion,
       "value1",
-      previousVersionOpt = None,
-      isIncremental = false,
-      globalLogEntryOpt = None
+      previousVersionOpt = None
     )
 
     awaitSuccessfulWrite(
@@ -2922,9 +2451,7 @@ class EtcdClientSuite extends DatabricksTest {
       "key",
       lowerVersion,
       "value2",
-      previousVersionOpt = None,
-      isIncremental = false,
-      globalLogEntryOpt = None
+      previousVersionOpt = None
     )
   }
 
@@ -2948,7 +2475,7 @@ class EtcdClientSuite extends DatabricksTest {
 
     // Kick off an async op, advance the clock to simulate a delay exceeding the internal timeout,
     // and verify that EtcdClient surfaces an error to the caller for both reads and writes.
-    val readResponse: Future[ReadResponse] = client.read("key")
+    val readResponse: Future[NamespaceReadResponse] = client.readNamespace()
     sec.getClock.advanceBy(10.seconds)
     AssertionWaiter("read timeout").await {
       assertThrow[CompletionException]("DEADLINE_EXCEEDED") {
@@ -2961,8 +2488,7 @@ class EtcdClientSuite extends DatabricksTest {
         "key",
         Version(ARBITRARY_NON_NEGATIVE_VALUE, 43),
         bytes("value3"),
-        previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 42)),
-        isIncremental = true
+        previousVersionOpt = Some(Version(ARBITRARY_NON_NEGATIVE_VALUE, 42))
       )
     sec.getClock.advanceBy(10.seconds)
     AssertionWaiter("write timeout").await {
@@ -2976,7 +2502,7 @@ class EtcdClientSuite extends DatabricksTest {
     // enqueued when watch() returns. To ensure that we sequence the clock advance after the read
     // is initiated, we must enqueue the clock advance on `sec` as well.
     val watchCallback: LoggingStreamCallback[WatchEvent] = new LoggingStreamCallback(sec)
-    client.watch(WatchArgs("key"), watchCallback)
+    client.watch(WATCH_ARGS, watchCallback)
     sec.run { sec.getClock.advanceBy(10.seconds) }
     AssertionWaiter("watch timeout").await {
       val event: StatusOr[WatchEvent] = watchCallback.getLog.last
@@ -3014,7 +2540,7 @@ class EtcdClientSuite extends DatabricksTest {
 
     // Start watching.
     val callback = new LoggingStreamCallback[WatchEvent](sec)
-    client.watch(WatchArgs("key"), callback)
+    client.watch(WATCH_ARGS, callback)
     AssertionWaiter("Wait for the UNKNOWN failure to be reported").await {
       assert(callback.getLog.last.status.getCode == Status.Code.UNKNOWN)
     }

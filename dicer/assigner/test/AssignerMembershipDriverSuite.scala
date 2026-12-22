@@ -8,7 +8,7 @@ import scala.concurrent.duration.{DurationInt, FiniteDuration}
 import io.grpc.Status
 import io.prometheus.client.CollectorRegistry
 
-import com.databricks.caching.util.EtcdClient.{KeyNamespace, ReadResponse, Version, WriteResponse}
+import com.databricks.caching.util.EtcdClient.{KeyNamespace, Version, VersionedValue, WriteResponse}
 import com.databricks.caching.util.MetricUtils.ChangeTracker
 import com.databricks.caching.util.{
   AssertionWaiter,
@@ -94,9 +94,8 @@ class AssignerMembershipDriverSuite extends DatabricksTest {
 
   /** Reads the local row through the client, including its persisted version and empty value. */
   private def assertRow(client: EtcdClient, expectedVersion: Version): Unit = {
-    val read: ReadResponse = TestUtils.awaitResult(client.read(ASSIGNER_KEY), 10.seconds)
-    assertResult(Seq(expectedVersion))(read.values.map(_.version))
-    assertResult(Seq(ByteString.EMPTY))(read.values.map(_.value))
+    val rows = TestUtils.awaitResult(client.readNamespace(), 10.seconds).values
+    assertResult(Seq(VersionedValue(expectedVersion, ByteString.EMPTY)))(rows(ASSIGNER_KEY))
   }
 
   /** Returns the timestamp version expected at the current fake time. */
@@ -223,7 +222,7 @@ class AssignerMembershipDriverSuite extends DatabricksTest {
       assertResult(1)(completedWrites.totalChange())
       assertResult(1)(sec.pendingScheduledCount("advance"))
     }
-    assert(TestUtils.awaitResult(client.read(ASSIGNER_KEY), 10.seconds).values.isEmpty)
+    assert(!TestUtils.awaitResult(client.readNamespace(), 10.seconds).values.contains(ASSIGNER_KEY))
 
     // Another write interval passing should help it complete successfully.
     sec.advanceBySync(WRITE_INTERVAL)
@@ -255,7 +254,7 @@ class AssignerMembershipDriverSuite extends DatabricksTest {
     } finally {
       jetcdWrapper.stopFailingCommits()
     }
-    assert(TestUtils.awaitResult(client.read(ASSIGNER_KEY), 10.seconds).values.isEmpty)
+    assert(!TestUtils.awaitResult(client.readNamespace(), 10.seconds).values.contains(ASSIGNER_KEY))
 
     // Verify no retry completes before the deadline after the transport recovers.
     sec.advanceBySync(9.seconds)

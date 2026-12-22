@@ -382,28 +382,6 @@ class InternalTargetConfigSuite extends DatabricksTest {
       ),
       TestCase(
         TargetConfigFieldsP(
-          primaryRateMetricConfig = Some(LoadBalancingMetricConfigP(maxLoadHint = Some(1000)))
-        ),
-        AdvancedTargetConfigFieldsP(),
-        InternalTargetConfig(
-          LoadWatcherTargetConfig.DEFAULT,
-          LoadBalancingConfig(
-            loadBalancingInterval = 1.minute,
-            ChurnConfig.DEFAULT,
-            LoadBalancingMetricConfig(1000, ImbalanceToleranceHintP.DEFAULT)
-          ),
-          KeyReplicationConfig.DEFAULT_SINGLE_REPLICA,
-          HealthWatcherTargetConfig.DEFAULT,
-          KeyOfDeathProtectionConfig.DEFAULT,
-          TargetWatchRequestRateLimitConfig.DEFAULT,
-          AuthorizerHelper.DEFAULT_AUTHORIZER,
-          keySensitivityConfig = KeySensitivityConfig.DEFAULT,
-          useAlternativeTarget = false,
-          ownerTeamName = ""
-        )
-      ),
-      TestCase(
-        TargetConfigFieldsP(
           primaryRateMetricConfig = Some(LoadBalancingMetricConfigP(maxLoadHint = Some(1000))),
           keySensitivityConfig = Some(
             KeySensitivityConfigP(Some(SliceKeySensitivityP.SENSITIVE))

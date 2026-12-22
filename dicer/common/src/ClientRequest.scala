@@ -114,7 +114,20 @@ object SliceletState {
   }
 }
 
-/** Extra Slicelet data sent in a client request. */
+/**
+ * Extra Slicelet data sent in a client request.
+ *
+ * @param squid identifies the Slicelet incarnation that sent the request.
+ * @param state the health status of the Slicelet.
+ * @param kubernetesNamespace the Kubernetes namespace of the Slicelet host.
+ * @param attributedLoads the load on the Slicelet attributed to each of its assigned Slices.
+ * @param unattributedLoadOpt the load on the Slicelet that is not attributed to any assigned Slice,
+ *                            if reported.
+ * @param keyCardinalityEstimateOpt the approximate number of distinct keys the Slicelet observed
+ *                                  recently, if reported. This is telemetry only, so
+ *                                  [[SliceletData.fromProto]] drops a malformed estimate rather
+ *                                  than rejecting the request.
+ */
 case class SliceletData(
     squid: Squid,
     state: SliceletState,

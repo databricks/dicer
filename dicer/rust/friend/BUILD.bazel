@@ -29,7 +29,6 @@ rust_test(
         "//dicer/friend/proto:friend_proto_prost_lib",
         "//dicer/rust/external/types:types_lib",
         "//dicer/rust/testing:testing_lib",
-        "@crates//:lazy_static",
         "@crates//:uuid",
     ],
 )

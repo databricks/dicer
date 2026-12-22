@@ -279,8 +279,7 @@ object EtcdPreferredAssignerStore {
               EtcdPreferredAssignerStore.KEY,
               EtcdClientHelper.getVersionFromGeneration(preferredAssigner.generation),
               value = preferredAssigner.toSpecProto.toByteString,
-              predecessorVersionOpt,
-              isIncremental = false // No incremental writes are needed.
+              predecessorVersionOpt
             )
           future.onComplete(
             response =>

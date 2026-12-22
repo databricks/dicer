@@ -28,8 +28,8 @@ class TestEnvironmentMainSuite extends DatabricksTest {
     // target is created with the right number of Clerks/Slicelets.
 
     // Choose values other than the default values.
-    val numClerks = DEFAULT_CLERKS + 1
-    val numSlicelets = DEFAULT_SLICELETS + 1
+    val numClerks: Int = DEFAULT_CLERKS + 1
+    val numSlicelets: Int = DEFAULT_SLICELETS + 1
     val target = Target(DEFAULT_TARGET + "-different")
 
     // To avoid port collisions in the unit test, use 0 for the info port.

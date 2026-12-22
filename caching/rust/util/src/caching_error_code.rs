@@ -165,6 +165,16 @@ pub const DICER_CLIENT_FEATURE_ROLLOUT_FLAG_NOT_FOUND: CachingErrorCode = Cachin
     AlertOwnerTeam::CachingTeam,
 );
 
+/// A Rust Slicelet or Clerk builder could not load the feature rollout configuration files for the
+/// current deployment environment (for example, a malformed `.textproto` file). So that Slicelet
+/// or Clerk uses every rollout flag as disabled. Rust only: the Scala client fails startup instead.
+/// TODO(<internal bug>): Make Rust fail initialization too.
+pub const RUST_DICER_CLIENT_FEATURE_ROLLOUT_CONFIG_INVALID: CachingErrorCode =
+    CachingErrorCode::new(
+        "RUST_DICER_CLIENT_FEATURE_ROLLOUT_CONFIG_INVALID",
+        AlertOwnerTeam::CachingTeam,
+    );
+
 // -- State machine / SEC pool errors (dynamic team) --
 
 /// An uncaught panic in `StateMachine::advance`.

@@ -5,9 +5,10 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tonic::Status;
+use caching_rust_util::caching_error_code::RUST_DICER_CLIENT_FEATURE_ROLLOUT_CONFIG_INVALID;
 use caching_rust_util::prefix_logger::PrefixLogger;
 use caching_rust_util::watch_cell::Watcher;
-use caching_rust_util::{prefix_info, prefix_warn};
+use caching_rust_util::{prefix_degraded_alert, prefix_info, prefix_warn};
 use common_conf_rust_static_flag::static_flag;
 use common_conf_rust_whereami::{WhereAmI, WhereAmIExt};
 use dicer_rust_client_feature_rollouts::{
@@ -257,6 +258,18 @@ pub struct ClerkImplBuilder {
 
 impl ClerkImplBuilder {
     pub fn new(target: Target, tls_options: Option<TlsOptions>, slicelet_hostname: String) -> Self {
+        let feature_rollout_flag: Box<dyn DicerClientFeatureRolloutFlag> =
+            DicerClientFeatureRolloutFlagImpl::create().unwrap_or_else(|status: Status| {
+                let logger = PrefixLogger::new("Clerk", target.to_string());
+                prefix_degraded_alert!(
+                    logger,
+                    RUST_DICER_CLIENT_FEATURE_ROLLOUT_CONFIG_INVALID,
+                    "Feature rollout config cannot be loaded ({}), disabling all feature rollout \
+                     flags",
+                    status.message(),
+                );
+                Box::new(AllDisabledFlag)
+            });
         Self {
             target,
             slicelet_hostname,
@@ -268,8 +281,7 @@ impl ClerkImplBuilder {
             factory_context: "clerk",
             reuse_lookups: true,
             source_ip: None,
-            feature_rollout_flag: DicerClientFeatureRolloutFlagImpl::create()
-                .unwrap_or_else(|_| Box::new(AllDisabledFlag)),
+            feature_rollout_flag,
         }
     }
 

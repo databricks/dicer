@@ -55,7 +55,7 @@ object SliceSetImpl {
 
   /** Creates a set containing the union of the given Slices. */
   def apply(slices: TraversableOnce[Slice]): SliceSetImpl = {
-    val builder = newBuilder
+    val builder: SliceSetImplBuilder = newBuilder
 
     // Sort the Slices, since this is required by the builder.
     for (slice: Slice <- slices.toSeq.sorted) {
@@ -117,7 +117,7 @@ object SliceSetImpl {
   /** Checks the requirements for the internal representation used by [[SliceSetImpl]]. */
   @throws[IllegalArgumentException]("if `slices` are not ordered or connected")
   private def checkSlices(slices: Iterable[Slice]): Unit = {
-    val it = slices.iterator
+    val it: Iterator[Slice] = slices.iterator
     if (!it.hasNext) {
       // Conditions are trivially satisfied.
       return

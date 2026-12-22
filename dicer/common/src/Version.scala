@@ -46,8 +46,8 @@ object Version {
   val LATEST_VERSION: Long = 1761600610
 
   /** Gauge reporting [[LATEST_VERSION]], the version of the Dicer client code in this binary. */
-  private val versionGauge = {
-    val gauge =
+  private val versionGauge: Gauge = {
+    val gauge: Gauge =
       Gauge.build().name("dicer_client_version").help("Version of the Dicer client code").register()
     gauge.set(LATEST_VERSION)
     gauge

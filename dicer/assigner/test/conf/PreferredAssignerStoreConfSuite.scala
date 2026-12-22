@@ -39,9 +39,34 @@ class PreferredAssignerStoreConfSuite extends DatabricksTest {
       preferredAssignerEnabled,
       "databricks.dicer.assigner.preferredAssigner.storeIncarnation" ->
       preferredAssignerStoreIncarnation.value,
-      "databricks.dicer.assigner.preferredAssigner.etcd.endpoints" ->
+      "databricks.dicer.assigner.etcd.endpoints" ->
       endpointsConfigString
     )
+  }
+
+  test("Shared etcd endpoints take precedence over the legacy PA endpoints") {
+    // TODO(<internal bug>): Remove this test with the legacy key fallback.
+    val legacyKey = "databricks.dicer.assigner.preferredAssigner.etcd.endpoints"
+    val sharedKey = "databricks.dicer.assigner.etcd.endpoints"
+    val legacy = Map(legacyKey -> DatabricksObjectMapper.toJson(ETCD_ENDPOINTS))
+    assert(new DicerAssignerConf(Configs.parseMap(legacy)).etcdEndpoints == ETCD_ENDPOINTS)
+    val both = legacy.updated(sharedKey, DatabricksObjectMapper.toJson(Seq.empty[String]))
+    assert(new DicerAssignerConf(Configs.parseMap(both)).etcdEndpoints.isEmpty)
+  }
+
+  test("Etcd SSL defaults to enabled and the shared key takes precedence") {
+    // Test plan: exercise the default, each key alone, and both conflicting value pairs.
+    val sharedKey = "databricks.dicer.assigner.etcd.sslEnabled"
+    def sslEnabled(settings: (String, Boolean)*): Boolean =
+      new DicerAssignerConf(Configs.parseMap(settings.toMap)).etcdSslEnabled
+
+    assert(sslEnabled())
+    assert(!sslEnabled(sharedKey -> false))
+    // TODO(<internal bug>): Remove the compatibility cases with the legacy key fallback.
+    val legacyKey = "databricks.dicer.assigner.preferredAssigner.etcd.sslEnabled"
+    assert(!sslEnabled(legacyKey -> false))
+    assert(!sslEnabled(sharedKey -> false, legacyKey -> true))
+    assert(sslEnabled(sharedKey -> true, legacyKey -> false))
   }
 
   test("Cannot create a PA store when the PA mode is disabled") {

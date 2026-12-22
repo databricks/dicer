@@ -162,7 +162,6 @@ scala_test(
         "//dicer/friend:squid",
         "//wrappers/util:async_test_helpers",
         "//wrappers/util:databricks-test",
-        "@maven//:com_google_guava_guava",
         "@scala_proto_rules_grpc_api",
         "@scala_proto_rules_grpc_netty",
     ],
@@ -238,10 +237,8 @@ scala_test(
         "//dicer/external:external_common",
         "//dicer/friend:slice_map",
         "//dicer/friend:squid",
-        "//wrappers/logging",
         "//wrappers/util:async_test_helpers",
         "//wrappers/util:databricks-test",
-        "@maven//:com_typesafe_scala_logging_scala_logging_2_12",
         "@maven//:org_scala_lang_scala_reflect",
     ],
 )

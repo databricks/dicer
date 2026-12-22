@@ -16,6 +16,7 @@ import com.databricks.dicer.friend.Squid
 
 import javax.annotation.concurrent.ThreadSafe
 
+/** Helpers that render assignment information for the Assigner and client slicez ZPages. */
 object CommonSlicez {
 
   /**
